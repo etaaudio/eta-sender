@@ -14,7 +14,7 @@ ETA's senders: what makes a computer's sound output go, unchanged, to an ETA rec
 ```sh
 git clone --recurse-submodules https://github.com/etaaudio/eta-sender && cd eta-sender
 make -C linux                            # Linux: needs ALSA's headers (libasound2-dev)
-make -C mac && make -C mac test-driver test-etad test-panel
+make -C mac && make -C mac test-driver test-etad test-panel test-host
 make -C windows                          # MSYS2 UCRT64
 sh tests/run.sh
 ```

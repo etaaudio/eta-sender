@@ -19,7 +19,11 @@ include CLI/build.mk
 test-panel:
 	swiftc -typecheck -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/EtaPanel.swift ../tests/panel_stub.swift
 
+# eta-send's main.c inside another program, as BAE Sender builds it.
+test-host:
+	$(CC) $(CFLAGS) -fsyntax-only -I../linux/eta-send -I../windows ../tests/host_stub.c
+
 clean:
 	rm -rf $(OUT)
 
-.PHONY: all clean driver daemon cli test-panel
+.PHONY: all clean driver daemon cli test-panel test-host
