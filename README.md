@@ -8,7 +8,7 @@ ETA's senders: what makes a computer's sound output go, unchanged, to an ETA rec
 - `mac/`: the ETA output (`Driver`), the service behind it (`Daemon`, `etad`) and the `eta` command (`CLI`)
 - `windows/`: the Windows sender, the Speakers (ETA) driver and ETA Direct (ASIO)
 
-**Uses:** [eta-protocol](https://github.com/etaaudio/eta-protocol), in the folder of that name.
+**Uses:** [eta-protocol](https://github.com/etaaudio/eta-protocol), in the folder of that name. [A workflow](.github/workflows/update-parts.yml) takes newer versions once they pass the tests here.
 **Used by:** [ETA](https://github.com/etaaudio/ETA) and [BAE Sender](https://github.com/etaaudio/bae-sender).
 
 ```sh
