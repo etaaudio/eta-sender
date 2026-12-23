@@ -1,0 +1,71 @@
+name: CI
+
+# Docs-only changes do not run it.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  pull_request:
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive }
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: make -C linux all eta-send/eta-send-stub
+      - run: sh tests/run.sh
+
+  macos:
+    name: macOS
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive }
+      - run: make -C mac
+      - run: make -C mac test-driver test-etad
+      - name: Intel build (cross-compiled, not run)
+        run: make -C mac ARCH=x86_64 OUT=build/x86_64
+      - run: make -C linux eta-send-mac
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive }
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc make
+      - run: make -C windows
+      - name: Smoke test
+        run: windows/eta-send.exe --list-interfaces
+
+  driver:
+    name: Windows driver (Driver Kit)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+      - uses: microsoft/setup-msbuild@v2
+        with: { msbuild-architecture: x64 }   # the Driver Kit has no 32-bit InfVerif.dll
+      - run: msbuild SimpleAudioSample.sln -p:Configuration=Release -p:Platform=x64 -m -v:minimal -nologo
+        working-directory: windows/driver
