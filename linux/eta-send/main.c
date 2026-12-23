@@ -43,11 +43,14 @@ void net_win_list_interfaces(void);
 #define Sleep(ms) nanosleep(&(struct timespec){ (ms) / 1000, (long)((ms) % 1000) * 1000000 }, NULL)
 #define HOST "Linux"
 #define RATE_HINT "play another rate to the eta device"
-#else
+#elif !defined(ETA_SEND_HOST)
 #define HOST "Windows"
 #define RATE_HINT "choose another format for ETA in Sound settings"
 #endif
-#if defined(_WIN32) || defined(__linux__)
+/* ETA_SEND_HOST: another program includes this file and brings its own source behind --driver (BAE Sender does).
+ * Before the include it defines HOST and RATE_HINT, and declares source_drv.h's calls, host_name(), host_heard()
+ * (was there sound in the last drv_read?) and host_state_dir(). */
+#if defined(_WIN32) || defined(__linux__) || defined(ETA_SEND_HOST)
 #define HAVE_DRV 1
 #include "player.h"   /* the file player and the status socket: Linux and Windows */
 #include "status.h"
@@ -265,6 +268,8 @@ static void send_hello(const net_addr *dst)
     char name[64] = { 0 };
 #ifdef _WIN32
     if (plat_hostname(name, sizeof name - 1)) strcpy(name, "eta-send");
+#elif defined(ETA_SEND_HOST)
+    host_name(name, sizeof name);
 #else
     if (gethostname(name, sizeof name - 1)) strcpy(name, "eta-send");
 #endif
@@ -501,8 +506,13 @@ static void heard(uint64_t now)
 
 static bool has_sound(const uint8_t *p, size_t n)
 {
+#ifdef ETA_SEND_HOST
+    (void)p; (void)n;
+    return host_heard();
+#else
     for (size_t i = 0; i < n; i++) if (p[i]) return true;
     return false;
+#endif
 }
 
 /* Between streams: read what the source played since the last call and note any sound.
@@ -1163,6 +1173,8 @@ static const char *state_path(const char *name)
 #ifdef _WIN32
     const char *base = getenv("LOCALAPPDATA");
     snprintf(p, sizeof p, "%s\\ETA\\%s", base ? base : ".", name);
+#elif defined(ETA_SEND_HOST)
+    snprintf(p, sizeof p, "%s/%s", host_state_dir(), name);
 #else
     const char *xdg = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
     if (xdg && *xdg) snprintf(p, sizeof p, "%s/eta/%s", xdg, name);
