@@ -9,6 +9,7 @@ struct EtaPanel: View {
     @ObservedObject var p: Player
     @State private var confirmUnpair = false
     @State private var otherDacs = false   // the receiver's unused DACs, folded away
+    @State private var track = PlayTrack()
 
     static let cycles: [(Int, String)] = [(125, "125 µs: for buffers under 1 ms"), (250, "250 µs: steadiest wired"), (500, "500 µs: default"), (1000, "1 ms"),
                                           (2000, "2 ms: lighter load"), (3000, "3 ms"), (4000, "4 ms: Wi-Fi")]
@@ -237,7 +238,7 @@ struct EtaPanel: View {
                     ForEach(bufferRows, id: \.0) { Text("\($0.1)  (\(Self.samples($0.0)))").tag($0.0) }
                 }.disabled(!paired)
                 BufferView(us: bufferUs, cycle: p.status["cycle_setting_us"] as? Int ?? 500,
-                           min: Int(((n("buffer_min_ms") ?? 10) * 1000).rounded())).opacity(paired ? 1 : 0.4)
+                           min: Int(((n("buffer_min_ms") ?? 10) * 1000).rounded()), track: track).opacity(paired ? 1 : 0.4)
                 if paired, (n("buffer_min_ms") ?? 10) >= 1 {
                     Text(String(format: "This receiver's smallest buffer is %g ms. Smaller ones, down to 0.35 ms, need a receiver in fast mode.", n("buffer_min_ms") ?? 10))
                         .font(.caption).foregroundStyle(.secondary)
@@ -261,16 +262,58 @@ struct EtaPanel: View {
             receiversSection
         }
         .formStyle(.grouped)
+        .onReceive(p.$status) { st in
+            let rx = st["rx"] as? [String: Any] ?? [:]
+            track.update(key: "\(st["peer_id"] ?? "") \(st["buffer_ms"] ?? "") \(st["cycle_setting_us"] ?? "")",
+                         playing: st["state"] as? String == "STREAMING" && rx["output_running"] as? Bool == true,
+                         count: ["gaps", "underruns"].compactMap { rx[$0] as? Int }.reduce(0, +), now: ProcessInfo.processInfo.systemUptime)
+        }
         .confirmationDialog("Unpair this Mac from the receiver?", isPresented: $confirmUnpair) {
             Button("Unpair", role: .destructive) { p.run("unpair") }
         } message: { Text("Pair again from the list here once the receiver shows as available.") }
     }
 }
 
-/// The receiver's buffer as a row of sends, with its samples below (eta-tui's `buffer_view`): green when the sends fit
-/// evenly, the cut one in orange, red when it can't hold the two it needs.
+/// How a buffer and a send cycle play: 0 clear, 1 rare gaps, 2 gaps, 3 broken (the same in eta-tui and windows/buffer_fit.h).
+/// Before there is anything to count it is a forecast: gaps plus times run dry in 20 s, measured on one Raspberry Pi 4 in fast
+/// mode with one USB DAC over a cable, the worst run. After 20 s of music the receiver's own count decides.
+struct PlayTrack {
+    static let cycles = [125, 250, 500, 1000, 2000, 4000]
+    static let measured: [(Int, [Int])] = [
+        (500, [3, 3, 3, 3, 3, 3]),
+        (1_000, [2, 2, 2, 3, 3, 3]),
+        (2_000, [1, 2, 3, 3, 3, 3]),
+        (3_000, [1, 1, 0, 1, 3, 3]),
+        (5_000, [2, 0, 0, 1, 3, 3]),
+        (10_000, [1, 0, 0, 1, 1, 0]),
+        (14_000, [0, 0, 1, 1, 1, 0]),
+        (20_000, [0, 0, 0, 1, 1, 0]),
+        (50_000, [0, 0, 0, 0, 0, 0])
+    ]
+    static func forecast(_ us: Int, _ cycle: Int) -> Int {   // sizes between two measured ones play like the smaller
+        guard us >= 2 * cycle, let row = measured.last(where: { $0.0 <= us }), let c = cycles.lastIndex(where: { $0 <= cycle }) else { return 3 }
+        return row.1[c]
+    }
+    static func band(_ n: Int) -> Int { n == 0 ? 0 : n < 10 ? 1 : n < 100 ? 2 : 3 }
+
+    private var key = "", since = 0.0, base: Int?, last: Int?, cur = 0
+
+    /// Every status: `count` is the stream's gaps and dry moments so far. The first 3 s, the start, don't count.
+    mutating func update(key k: String, playing: Bool, count: Int, now: Double) {
+        if k != key { key = k; last = nil; base = nil; since = now; cur = 0 }
+        if !playing || count < base ?? 0 { base = nil; since = now; cur = 0; return }
+        guard let b = base else { if now - since >= 3 { base = count; since = now }; return }
+        cur = Self.band(count - b)
+        if now - since >= 20 { last = cur; cur = 0; base = count; since = now }
+    }
+    func level(_ us: Int, _ cycle: Int) -> Int { us < 2 * cycle ? 3 : max(last ?? Self.forecast(us, cycle), cur) }
+}
+
+/// The receiver's buffer as a row of sends, with its samples below (eta-tui's `buffer_view`), in the colour of how it plays.
 struct BufferView: View {
-    let us: Int, cycle: Int, min: Int
+    let us: Int, cycle: Int, min: Int, track: PlayTrack
+    static let colors: [Color] = [.green.opacity(0.65), Color(red: 0.984, green: 0.702, blue: 0.082),   // #fbb315
+                                  Color(red: 0.945, green: 0.541, blue: 0.349), Color(red: 0.863, green: 0.235, blue: 0.239)]   // #f18a59, #dc3c3d
 
     static func ms(_ us: Int) -> String { String(format: "%g", Double(us) / 1000) }
     var even: Bool { us % cycle == 0 }
@@ -291,7 +334,7 @@ struct BufferView: View {
     }
 
     var body: some View {
-        let block = cycle * sends, v = verdict
+        let block = cycle * sends, v = verdict, level = track.level(us, cycle)
         VStack(alignment: .leading, spacing: 6) {
             Text("Each block is \(sends == 1 ? "one send" : "\(sends) sends"): \(EtaPanel.samples(block)) samples").font(.caption).foregroundStyle(.secondary)
             Canvas { g, size in
@@ -299,9 +342,10 @@ struct BufferView: View {
                 for i in 0..<((us + block - 1) / block) {
                     let x = CGFloat(i) * w
                     let r = CGRect(x: x, y: 0, width: Swift.max(1, Swift.min(w, size.width - x) - 1.5), height: size.height)
-                    g.fill(Path(roundedRect: r, cornerRadius: 2), with: .color(small ? .red : (i + 1) * block <= us ? .green.opacity(0.65) : .orange))
+                    g.fill(Path(roundedRect: r, cornerRadius: 2), with: .color(Self.colors[level]))
                 }
             }.frame(height: 26)
+                .accessibilityElement().accessibilityLabel(["Plays clear", "Rare gaps", "Gaps", "Doesn't play"][level])
             ForEach([44_100, 48_000], id: \.self) { rate in
                 HStack(spacing: 0) {
                     Text(rate == 48_000 ? "48 family" : "44.1 family").frame(maxWidth: .infinity, alignment: .leading)

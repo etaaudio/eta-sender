@@ -18,6 +18,9 @@ include CLI/build.mk
 # The settings panel ETA Player and BAE Player build in: it compiles with only a small Player beside it.
 test-panel:
 	swiftc -typecheck -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/EtaPanel.swift ../tests/panel_stub.swift
+	@mkdir -p $(OUT)
+	swiftc -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/EtaPanel.swift ../tests/panel_stub.swift ../tests/test_play_track.swift -o $(OUT)/test_play_track
+	$(OUT)/test_play_track
 
 # eta-send's main.c inside another program, as BAE Sender builds it.
 test-host:
