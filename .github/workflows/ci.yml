@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
       - run: make -C mac
-      - run: make -C mac test-driver test-etad
+      - run: make -C mac test-driver test-etad test-panel
       - name: Intel build (cross-compiled, not run)
         run: make -C mac ARCH=x86_64 OUT=build/x86_64
       - run: make -C linux eta-send-mac

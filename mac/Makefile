@@ -15,7 +15,11 @@ include Driver/build.mk
 include Daemon/build.mk
 include CLI/build.mk
 
+# The settings panel ETA Player and BAE Player build in: it compiles with only a small Player beside it.
+test-panel:
+	swiftc -typecheck -swift-version 5 -parse-as-library -target $(ARCH)-apple-macos14.0 App/EtaPanel.swift ../tests/panel_stub.swift
+
 clean:
 	rm -rf $(OUT)
 
-.PHONY: all clean driver daemon cli
+.PHONY: all clean driver daemon cli test-panel
