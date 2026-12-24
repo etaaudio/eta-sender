@@ -89,6 +89,7 @@ typedef struct {
     uint64_t caps_ns;         /* its last CAPS: only that says who it is (a STATUS has no DEVICE_ID) */
     uint64_t since;           /* answers CAPS since then, without a pause (SWITCH_LAPSE) */
     bool busy;                /* and then: playing from a sender */
+    uint64_t busy_at;         /* the last time it was */
 } peer_seen;
 typedef struct { peer_seen e[PEERS_MAX]; int n; } peer_list;   /* newest first */
 /* Insert or refresh a device, found by DEVICE_ID when both sides have one, else by MAC.
@@ -166,6 +167,7 @@ typedef struct {
     /* revision 1.9, a group (SPEC 11.4): gen, peer, ppc and cap_frames above are the first receiver's */
     bool out0;                 /* the first receiver isn't in the stream now; the others play on */
     uint8_t n_more;
+    uint32_t lead;             /* frames the wire positions run ahead of the audio: a larger buffer at the receivers (SPEC 11.8) */
     member_params more[ETAD_MAX_MEMBERS - 1];
 } stream_params;
 

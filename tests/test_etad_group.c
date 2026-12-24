@@ -15,6 +15,7 @@ static void ptick(uint64_t now){while(now>=nxt.host){lap=nxt;eta_lap_next(&nxt,0
 static int64_t tgt(uint64_t now){eta_anchor_val a=eta_anchor_read(&shm->anchor);return eta_target_pos(&a,now,RATE,&shm->timebase);}
 static struct { uint64_t next_pos, frames; uint32_t next_seq, first; bool have; int fails; uint64_t start; int64_t first_mac; } rx[2];
 static int order_first[2];
+static uint64_t skipped;   /* positions without audio (p.lead) */
 static int last_member=-1, cyc_first=-1;
 static void check(int i, const void *buf, size_t len){
     eta_audio_hdr h; assert(!eta_audio_hdr_read(buf,len,&h));
@@ -25,7 +26,7 @@ static void check(int i, const void *buf, size_t len){
     /* sample check: mac pos = stream_base + base_i + pos */
     uint64_t base=atomic_load(&shm->stream_base)+atomic_load(&W.base[i]);
     const uint8_t*s=(const uint8_t*)buf+ETA_AUDIO_HDR;
-    for(uint32_t k=0;k<h.frames;k++){int32_t l;memcpy(&l,s+k*8,4);uint64_t mac=base+h.pos+k;
+    for(uint32_t k=0;k<h.frames;k++){int32_t l;memcpy(&l,s+k*8,4);uint64_t mac=base+h.pos-skipped+k;
         if(l!=(int32_t)((uint32_t)(uint16_t)(int16_t)(mac*7u+3u)<<16)) rx[i].fails++;}
     last_member=i;
 }
@@ -58,5 +59,18 @@ int main(void){
     /* the first receiver was gone before the group began, so it never got a packet count: the other plays, no crash */
     p.epoch=2; p.ppc=0; p.cap_frames=0; stream_publish(&p); rx[0].have=rx[1].have=false; f0=rx[0].frames; run(3200,3300);
     assert(rx[0].frames==f0 && rx[1].have && rx[1].fails==0 && rx[1].start==0);
+    /* SPEC 11.8: one receiver alone, another joins its running stream: the first gets every frame, in order */
+    p.epoch=3; p.gen=20; p.ppc=eta_packets_per_cycle(RATE,8,(uint16_t)pay0,500); p.cap_frames=pay0/8; p.n_more=0; stream_publish(&p);
+    memset(rx,0,sizeof rx); run(3300,4300); uint64_t b0=atomic_load(&shm->stream_base);
+    assert(rx[0].fails==0 && !rx[1].have);
+    p.n_more=1; p.more[0].gen=21; stream_publish(&p); run(4300,5300);
+    assert(rx[0].fails==0 && rx[1].have && rx[1].fails==0 && rx[1].start==0 && rx[0].frames>=2000*24-24);   /* the first cycle has nothing due */
+    /* a larger buffer: both get the next audio 150 ms further on, no frame lost */
+    uint64_t n0=rx[0].next_pos, n1=rx[1].next_pos, all=rx[0].frames;
+    skipped=7200; p.lead=7200; stream_publish(&p); rx[0].next_pos+=7200; rx[1].next_pos+=7200; run(5300,6300);
+    assert(rx[0].fails==0 && rx[1].fails==0 && rx[0].next_pos-n0==7200+rx[0].frames-all && rx[1].next_pos-n1==rx[0].next_pos-n0 && b0==atomic_load(&shm->stream_base));
+    /* a stream that begins with it: the first audio is at that position */
+    p.epoch=4; p.lead=9600; stream_publish(&p); skipped=9600; memset(rx,0,sizeof rx); run(6300,6400);
+    assert(rx[0].start==9600 && rx[1].start==9600 && rx[0].fails==0 && rx[1].fails==0);
     printf("all passed\n"); return 0;
 }

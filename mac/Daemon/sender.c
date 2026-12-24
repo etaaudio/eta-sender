@@ -53,6 +53,7 @@ static struct {
     uint32_t epoch;
     bool started;
     uint64_t read_pos, wire_pos, last_send;
+    uint32_t lead;                            /* the part of p.lead already in wire_pos */
     uint32_t cycles;                          /* turns the members' send order (SPEC 11.4) */
     bool in[ETAD_MAX_MEMBERS];                /* revision 1.9: each member's own stream */
     uint16_t gen[ETAD_MAX_MEMBERS];
@@ -73,6 +74,7 @@ void sender_cycle(uint64_t now)
         st.epoch = p.epoch;
         st.started = false;
         st.wire_pos = 0;
+        st.lead = 0;
         for (int i = 0; i < ETAD_MAX_MEMBERS; i++) {
             st.in[i] = false;
             atomic_store_explicit(&W.joined[i], 0, memory_order_relaxed);
@@ -152,6 +154,9 @@ convert:;
         eta_split(f, m[i].ppc, m[i].cap_frames, n[i]);
         if (m[i].ppc > most) most = m[i].ppc;
     }
+    /* SPEC 11.8: the receivers play the positions skipped as silence, and hold that much more from here on. After the
+     * joins above, so a stream can begin with it. */
+    if (p.lead > st.lead) { st.wire_pos += p.lead - st.lead; st.lead = p.lead; }
     /* Members take turns going first and their packets interleave, so no member's
      * cycle-start packet is always later than another's (SPEC 11.4) */
     for (uint32_t k = 0; k < most; k++)

@@ -61,6 +61,14 @@ static inline void known_load(known_rx *k, const char *path)
     if (f) fclose(f);
 }
 
+static inline void known_save(const known_rx *k, const char *path)   /* path NULL: not kept */
+{
+    FILE *f = path ? fopen(path, "wb") : NULL;
+    if (!f) return;
+    fwrite(k->id, 16, (size_t)k->n, f);
+    fclose(f);
+}
+
 /* It plays to id. alone: not in a group, whose members keep their order. */
 static inline void known_use(known_rx *k, const uint8_t id[16], bool alone, const char *path)
 {
@@ -69,10 +77,16 @@ static inline void known_use(known_rx *k, const uint8_t id[16], bool alone, cons
     if (at < 0) at = k->n < 16 ? k->n++ : 15;   /* full: the oldest goes */
     memmove(k->id[1], k->id[0], (size_t)at * 16);
     memcpy(k->id[0], id, 16);
-    FILE *f = fopen(path, "wb");
-    if (!f) return;
-    fwrite(k->id, 16, (size_t)k->n, f);
-    fclose(f);
+    known_save(k, path);
+}
+
+static inline void known_del(known_rx *k, const uint8_t id[16], const char *path)
+{
+    int at = known_find(k, id);
+    if (at < 0) return;
+    k->n--;
+    memmove(k->id[at], k->id[at + 1], (size_t)(k->n - at) * 16);
+    known_save(k, path);
 }
 
 /* ---- receivers switched off because they don't answer (SPEC 11.6) ---- */
@@ -142,5 +156,46 @@ static inline bool try_step(try_set *t, uint32_t *cycle_us, uint32_t *buffer_us,
     *cycle_us = t->cycle_us;
     *buffer_us = t->buffer_us;
     return true;
+}
+
+/* ---- receivers join the music by themselves (SPEC 11.8) ---- */
+#define JOIN_FREE   (60 * SWITCH_SEC)   /* it played for another computer: a pause there doesn't bring our music */
+#define SYNC_MAX_NS 1000000             /* further from the leader than this, for SYNC_BAD: out of sync. A first guess, to be measured */
+#define SYNC_BAD    (5 * SWITCH_SEC)
+#define FAIL_WINDOW (60 * SWITCH_SEC)   /* a member that fails three times within this ends the group */
+#define GROUP_WIFI_US 200000            /* the smallest buffer with a member on Wi-Fi. To be measured: 50, 100 or 200 ms */
+#define GROW_MIN_US   50000             /* a buffer this much too small grows at once; the clock takes minutes for it */
+
+/* busy_at: when it last played for another sender, 0 = never heard so. */
+static inline bool join_may(bool busy, uint64_t busy_at, bool wifi, bool used, uint64_t now)
+{
+    return !busy && (!busy_at || now - busy_at >= JOIN_FREE) && (!wifi || used);
+}
+
+typedef struct { bool settled; uint64_t good, bad; } sync_watch;   /* settled: it has been in sync for SYNC_BAD */
+
+/* Asked every 100 ms while the group plays; true once the member has failed. newcomer: joined by itself, so it has to start
+ * and get in sync. fresh: it and the leader report their lag. One that never synced (before revision 1.9) and was chosen by
+ * the user plays on. */
+static inline bool sync_failed(sync_watch *w, bool newcomer, bool fresh, int64_t off_ns, uint64_t now)
+{
+    if (fresh && off_ns <= SYNC_MAX_NS && off_ns >= -SYNC_MAX_NS) {
+        w->bad = 0;
+        if (!w->good) w->good = now;
+        if (now - w->good >= SYNC_BAD) w->settled = true;
+        return false;
+    }
+    w->good = 0;
+    if (w->settled ? !fresh : !newcomer) { w->bad = 0; return false; }
+    if (!w->bad) w->bad = now;
+    return now - w->bad >= SYNC_BAD;
+}
+
+typedef struct { uint64_t at[3]; } fail_log;
+
+static inline bool failed_thrice(fail_log *f, uint64_t now)
+{
+    f->at[0] = f->at[1], f->at[1] = f->at[2], f->at[2] = now;
+    return f->at[0] && now - f->at[0] <= FAIL_WINDOW;
 }
 #endif

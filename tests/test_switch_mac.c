@@ -1,4 +1,5 @@
 /* etad's control.c itself, SPEC 11.5: a new receiver in the place of one that is gone. make -C mac test-etad */
+#include <dirent.h>
 #define etad_now_ns pretend_now_ns
 #include "../mac/Daemon/control.c"
 #include "switch_rig.h"
@@ -23,7 +24,7 @@ void iface_refresh(const char *name, bool *link, uint32_t *mtu) { (void)name; *l
 int dnssd_start(dispatch_queue_t x) { (void)x; return 0; }
 const disc_rec *dnssd_table(void) { return none; }
 bool eui64_mac(const struct in6_addr *a, uint8_t m[6]) { (void)a; (void)m; return false; }
-void stream_publish(const stream_params *p) { (void)p; atomic_store(&W.started_epoch, p->epoch); }
+void stream_publish(const stream_params *p) { atomic_store(&W.started_epoch, p->epoch); lead_ns = p->rate ? p->lead * 1e9 / p->rate : 0; }
 bool play_active(void) { return music; }
 bool play_ready(void) { return music; }
 bool play_paused(void) { return false; }
@@ -39,6 +40,16 @@ static int chosen(void) { int n = 0; for (int i = 0; i < ng; i++) n += !g[i].off
 static const char *peers_text(void) { static char *p; free(p); return p = control_peers_json(); }
 static known_rx *known(void) { return &c.known; }
 static const char *known_file(void) { static char p[512]; path(p, sizeof p, "known"); return p; }
+static const char *taken_out_file(void) { static char p[512]; path(p, sizeof p, "taken_out"); return p; }
+static void wifi_checks(void)
+{
+    assert(grp.level_us == GROUP_WIFI_US && c.sp.lead == (200 - 50) * 48 && shm->buffer_ms == 200 && strstr(says_notice(), "Kitchen joined; the buffer is 200 ms"));
+    puts("     it leaves: the buffer stays until the next song");
+    choose(BETA); run(10); assert(grp.level_us == GROUP_WIFI_US && R[OLD].opens == 1);
+    music = false; run(12); music = true; run(8); assert(c.buffer_us == 50000 && grp.level_us == 50000 && !c.sp.lead && R[OLD].playing);
+    puts("     a group with it starts at the larger buffer");
+    choose(BETA "," KITCHEN); run(10); music = false; run(12); music = true; run(10); assert(R[D].playing && R[OLD].playing && c.sp.lead == 200 * 48 && grp.level_us == GROUP_WIFI_US);
+}
 static uint32_t cycle_now(void) { return c.cycle_us; }
 static void settings(uint32_t us) { c.cycle_us = us; }
 static void autoswitch(bool on) { const char *err; assert(control_set_autoswitch("maybe", &err) && !control_set_autoswitch(on ? "on" : "off", &err)); }
@@ -100,8 +111,9 @@ int main(void)
 
     begin("unpaired by the user: nothing to tell any more", "");
     off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS"); assert(says_switched()[0]); unpair_now(T); assert(!says_switched()[0]);
-    const char *left[] = { "auto_switch", "caps", "cycle_us", "group", "known", "peer" };
-    for (int i = 0; i < 5; i++) { char p[512]; path(p, sizeof p, left[i]); unlink(p); }
+    DIR *d = opendir(dir);
+    for (struct dirent *e; (e = readdir(d));) { char p[512]; path(p, sizeof p, e->d_name); unlink(p); }
+    closedir(d);
     assert(!rmdir(dir));
     printf("ok   etad: a new receiver in the place of one that is gone\n");
 }

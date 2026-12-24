@@ -16,9 +16,14 @@ typedef struct {
     bool other;   /* another sender on this computer plays to it (ETA beside BAE Sender) */
     int taken;    /* times we took it from that one */
     uint16_t err;
+    uint32_t rate;    /* the one it plays; 0 = 48000 */
+    int32_t off;      /* ns out of sync with the others */
+    bool nosync;      /* it reports no lag (Lyte OS, beta-OS, receivers before revision 1.9) */
+    int32_t target;   /* the lag asked for in the last SYNC */
 } fake_rx;
 static bool music;   /* the computer plays something */
 static fake_rx R[4];
+static double lead_ns, lead_seen;   /* the sender's larger buffer, and what a leader reports of it: its filter follows in seconds */
 static uint64_t T = 1000000000000ull;
 static struct { int who, type; } reply[64];
 static int nreply;
@@ -40,6 +45,8 @@ static bool autoswitch_kept(bool on);   /* in the status, and saved for the next
 static bool says_error(const char *part);
 static known_rx *known(void);
 static const char *known_file(void);
+static const char *taken_out_file(void);
+static void wifi_checks(void);   /* Kitchen, on Wi-Fi, has joined Beta-OS on the cable */
 
 static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
 {
@@ -55,9 +62,11 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
         const uint8_t *v;
         uint32_t level = 0;
         bool takeover = false;
-        while ((type == ETA_T_OPEN || type == ETA_T_SET || type == ETA_T_PROBE) && eta_ctrl_next_tlv(b, len, &off, &tag, &v, &n) > 0) {
+        while ((type == ETA_T_SYNC || type == ETA_T_OPEN || type == ETA_T_SET || type == ETA_T_PROBE) && eta_ctrl_next_tlv(b, len, &off, &tag, &v, &n) > 0) {
+            if (tag == ETA_TAG_TARGET_LAG) r->target = (int32_t)eta_get32(v);
             if (tag == ETA_TAG_CYCLE_US) r->cycle = eta_get16(v);
             if (tag == ETA_TAG_GENERATION) r->gen = eta_get16(v);
+            if (type == ETA_T_OPEN) r->target = 0;
             if (tag == ETA_TAG_BUFFER_US) level = eta_get32(v);
             if (tag == ETA_TAG_BUFFER_MS) level = eta_get16(v) * 1000u;
             takeover |= tag == ETA_TAG_TAKEOVER;
@@ -82,7 +91,7 @@ static void rx_says(int i, int type)
 {
     uint8_t b[512], v = ETA_VERSION, st = R[i].busy || R[i].other ? ETA_ST_STREAMING : ETA_ST_IDLE, id[ETA_DEVID_LEN], f[5] = { ETA_FMT_S16_LE }, p[2], mac[6] = { 2, 0, 0, 0, 0, R[i].mac };
     memset(id, R[i].id, sizeof id);
-    eta_put32(f + 1, 48000);
+    eta_put32(f + 1, R[i].rate ? R[i].rate : 48000);
     eta_ctrl_begin(b, sizeof b, (uint8_t)type, R[i].id);
     if (type == ETA_T_CAPS) {
         eta_put16(p, 1500);
@@ -109,6 +118,9 @@ static void rx_says(int i, int type)
             eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_COUNTERS, many, 24);
             eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_OUTPUT_DELAY, many, 4);
             eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_RING_LEVEL, many, 4);
+            uint8_t lag[8] = { 0 };
+            eta_put32(lag, (uint32_t)((R[i].target ? R[i].target : 20000000 + (int32_t)lead_seen) + R[i].off));   /* a follower holds what it was told */
+            if (!R[i].nosync) eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_SYNC_LAG, lag, 8);
         }
     } else if (type == ETA_T_PROBE_OK || type == ETA_T_OPEN_OK) {
         eta_put16(p, R[i].gen);
@@ -124,6 +136,7 @@ static void run(double seconds)
 {
     for (int k = 0; k < (int)(seconds * 10); k++) {
         T += 100000000ull;
+        lead_seen += (lead_ns - lead_seen) * 0.18;
         int n = nreply;
         struct { int who, type; } now_[64];
         memcpy(now_, reply, sizeof now_);
@@ -141,6 +154,7 @@ static void begin(const char *what, const char *chosen)
     static const fake_rx r[4] = { { .name = "Bedroom", .id = 0xc1, .mac = 3, .buffer = 50000 }, { .name = "Beta-OS", .id = 0xa1, .mac = 1, .buffer = 50000, .on = true },
                                   { .name = "Lyte-OS", .id = 0xb1, .mac = 1, .buffer = 50000 }, { .name = "Kitchen", .id = 0xd1, .mac = 4, .buffer = 50000 } };
     music = false;
+    lead_ns = lead_seen = 0;
     memcpy(R, r, sizeof R);
     nreply = 0;
     set_wifi(false);
@@ -201,7 +215,8 @@ static void cases(void)
 
     begin("music plays, ours is turned off, another is turned on: the music goes there by itself, and stays", "");
     music = true; run(5); assert(R[OLD].playing); off(OLD); run(12); plays_soon(D, "12 s later");
-    R[OLD].on = true; run(100); ON("Kitchen"); assert(R[D].opens == 1 && R[D].playing && !R[OLD].playing);
+    puts("     ours is turned on again: it joins, and the other plays on");
+    R[OLD].on = true; run(100); ON("Kitchen"); assert(R[D].opens == 1 && R[D].playing && R[OLD].playing);
     begin("the same with 4 s between them, and with 10 minutes", "");
     music = true; run(5); off(OLD); run(4); plays_soon(D, "4 s later"); off(D); run(600); plays_soon(C, "10 minutes later");
     begin("switched off by the user: stays with ours, which plays again when it is back; on again: switches", "");
@@ -217,8 +232,8 @@ static void cases(void)
     begin("the same with the music paused", "");
     off(OLD); run(12); R[D].on = true; run(6); ON("Kitchen"); assert(!R[D].opens);
 
-    begin("ours restarts within 9 s (Lyte OS) while the music plays, another was on all along: stays", "");
-    R[C].on = true; music = true; run(5); off(OLD); run(9); R[OLD].on = true; run(100); ON("Beta-OS"); assert(R[OLD].playing && !R[C].opens);
+    begin("ours restarts within 9 s (Lyte OS) while the music plays, another plays with it: that one plays on, ours joins again", "");
+    R[C].on = true; music = true; run(12); assert(R[C].playing && R[OLD].playing); off(OLD); run(9); R[OLD].on = true; run(100); ON("Beta-OS"); assert(R[OLD].playing && R[C].playing && R[C].opens == 1);
 
     begin("a second sender here (BAE beside ETA) took ours; ours goes, another comes: we don't take that from it", "");
     music = true; run(5); assert(R[OLD].playing);
@@ -244,8 +259,6 @@ static void cases(void)
     begin("the second sender switched first and plays: we wait where we are, and never take it", "");
     music = true; run(5); off(OLD); run(12); R[D].on = R[D].other = true; run(100); assert(R[D].other && !R[D].opens); R[D].other = false; run(6); assert(R[D].playing);
 
-    begin("it plays, and another is turned on: stays", "");
-    music = true; run(5); R[D].on = true; run(200); ON("Beta-OS"); assert(R[OLD].opens == 1 && !R[D].opens);
 
     begin("one was on all along, another is turned on after ours went: the new one", "");
     R[C].on = true; off(OLD); run(12); R[D].on = true; run(6); ON("Kitchen");
@@ -270,7 +283,7 @@ static void cases(void)
     begin("ours is gone, the user turns on another: it takes its place, no group, one stream", "");
     R[D].on = true; off(OLD); run(12); music = true; choose(BETA "," KITCHEN); run(10);
     ON("Kitchen"); assert(chosen() == 1 && R[D].opens == 1 && R[D].playing && shows_off("Beta-OS"));
-    R[OLD].on = true; run(20); ON("Kitchen"); assert(R[D].opens == 1 && chosen() == 1 && !shows_off("Beta-OS") && strstr(peers_text(), "Beta-OS"));
+    R[OLD].on = true; run(20); ON("Kitchen"); assert(R[D].opens == 1 && chosen() == 2 && R[OLD].playing && !shows_off("Beta-OS"));
 
     begin("both answer: turning on another makes a group", "");
     R[D].on = true; run(2); choose(BETA "," KITCHEN); run(5); music = true; run(5); assert(chosen() == 2 && R[D].playing && R[OLD].playing);
@@ -278,7 +291,7 @@ static void cases(void)
     puts("     the first of that group goes: the other plays on without a break; switched off after a minute");
     { int n = R[D].opens; off(OLD); run(50); ON("Kitchen"); assert(chosen() == 2 && R[D].opens == n); run(15); ON("Kitchen"); assert(chosen() == 1 && R[D].opens == n && shows_off("Beta-OS"));
       music = false; run(12); music = true; run(12); ON("Kitchen"); assert(R[D].playing && chosen() == 1);
-      n = R[D].opens; R[OLD].on = true; run(30); assert(R[D].opens == n && !R[OLD].playing && !shows_off("Beta-OS")); }
+      n = R[D].opens; R[OLD].on = true; run(30); assert(R[D].opens == n && R[OLD].playing && !shows_off("Beta-OS")); }
 
     begin("the second of a group goes, and is back within the minute: it joins again", "");
     R[D].on = true; run(2); choose(BETA "," KITCHEN); run(5); music = true; run(5); off(D); run(40); R[D].on = true; run(10);
@@ -290,6 +303,77 @@ static void cases(void)
 
     begin("a group that is gone, and one other answers: it takes over after about a minute", "");
     R[D].on = true; run(2); choose(BETA "," KITCHEN); run(5); off(D); off(OLD); R[C].on = true; run(45); ON(""); run(30); ON("Bedroom"); assert(chosen() == 1);
+
+    /* ---- SPEC 11.8 ---- */
+#define SAYS(part) assert(strstr(says_notice(), part))
+    begin("music plays, another is turned on: it joins, and the first one notices nothing", "");
+    music = true; run(5); assert(R[OLD].playing);
+    { uint64_t t0 = T; R[D].on = true; while (!R[D].playing && T - t0 < 60 * SWITCH_SEC) run(0.1);
+      printf("       it plays %.1f s after it was there\n", (double)(T - t0) * 1e-9); assert(T - t0 < 6 * SWITCH_SEC); }
+    run(1); SAYS("Kitchen joined"); run(200); assert(chosen() == 2 && R[OLD].opens == 1 && R[D].opens == 1 && R[OLD].playing && R[D].target == 20000000 && !R[OLD].target);
+    puts("     a pause: both again after it");
+    music = false; run(12); assert(!R[OLD].playing && !R[D].playing); music = true; run(8); assert(R[OLD].playing && R[D].playing && R[D].opens == 2);
+    puts("     taken out by hand: the first plays on, and it stays out, also after it is turned on again");
+    choose(BETA); run(100); assert(!R[D].playing && chosen() == 1 && R[OLD].playing && R[OLD].opens == 2); off(D); run(20); R[D].on = true; run(100); assert(!R[D].playing && R[OLD].opens == 2);
+    { known_rx k; known_load(&k, taken_out_file()); assert(k.n == 1 && k.id[0][0] == R[D].id); }   /* after a restart too */
+    puts("     turned on by hand: it plays, and joins by itself from then on");
+    choose(BETA "," KITCHEN); run(10); assert(R[D].playing && R[OLD].playing); off(D); run(80); assert(chosen() == 1); R[D].on = true; run(20); assert(R[D].playing);
+
+    begin("the first one is taken out by hand: the other plays on", "");
+    R[D].on = true; music = true; run(20); assert(R[D].playing); choose(KITCHEN); run(60); ON("Kitchen"); assert(!R[OLD].playing && R[D].playing && R[D].opens == 1 && chosen() == 1);
+    music = false; run(12); music = true; run(12); ON("Kitchen"); assert(R[D].playing && !R[OLD].playing);
+
+    begin("two are turned on at once: both join", "");
+    music = true; run(5); R[C].on = R[D].on = true; run(20); assert(chosen() == 3 && R[C].playing && R[D].playing && R[OLD].opens == 1);
+
+    begin("it can't get in sync: off again after 5 s, and said; not tried again; by hand it is", "");
+    R[D].off = 3000000; R[D].on = true; music = true; run(20);
+    assert(!R[D].playing && R[D].opens == 1 && chosen() == 1 && R[OLD].opens == 1 && strstr(peers_text(), "couldn't stay in sync")); SAYS("Kitchen couldn't stay in sync");
+    run(100); off(D); run(20); R[D].on = true; run(100); assert(R[D].opens == 1); R[D].off = 0; choose(BETA "," KITCHEN); run(10); assert(R[D].playing && !strstr(peers_text(), "couldn't"));
+
+    begin("it never answers OPEN: off, the first plays on", "");
+    R[D].how = NEVER; R[D].on = true; music = true; run(30); assert(chosen() == 1 && R[OLD].opens == 1 && R[OLD].playing); SAYS("Kitchen didn't start");
+
+    begin("the one that plays can't be followed (no group sync): nobody joins, and said once; by hand they still play together", "");
+    R[OLD].nosync = R[D].on = true; music = true; run(12); assert(!R[D].opens && chosen() == 1); SAYS("Beta-OS can't play in sync with others, so Kitchen didn't join");
+    choose(BETA "," KITCHEN); run(60); assert(chosen() == 2 && R[D].playing && R[OLD].playing && R[D].opens == 1);
+    begin("the newcomer can't follow (no group sync): off again, the first plays on", "");
+    R[D].nosync = R[D].on = true; music = true; run(20); assert(!R[D].playing && R[D].opens == 1 && chosen() == 1 && R[OLD].opens == 1); SAYS("Kitchen couldn't stay in sync");
+
+    begin("it plays for another computer: not joined, nor within a minute after that stops; then it is", "");
+    R[D].on = R[D].busy = true; music = true; run(100); assert(!R[D].opens); R[D].busy = false; run(50); assert(!R[D].opens); run(20); assert(R[D].playing);
+    puts("     that computer takes it back: it leaves, and never takes it from there");
+    R[D].playing = false; R[D].other = true; R[D].err = ETA_ERR_TAKEN_OVER; rx_says(D, ETA_T_ERROR); run(100);
+    assert(R[D].other && !R[D].taken && chosen() == 1 && R[OLD].opens == 1); R[D].other = false; run(50); assert(!R[D].playing); run(20); assert(R[D].playing);
+    puts("     new music here doesn't take it from there either");
+    music = false; run(12); R[D].other = true; music = true; run(20); assert(R[D].other && !R[D].taken && R[OLD].playing);
+
+    begin("its automatic pairing is off: not joined", "");
+    R[D].on = R[D].refuses = true; music = true; run(100); assert(!R[D].opens && chosen() == 1);
+    begin("it can't play this rate: not joined, and said", "");
+    R[D].rate = 44100; R[D].on = true; music = true; run(100); assert(!R[D].opens && chosen() == 1); SAYS("Kitchen can't play 48 kHz");
+    begin("no DAC yet: joins once it has one", "");
+    R[D].how = NO_DAC; R[D].on = true; music = true; run(30); assert(!R[D].opens); R[D].how = WORKS; run(8); assert(R[D].playing);
+    begin("switching by itself is off: nor does another join", "");
+    autoswitch(false); R[D].on = true; music = true; run(100); assert(!R[D].opens && chosen() == 1); autoswitch(true); run(8); assert(R[D].playing);
+
+    begin("a group that plays loses one three times in a minute: the one that stayed plays alone", "");
+    R[D].on = true; music = true; run(20); for (int i = 0; i < 3; i++) { off(D); run(4); R[D].on = true; run(9); }
+    run(60); assert(chosen() == 1 && R[OLD].playing && !R[D].playing && R[OLD].opens == 1); SAYS("only Beta-OS plays now");
+    begin("the newest falls out of sync three times: it plays alone", "");
+    R[D].on = true; music = true; run(20); R[D].off = 3000000; run(40);
+    assert(chosen() == 1 && R[D].playing && !R[OLD].playing); SAYS("only Kitchen plays now"); run(100); assert(!R[OLD].playing);
+    begin("twice, then it holds: still a group", "");
+    R[D].on = true; music = true; run(20); R[D].off = 3000000; run(11); R[D].off = 0; run(100); assert(chosen() == 2 && R[D].playing && R[OLD].playing);
+
+    begin("the cable is pulled for 5 s: both play again", "");
+    R[D].on = true; music = true; run(20); off(D); off(OLD); run(5); R[D].on = R[OLD].on = true; run(15); assert(chosen() == 2 && R[D].playing && R[OLD].playing);
+
+    begin("on Wi-Fi, never played to: not joined", "");
+    set_wifi(true); R[D].on = true; music = true; run(100); assert(!R[D].opens);
+    begin("on Wi-Fi, played to before: joins, with a larger buffer until a pause", "");
+    set_wifi(true); played_before(D); music = true; run(5); R[D].on = true; run(20); assert(R[D].playing && R[OLD].playing && R[OLD].opens == 1);
+    wifi_checks();
 
     /* ---- SPEC 11.7 ---- */
     begin("the first stream works: nobody's settings change", "");
