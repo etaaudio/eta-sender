@@ -51,6 +51,8 @@ static struct {
     uint32_t stream_fmt_epoch;
     eta_format refused_fmt;
     uint32_t buffer_us, buffer_min_us;   /* the receiver's buffer level, CAPS BUFFER_MS or BUFFER_US (SPEC 1.4, 1.12), and its smallest */
+    uint32_t block_us;                /* its USB block, CAPS BLOCK_US (SPEC 1.13); 0 = it doesn't say */
+    bool block_auto;
     struct { char id[65], name[41]; bool cur, leader; } rx_out[8];   /* its playback devices, CAPS OUTPUTS (SPEC 1.5; leader: 1.10) */
     int n_rx_out;
     struct { char id[2 * ETA_DEVID_LEN + 1], name[41]; } rx_wait[4];   /* senders waiting to pair, CAPS WAITING (revision 1.8) */
@@ -1009,6 +1011,9 @@ static void on_caps(const uint8_t *b, size_t len, const eta_tlv_index *t, int if
     }
     /* SPEC 1.4: the level to aim for; the Core Audio device reports it as latency */
     uint32_t bm = eta_buffer_caps(t->v[ETA_TAG_BUFFER_MS], t->n[ETA_TAG_BUFFER_MS], t->v[ETA_TAG_BUFFER_US], t->n[ETA_TAG_BUFFER_US], &c.buffer_min_us);
+    const uint8_t *bl = t->n[ETA_TAG_BLOCK_US] == 8 ? t->v[ETA_TAG_BLOCK_US] : NULL;   /* revision 1.13 */
+    c.block_us = bl ? eta_get32(bl) : 0;
+    c.block_auto = bl && !eta_get32(bl + 4);
     if (bm != c.buffer_us) {
         c.buffer_us = bm;
         uint32_t gb = ng > 1 ? group_buffer_us() : bm;   /* a group: the largest level any member asked for (SPEC 11.4) */
@@ -2209,6 +2214,27 @@ int control_rx_set(uint32_t buffer_us, const char *output_id, const char **err)
     return r;
 }
 
+/* Revision 1.13, for tests: the USB block of our receiver, us; 0 = automatic. The reply is CAPS, or ERROR BAD_SETTING. */
+int control_rx_block(uint32_t us, const char **err)
+{
+    __block int r = -1;
+    __block const char *e = NULL;
+    dispatch_sync(q, ^{
+        if (!c.pr.paired || atomic_load(&c.pinned) < 0) { e = "no receiver connected"; return; }
+        if (!c.block_us) { e = "this receiver can't change its USB blocks"; return; }
+        if (2 * us > c.buffer_us) { e = "a USB block can be half the buffer at most"; return; }
+        uint8_t v[4];
+        eta_put32(v, us);
+        eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, c.epoch);
+        ADD(ETA_TAG_BLOCK_US, v, 4);
+        send_ctrl(c.pr.mac);
+        fprintf(stderr, "etad: asked the receiver for USB blocks of %u us (0 = automatic)\n", us);
+        r = 0;
+    });
+    *err = e;
+    return r;
+}
+
 /* Revision 1.8: let a waiting sender pair with our receiver (SET PAIR_ID; the reply is CAPS, or ERROR BAD_SETTING). */
 int control_rx_pair(const char *hex, const char **err)
 {
@@ -2496,14 +2522,14 @@ char *control_status_json(void)
             "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"dsd\":\"%s\",\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
             "\"device_format\":\"%s\",\"rate\":%u,\"sender_mode\":\"%s\",\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
-            "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
+            "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"usb_block_ms\":%g,\"usb_block_auto\":%s,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
             "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx_waiting\":%s,\"group\":%s,\"rx\":",
             stname[c.st], pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, c.pr.paired ? "true" : "false", c.pr.mac[0], c.pr.mac[1], c.pr.mac[2], c.pr.mac[3],
             c.pr.mac[4], c.pr.mac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], paths, b, a, phys_name(phys), rate, sender_modes[atomic_load(&smode)],
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
             atomic_load(&s->bit_perfect) && phys != ETA_SHM_PHYS_F32 ? "true" : "false",
             live ? wire_name(c.sp.wire) : "", live ? c.max_packet : 0, live ? c.sp.ppc : 0, live ? c.sp.gen : 0,
-            atomic_load(&s->rate_offset_ppb) / 1000.0, level, (c.buffer_us ? c.buffer_us : ETA_TARGET_MS * 1000) / 1000.0, group_min_us() / 1000.0,
+            atomic_load(&s->rate_offset_ppb) / 1000.0, level, (c.buffer_us ? c.buffer_us : ETA_TARGET_MS * 1000) / 1000.0, group_min_us() / 1000.0, c.block_us / 1000.0, c.block_auto ? "true" : "false",
             live ? c.sp.cycle_us : (c.cycle_fallback ? ETA_CYCLE_US : c.cycle_us), c.cycle_us, (unsigned long long)atomic_load(&W.gaps),
             (unsigned long long)atomic_load(&W.late_cycles), (unsigned long long)atomic_load(&W.underruns),
             (unsigned long long)atomic_load(&W.packets), (unsigned long long)atomic_load(&s->overwrites),

@@ -228,6 +228,7 @@ int control_set_sender_mode(const char *name, const char **err);   /* `sender pr
 int  control_set_cycle(uint32_t us, const char **err);   /* SPEC 1.6; persisted; restarts a running stream */
 /* SPEC 7.4: ask the paired receiver for a buffer level (0 = leave it) and/or a device (NULL = leave it). */
 int  control_rx_set(uint32_t buffer_us, const char *output_id, const char **err);
+int  control_rx_block(uint32_t us, const char **err);   /* revision 1.13: SET BLOCK_US; 0 = automatic */
 int  control_rx_pair(const char *device_id_hex, const char **err);   /* revision 1.8: SET PAIR_ID */
 int  control_pair(const char *id, const char **err);   /* 0, or -1 with *err */
 /* Revision 1.9: the receivers to play to, "a,b,..." (NAME or DEVICE_ID hex), the first leading the clock;

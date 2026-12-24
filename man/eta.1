@@ -66,6 +66,11 @@ the leader.
 .TP
 .BI "rx output" " id " \fR[\fIid\fR...]
 Play on these DACs, up to 4, in sync; the first leads.
+.TP
+.BR "rx usb" " [" auto "|\fIms\fR]"
+For tests: how much sound the receiver hands to its USB controller at a time, 0.125, 0.25, 0.5, 1 or 2 ms,
+or chosen from its buffer (auto). The music breaks for a moment. Alone: what it is now.
+Only for receivers that offer it.
 .SS Sound
 .TP
 .BI cycle " us"

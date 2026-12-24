@@ -24,6 +24,7 @@ static void usage(void)
         "       eta cycle <us>                    (send cycle 125..4000 us, default 500: longer = fewer, bigger packets)\n"
         "       eta rx output                     (the receiver's DACs; * in use, L the leader)\n"
         "       eta rx output <id> [<id>...]      (play on these DACs, up to 4, in sync; the first leads)\n"
+        "       eta rx usb [auto|<ms>]            (for tests: the receiver's USB block, 0.125 to 2 ms; alone: what it is now)\n"
         "       eta histo --dump <file.csv>\n"
         "       eta peers                         (receivers heard recently)\n"
         "       eta pair <id>                     (pair with one of them)\n"
@@ -334,6 +335,25 @@ int main(int argc, char **argv)
             field(p, "leader", lead, sizeof lead);
             printf("%s%s %-28s %s\n", strcmp(cur, "true") ? " " : "*", strcmp(lead, "true") ? " " : "L", id, name);
         }
+        return 0;
+    }
+    if (!strcmp(cmd, "rx") && argc == 3 && !strcmp(argv[2], "usb")) {   /* revision 1.13 */
+        xpc_object_t r = request(msg(ETA_XPC_STATUS));
+        const char *j = xpc_dictionary_get_string(r, "json"), *p = j ? strstr(j, "\"usb_block_ms\":") : NULL;
+        char ms[16] = "", au[8] = "";
+        if (p) { field(p, "usb_block_ms", ms, sizeof ms); field(p, "usb_block_auto", au, sizeof au); }
+        if (strtod(ms, NULL) > 0) printf("USB blocks of %s ms (%s)\n", ms, strcmp(au, "true") ? "set by hand" : "automatic");
+        else printf("this receiver doesn't say how big its USB blocks are\n");
+        return 0;
+    }
+    if (!strcmp(cmd, "rx") && argc == 4 && !strcmp(argv[2], "usb")) {
+        if (strlen(argv[3]) > 8) usage();   /* etad checks it */
+        char c[32];
+        snprintf(c, sizeof c, "rx usb %s", argv[3]);
+        char *j = sock_cmd(c);
+        if (print_reply_error(j)) return 1;
+        free(j);
+        printf("asked the receiver for %s%s (a short break in the music; eta rx usb to check)\n", argv[3], strcmp(argv[3], "auto") ? " ms USB blocks" : "matic USB blocks");
         return 0;
     }
     if (!strcmp(cmd, "rx") && argc >= 4 && argc <= 7 && !strcmp(argv[2], "output")) {   /* revision 1.10: several DACs */
