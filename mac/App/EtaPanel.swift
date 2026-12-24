@@ -19,12 +19,12 @@ struct EtaPanel: View {
     static let cycles: [(Int, String)] = [(125, "125 µs: for buffers under 1 ms"), (250, "250 µs: steadiest wired"), (500, "500 µs: default"), (1000, "1 ms"),
                                           (2000, "2 ms: lighter load"), (3000, "3 ms"), (4000, "4 ms: Wi-Fi")]
     /// us; those the receiver can't do are left out, and the line below the picture says so: under 10 ms they show only when the receiver offers them (eta-tui's BUFFERS)
-    static let buffers: [(Int, String)] = [(350, "0.35 ms: may click"), (400, "0.4 ms: may click"), (500, "0.5 ms: may click"), (750, "0.75 ms: 32 samples, may click"), (1_000, "1 ms: may click"),
-                                           (1_500, "1.5 ms: 64 samples, may click"), (2_000, "2 ms: may click"),
-                                           (3_000, "3 ms: 128 samples, may click"), (6_000, "6 ms: 256 samples, may click"),
-                                           (10_000, "10 ms: real-time kernel"), (12_000, "12 ms: 512 samples"), (20_000, "20 ms"),
-                                           (24_000, "24 ms: 1,024 samples"), (30_000, "30 ms: quiet wired"), (48_000, "48 ms: 2,048 samples"),
-                                           (50_000, "50 ms: default"), (96_000, "96 ms: 4,096 samples"), (100_000, "100 ms: busy network"), (150_000, "150 ms"),
+    static let buffers: [(Int, String)] = [(350, "0.35 ms: may click"), (400, "0.4 ms: may click"), (500, "0.5 ms: may click"), (750, "0.75 ms: may click"), (1_000, "1 ms: may click"),
+                                           (1_500, "1.5 ms: may click"), (2_000, "2 ms: may click"),
+                                           (3_000, "3 ms: may click"), (6_000, "6 ms: may click"),
+                                           (10_000, "10 ms: real-time kernel"), (12_000, "12 ms"), (20_000, "20 ms"),
+                                           (24_000, "24 ms"), (30_000, "30 ms: quiet wired"), (48_000, "48 ms"),
+                                           (50_000, "50 ms: default"), (96_000, "96 ms"), (100_000, "100 ms: busy network"), (150_000, "150 ms"),
                                            (200_000, "200 ms: Wi-Fi"), (300_000, "300 ms: weak Wi-Fi"), (500_000, "500 ms: most robust")]
     var bufferUs: Int { Int(((n("buffer_ms") ?? 50) * 1000).rounded()) }
     var cycleUs: Int { p.status["cycle_setting_us"] as? Int ?? 500 }
@@ -46,8 +46,14 @@ struct EtaPanel: View {
         let rows = Self.buffers.filter { $0.0 >= min || $0.0 == bufferUs }
         return rows.contains { $0.0 == bufferUs } ? rows : (rows + [(bufferUs, String(format: "%g ms", Double(bufferUs) / 1000))]).sorted { $0.0 < $1.0 }
     }
-    /// Frames in that time at 44.1 and 48 kHz (eta-tui's `samples`).
-    static func samples(_ us: Int) -> String { "\((us * 44_100 + 500_000) / 1_000_000) / \((us * 48_000 + 500_000) / 1_000_000)" }
+    /// Frames in that time, to the nearest one (eta-tui's `samples`).
+    nonisolated static func samples(_ us: Int, _ rate: Int) -> Int { (us * rate + 500_000) / 1_000_000 }
+    /// The rate the sizes are counted at: what plays, or what the sender is set to while nothing does. None for a DSD file: its bits aren't samples of that kind.
+    var rate: Int? {
+        if ((p.status["player"] as? [String: Any])?["dsd_rate"] as? Int ?? 0) > 0 { return nil }
+        return (p.status["rate"] as? Int).flatMap { $0 > 0 ? $0 : nil }
+    }
+    func size(_ us: Int, _ name: String) -> String { rate.map { "\(name)  (\(Self.samples(us, $0)) samples)" } ?? name }
 
     func s(_ k: String) -> String { p.status[k].map { "\($0)" } ?? "—" }
     func n(_ k: String) -> Double? { p.status[k] as? Double ?? (p.status[k] as? Int).map(Double.init) }
@@ -255,19 +261,17 @@ struct EtaPanel: View {
                     Text("Your own: pick below").tag(-1)
                 }.disabled(!paired)
                 Picker("Send cycle", selection: Binding(get: { p.status["cycle_setting_us"] as? Int ?? 500 }, set: { wantCycle = nil; p.run("cycle \($0)") })) {
-                    ForEach(Self.cycles, id: \.0) { Text("\($0.1)  (\(Self.samples($0.0)))").tag($0.0) }
+                    ForEach(Self.cycles, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
                 }
                 Picker("Receiver buffer", selection: Binding(get: { bufferUs }, set: { wantCycle = nil; p.run(String(format: "rx buffer %g", Double($0) / 1000)) })) {
-                    ForEach(bufferRows, id: \.0) { Text("\($0.1)  (\(Self.samples($0.0)))").tag($0.0) }
+                    ForEach(bufferRows, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
                 }.disabled(!paired)
                 BufferView(us: bufferUs, cycle: p.status["cycle_setting_us"] as? Int ?? 500,
-                           min: Int(((n("buffer_min_ms") ?? 10) * 1000).rounded()), track: track).opacity(paired ? 1 : 0.4)
+                           min: Int(((n("buffer_min_ms") ?? 10) * 1000).rounded()), rate: rate, track: track).opacity(paired ? 1 : 0.4)
                 if paired, (n("buffer_min_ms") ?? 10) >= 1 {
                     Text(String(format: "This receiver's smallest buffer is %g ms. Smaller ones, down to 0.35 ms, need a receiver in fast mode.", n("buffer_min_ms") ?? 10))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Text("In brackets: samples at 44.1 / 48 kHz. Twice as many at 88.2 / 96, four times at 176.4 / 192.")
-                    .font(.caption).foregroundStyle(.secondary)
                 Picker("DSD", selection: Binding(get: { p.status["dsd"] as? String ?? "auto" }, set: { p.run("dsd \($0)") })) {
                     Text("Auto: native if the DAC takes it").tag("auto")
                     Text("Native DSD").tag("native")
@@ -336,7 +340,7 @@ struct PlayTrack {
 
 /// The receiver's buffer as a row of sends, with its samples below (eta-tui's `buffer_view`), in the colour of how it plays.
 struct BufferView: View {
-    let us: Int, cycle: Int, min: Int, track: PlayTrack
+    let us: Int, cycle: Int, min: Int, rate: Int?, track: PlayTrack
     static let colors: [Color] = [.green.opacity(0.65), Color(red: 0.984, green: 0.702, blue: 0.082),   // #fbb315
                                   Color(red: 0.945, green: 0.541, blue: 0.349), Color(red: 0.863, green: 0.235, blue: 0.239)]   // #f18a59, #dc3c3d
 
@@ -361,7 +365,7 @@ struct BufferView: View {
     var body: some View {
         let block = cycle * sends, v = verdict, level = track.level(us, cycle)
         VStack(alignment: .leading, spacing: 6) {
-            Text("Each block is \(sends == 1 ? "one send" : "\(sends) sends"): \(EtaPanel.samples(block)) samples").font(.caption).foregroundStyle(.secondary)
+            Text("Each block is \(sends == 1 ? "one send" : "\(sends) sends"): " + (rate.map { "\(EtaPanel.samples(block, $0)) samples at \(Self.ms($0)) kHz" } ?? "\(Self.ms(block)) ms")).font(.caption).foregroundStyle(.secondary)
             Canvas { g, size in
                 let w = size.width * CGFloat(block) / CGFloat(us)
                 for i in 0..<((us + block - 1) / block) {
@@ -371,9 +375,9 @@ struct BufferView: View {
                 }
             }.frame(height: 26)
                 .accessibilityElement().accessibilityLabel(["Plays clear", "Rare gaps", "Gaps", "Doesn't play"][level])
-            ForEach([44_100, 48_000], id: \.self) { rate in
+            if let rate {
                 HStack(spacing: 0) {
-                    Text(rate == 48_000 ? "48 family" : "44.1 family").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Samples").frame(maxWidth: .infinity, alignment: .leading)
                     ForEach(1..<5) { q in Text("\((us * rate * q + 2_000_000) / 4_000_000)").frame(maxWidth: .infinity, alignment: .trailing) }
                 }.font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
             }

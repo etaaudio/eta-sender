@@ -1,4 +1,4 @@
-// The settings panel's playback colours: make -C mac test-panel
+// The settings panel's playback colours and sample counts: make -C mac test-panel
 @main struct TestPlayTrack {
     static func main() {
         func ck(_ ok: Bool, line: Int = #line) { if !ok { fatalError("line \(line)") } }
@@ -15,6 +15,7 @@
         t.update(key: "a", playing: false, count: 0, now: 26); ck(t.level(2_000, 250) == 0)  // stopped
         t.update(key: "b", playing: true, count: 0, now: 27); ck(t.level(5_000, 125) == 2)   // another setting: its forecast
         ck(t.level(1_000, 1000) == 3)               // can't hold two sends, whatever was counted
-        print("ok   playback colours")
+        ck(EtaPanel.samples(20_000, 44_100) == 882 && EtaPanel.samples(20_000, 192_000) == 3840 && EtaPanel.samples(500_000, 768_000) == 384_000)
+        print("ok   playback colours and sample counts")
     }
 }
