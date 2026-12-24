@@ -76,7 +76,7 @@ char *json_interfaces(const iface_info *f, int n, const char *mode, int selected
 
 /* ---- peers.c: receivers heard recently (docs/status-socket.md: peers) ---- */
 #define PEERS_MAX 16
-enum { PEER_PAIRED, PEER_AVAILABLE, PEER_REFUSED, PEER_DISCOVERED };
+enum { PEER_PAIRED, PEER_AVAILABLE, PEER_REFUSED, PEER_DISCOVERED, PEER_GONE };   /* GONE: switched off, not answering (SPEC 11.6) */
 typedef struct {
     char id[2 * ETA_DEVID_LEN + 1];   /* DEVICE_ID hex when known (SPEC 11.1), else the MAC string */
     uint8_t mac[6];           /* all zero: only announced by DNS-SD, never heard */
@@ -87,6 +87,7 @@ typedef struct {
     int ifi;                  /* index into the BPF interfaces it was heard on; -1 unknown */
     uint64_t last_ns;
     uint64_t caps_ns;         /* its last CAPS: only that says who it is (a STATUS has no DEVICE_ID) */
+    uint64_t since;           /* answers CAPS since then, without a pause (SWITCH_LAPSE) */
     bool busy;                /* and then: playing from a sender */
 } peer_seen;
 typedef struct { peer_seen e[PEERS_MAX]; int n; } peer_list;   /* newest first */

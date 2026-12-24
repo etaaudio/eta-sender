@@ -6,9 +6,10 @@ uint64_t pretend_now_ns(void) { return T; }
 etad_t W;
 _Atomic int sender_pace;
 const uint8_t etad_broadcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+static eta_shm *shm;
 static bpf_if ifs[2] = { { .fd = 1, .name = "en3", .mtu = 1500, .ufd = -1 }, { .fd = 2, .name = "en0", .wifi = true, .mtu = 1500, .ufd = -1 } };
 static disc_rec none[DISC_MAX];
-static char dir[] = "build/switch-XXXXXX";   /* run from mac/ */
+static char dir[] = "/tmp/switch-XXXXXX";
 int bpf_set_peer(bpf_if *t, const uint8_t m[6]) { (void)t; (void)m; return 0; }
 int bpf_send(bpf_if *t, const uint8_t dst[6], const void *b, size_t n) { (void)n; rig_send((int)(t - ifs), dst, b); return 0; }
 int bpf_recv(bpf_if *t, uint8_t *b, size_t n, uint8_t s[6]) { (void)t; (void)b; (void)n; (void)s; return 0; }
@@ -22,15 +23,24 @@ void iface_refresh(const char *name, bool *link, uint32_t *mtu) { (void)name; *l
 int dnssd_start(dispatch_queue_t x) { (void)x; return 0; }
 const disc_rec *dnssd_table(void) { return none; }
 bool eui64_mac(const struct in6_addr *a, uint8_t m[6]) { (void)a; (void)m; return false; }
-void stream_publish(const stream_params *p) { (void)p; }
-bool play_active(void) { return false; }
-bool play_ready(void) { return false; }
+void stream_publish(const stream_params *p) { (void)p; atomic_store(&W.started_epoch, p->epoch); }
+bool play_active(void) { return music; }
+bool play_ready(void) { return music; }
 bool play_paused(void) { return false; }
 void play_info(play_status *o) { memset(o, 0, sizeof *o); }
 
 static void deliver(int ifi, const uint8_t *b, int len, const uint8_t mac[6]) { on_packet(ifi, b, len, mac, T); }
 static void tick_sender(void) { tick(); }
-static const char *playing_to(void) { return c.st == READY ? c.rx_name : ""; }
+static const char *playing_to(void) { for (int i = 0; i < ng; i++) if (answers(i) && !g[i].off) return i ? g[i].rx_name : c.rx_name; return ""; }
+static const char *says_notice(void) { return c.notice[0] && T - c.notice_at < SWITCH_SHOWN ? c.notice : ""; }
+static bool says_error(const char *part) { return strstr(c.last_error, part); }
+static void choose(const char *list) { const char *err; assert(!control_set_group(list, &err)); }
+static int chosen(void) { int n = 0; for (int i = 0; i < ng; i++) n += !g[i].off; return n; }
+static const char *peers_text(void) { static char *p; free(p); return p = control_peers_json(); }
+static known_rx *known(void) { return &c.known; }
+static const char *known_file(void) { static char p[512]; path(p, sizeof p, "known"); return p; }
+static uint32_t cycle_now(void) { return c.cycle_us; }
+static void settings(uint32_t us) { c.cycle_us = us; }
 static const char *says_switched(void) { return c.switched_from[0] && T - c.switched_at < SWITCH_SHOWN ? c.switched_from : ""; }
 static void set_wifi(bool on) { for (int i = 0; on && i < 4; i++) if (i != OLD) R[i].ifi = 1; }
 static void start(const char *chosen)
@@ -44,16 +54,22 @@ static void start(const char *chosen)
     c.ifs = ifs;
     c.nifs = 2;
     c.cycle_us = 500;
+    memset(&grp, 0, sizeof grp);
+    grp.leader = -1;
     eta_clock_init(&c.clk, 48000, 0, 0);
     if (chosen[0]) { char sel[MAX_MEMBERS][65] = { { 0 } }; strlcpy(sel[0], chosen, 65); save_group(chosen); apply_group(sel, 1, T); }
 }
 
 int main(void)
 {
-    freopen("/dev/null", "w", stderr);
+    freopen(LOG_TO, "w", stderr);
     assert(mkdtemp(dir));
-    W.shm = calloc(1, sizeof *W.shm);
-    W.shm->ring_bytes = ETA_SHM_RING_BYTES;
+    W.shm = shm = calloc(1, sizeof *shm);
+    shm->ring_bytes = ETA_SHM_RING_BYTES;
+    shm->phys = ETA_SHM_PHYS_S16;
+    shm->rate = 48000;
+    shm->bytes_per_frame = 4;
+    q = dispatch_queue_create("test", DISPATCH_QUEUE_SERIAL);
     cases();
 
     begin("the receiver chosen by name: the choice moves too, for the next start", "Beta-OS");
@@ -71,12 +87,10 @@ int main(void)
     begin("the same Pi, paired over Wi-Fi: its new card is found on the cable", "");
     off(OLD); strcpy(c.pr.ifname, "en0"); c.pinned = -1; go(DISCOVERING); R[NEW].on = true; run(4); ON("Lyte-OS");
 
-    begin("a group of receivers: never", "");
-    char two[MAX_MEMBERS][65] = { "Beta-OS", "Kitchen" };
-    apply_group(two, 2, T);
-    off(OLD); run(5); R[NEW].on = R[C].on = true; run(300); ON("");
-
     begin("unpaired by the user: nothing to tell any more", "");
     off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS"); assert(says_switched()[0]); unpair_now(T); assert(!says_switched()[0]);
+    const char *left[] = { "caps", "cycle_us", "group", "known", "peer" };
+    for (int i = 0; i < 5; i++) { char p[512]; path(p, sizeof p, left[i]); unlink(p); }
+    assert(!rmdir(dir));
     printf("ok   etad: a new receiver in the place of one that is gone\n");
 }

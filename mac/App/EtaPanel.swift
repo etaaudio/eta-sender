@@ -143,7 +143,7 @@ struct EtaPanel: View {
             if let e = err { parts.append(String(format: "sync %+.0f µs", e)) }
             if let n = m["slips"] as? Int { parts.append("\(n) slips") }
         }
-        parts.append(m["last_error"] as? String ?? "")
+        parts.append(m["last_error"] as? String ?? (members.isEmpty && s("state") == "FAULT" && chosen.first?.key == id ? "not answering" : ""))
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
@@ -239,6 +239,7 @@ struct EtaPanel: View {
                 Label(verdict.0, systemImage: "circle.fill").foregroundStyle(verdict.1)
                 if let e = p.status["last_error"] as? String, !e.isEmpty { Text(e).foregroundStyle(.red).font(.caption) }
                 if let old = p.status["switched_from"] as? String { Text("Switched to \(s("receiver")): \(old) is gone").foregroundStyle(.orange).font(.caption) }
+                if let t = p.status["notice"] as? String { Text(t).foregroundStyle(.orange).font(.caption) }
                 LabeledContent("Receiver", value: paired ? s("receiver") : "not paired")
                 LabeledContent("DAC", value: s("dac"))
                 LabeledContent("Network", value: s("interface"))

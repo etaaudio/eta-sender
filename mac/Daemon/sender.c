@@ -98,6 +98,8 @@ void sender_cycle(uint64_t now)
     m[0] = (member_params){ !p.out0, -1, p.gen, { 0 }, p.ppc, p.cap_frames };
     memcpy(m[0].peer, p.peer, 6);
     for (int i = 1; i < nm; i++) m[i] = p.more[i - 1];
+    /* one that never opened has no packet count; splitting over 0 packets wrote past n[] below and crashed etad (0.5.3) */
+    for (int i = 0; i < nm; i++) m[i].live = m[i].live && m[i].ppc >= 1 && m[i].ppc <= 255 && m[i].cap_frames;
     uint64_t cap = 0;   /* what every member can carry this cycle */
     for (int i = 0; i < nm; i++)
         if (m[i].live && (!cap || (uint64_t)m[i].ppc * m[i].cap_frames < cap)) cap = (uint64_t)m[i].ppc * m[i].cap_frames;
