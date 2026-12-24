@@ -80,7 +80,7 @@ static char *reply_for(char *cmd)
         else {
             if (!strcmp(w, "pause")) play_pause();
             else if (!strcmp(w, "resume")) play_resume();
-            else if (!strcmp(w, "toggle")) { if (play_paused()) play_resume(); else play_pause(); }
+            else if (!strcmp(w, "toggle")) play_toggle();
             else if (!strcmp(w, "next")) play_skip(1);
             else if (!strcmp(w, "prev")) play_skip(-1);
             else play_stop();

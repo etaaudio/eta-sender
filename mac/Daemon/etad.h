@@ -271,6 +271,7 @@ int  play_start(const play_req *r, const char **err);   /* takes the descriptors
 void play_stop(void);
 void play_pause(void);
 void play_resume(void);
+void play_toggle(void);                    /* the other of what was asked for last, reached or not */
 void play_skip(int dir);                   /* +1 next, -1 previous (or restart after 3 s) */
 void play_seek(double s);                  /* to s seconds into the current track */
 bool play_active(void);

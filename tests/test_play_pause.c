@@ -1,5 +1,5 @@
 /* A pause in ETA Player (`eta play`): the music fades out instead of stopping dead, and goes on after a resume where it was
- * heard last. The real player and sender code, a sine in a WAV file, about 2 s. make -C mac test-etad
+ * heard last. The real player and sender code, a sine in a WAV file, about 10 s. make -C mac test-etad
  * SPDX-License-Identifier: MIT */
 #include "../mac/Daemon/source_test.c"
 #include <assert.h>
@@ -36,6 +36,26 @@ static void open_stream(void)
 
 static void cycles(int ms) { for (int i = 0; i < ms; i++) { sender_cycle(mach_absolute_time()); usleep(1000); } }
 
+/* control.c's part, on a receiver that takes 20 ms to close and to open */
+static void with_control(int ms)
+{
+    static int busy;
+    static uint32_t fmt;
+    for (int i = 0; i < ms; i++, cycles(1)) {
+        bool want = play_active() && play_ready() && !play_paused();
+        if (busy) { if (--busy == 0 && want) { fmt = atomic_load(&W.shm->format_epoch); open_stream(); } continue; }
+        bool open = atomic_load(&W.shm->link_state) == ETA_LINK_STREAMING;
+        if (open && (!want || (fmt && fmt != atomic_load(&W.shm->format_epoch)))) {
+            W.sp.live = false;
+            atomic_store(&W.shm->link_state, 0);
+            uint32_t n = atomic_load(&n_heard);
+            assert(!n || fabsf(heard[n - 1]) < 0.005f);
+            busy = 20;
+        } else if (!open && want) busy = 20;
+        else if (!fmt) fmt = atomic_load(&W.shm->format_epoch);
+    }
+}
+
 static float value(uint32_t i) { return (float)((int16_t)(16000 * sin(2 * M_PI * 200 * i / RATE_)) / 32768.0); }
 
 int main(void)
@@ -44,7 +64,7 @@ int main(void)
     W.shm->ring_bytes = ETA_SHM_RING_BYTES;
     W.send = take;
     FILE *f = tmpfile();
-    uint32_t n = RATE_ * 5, h[11] = { 0x46464952, 36 + n * 4, 0x45564157, 0x20746d66, 16, 2u << 16 | 1, RATE_, RATE_ * 4, 16u << 16 | 4, 0x61746164, n * 4 };
+    uint32_t n = RATE_ * 40, h[11] = { 0x46464952, 36 + n * 4, 0x45564157, 0x20746d66, 16, 2u << 16 | 1, RATE_, RATE_ * 4, 16u << 16 | 4, 0x61746164, n * 4 };
     assert(f && fwrite(h, 4, 11, f) == 11);
     for (uint32_t i = 0; i < n; i++) { int16_t v[2] = { (int16_t)(16000 * sin(2 * M_PI * 200 * i / RATE_)), 0 }; v[1] = v[0]; fwrite(v, 2, 2, f); }
     fflush(f);
@@ -79,6 +99,31 @@ int main(void)
         usleep(5000);
         open_stream();
     }
+    /* Pause and play pressed quickly, also within the fade: the last press counts, and every stream ends faded */
+    static const char *const press[] = { "pr", "tt", "ttt", "tttt", "prp", "prpr", "ppr", "prrp", "rpr", "rtt" };
+    with_control(300);
+    for (int t = 0; t < 40; t++) {
+        const char *w = press[t % 10];
+        int gap = t / 10 * 5;   /* 0 to 15 ms between two presses */
+        bool on = true;
+        for (const char *k = w; *k; k++) {
+            if (*k == 'p') { play_pause(); on = false; }
+            else if (*k == 'r') { play_resume(); on = true; }
+            else { play_toggle(); on = !on; }
+            with_control(gap);
+        }
+        with_control(120);
+        atomic_store(&n_heard, 0);
+        with_control(50);
+        play_status now;
+        play_info(&now);
+        if (now.paused == on || (atomic_load(&n_heard) > RATE_ / 50) != on || play_paused() == on) {
+            printf("FAIL \"%s\", %d ms apart: should %s\n", w, gap, on ? "play" : "be paused");
+            return 1;
+        }
+        if (!on) { play_resume(); with_control(120); }
+    }
+    puts("ok   pause and play pressed quickly, or while it fades: the last press counts");
     play_stop();
     for (int i = 0; i < 500 && play_active(); i++) cycles(1);
     assert(!play_active());

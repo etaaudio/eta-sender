@@ -19,7 +19,9 @@
 #include <unistd.h>
 
 static struct {
-    _Atomic bool active, stop, paused, want_pause, want_resume;
+    _Atomic bool active, stop;
+    _Atomic bool paused;           /* reached: the stream may close. Only the play thread sets it */
+    _Atomic int hold;              /* 1: the user wants it paused; pause, resume and toggle set it, the play thread follows */
     _Atomic bool published;        /* the current segment's format is in the shm: control may open a stream for it */
     _Atomic int skip;              /* +1 next, -1 previous; taken by the play thread */
     _Atomic int64_t seek_ms;       /* -1, or where to go in the current track */
@@ -76,8 +78,9 @@ bool play_active(void) { return atomic_load(&P.active); }
 bool play_ready(void) { return atomic_load(&P.published); }
 bool play_paused(void) { return atomic_load(&P.paused); }
 void play_stop(void) { atomic_store(&P.stop, true); }
-void play_pause(void) { if (atomic_load(&P.active)) atomic_store(&P.want_pause, true); }
-void play_resume(void) { atomic_store(&P.want_resume, true); }
+void play_pause(void) { if (atomic_load(&P.active)) atomic_store(&P.hold, 1); }
+void play_resume(void) { atomic_store(&P.hold, 0); }
+void play_toggle(void) { if (atomic_load(&P.active)) atomic_fetch_xor(&P.hold, 1); }
 void play_skip(int dir) { if (atomic_load(&P.active)) atomic_store(&P.skip, dir); }
 void play_seek(double s) { if (atomic_load(&P.active) && s >= 0) atomic_store(&P.seek_ms, (int64_t)(s * 1000)); }
 
@@ -102,7 +105,7 @@ void play_info(play_status *o)
     o->position_s = P.rate ? (double)((rp > P.seg_pos0 ? rp - P.seg_pos0 : 0) + P.pos_base) / P.rate : 0;
     if (o->duration_s && o->position_s > o->duration_s) o->position_s = o->duration_s;
     pthread_mutex_unlock(&P.mu);
-    o->paused = atomic_load(&P.paused);
+    o->paused = atomic_load(&P.hold);
 }
 
 /* Open track i (closing the current one). False: unplayable, logged and skipped by the caller. */
@@ -247,6 +250,7 @@ static int segment(bool reopen)
     while (!link_streaming()) {
         if (atomic_load(&P.stop)) return SEG_STOP;
         if (atomic_load(&P.skip)) return SEG_SKIP;
+        if (atomic_load(&P.hold)) return SEG_PAUSE;   /* paused again before it started: nothing was read */
         nap();
     }
     uint32_t rf = s->ring_frames, rate = s->rate, ahead = rate * ETA_TARGET_MS / 1000;
@@ -265,7 +269,7 @@ static int segment(bool reopen)
     int why = SEG_END;
     while (1) {
         if (atomic_load(&P.stop)) { why = SEG_STOP; break; }
-        if (atomic_exchange(&P.want_pause, false)) { why = SEG_PAUSE; break; }
+        if (atomic_load(&P.hold)) { why = SEG_PAUSE; break; }
         if (atomic_load(&P.skip)) { why = SEG_SKIP; break; }
         if (atomic_load(&P.seek_ms) >= 0) { why = SEG_SEEK; break; }
         uint64_t now = mach_absolute_time();
@@ -327,12 +331,13 @@ static void *thread_main(void *arg)
         if (why == SEG_PAUSE) {
             atomic_store(&P.paused, true);   /* control closes the stream (wants_stream is false) */
             control_wake();
-            atomic_store(&P.want_resume, false);
-            while (!atomic_load(&P.stop) && !atomic_load(&P.skip) && atomic_load(&P.seek_ms) < 0 &&
-                   !atomic_exchange(&P.want_resume, false)) nap();
+            while (!atomic_load(&P.stop) && !atomic_load(&P.skip) && atomic_load(&P.seek_ms) < 0 && atomic_load(&P.hold)) nap();
+            if (atomic_load(&P.skip) || atomic_load(&P.seek_ms) >= 0) atomic_store(&P.hold, 0);   /* a skip or a jump plays */
+            atomic_store(&P.published, false);   /* no stream before segment() has said what plays */
             atomic_store(&P.paused, false);
             control_wake();
-            reopen = false;   /* the stream is already closed */
+            for (int i = 0; i < 1000 && link_streaming() && !atomic_load(&P.stop); i++) nap();   /* a quick resume: it is still closing */
+            reopen = false;
             continue;
         }
         if (why == SEG_SKIP && P.r.file) {
@@ -394,8 +399,7 @@ int play_start(const play_req *r, const char **err)
     atomic_store(&P.stop, false);
     atomic_store(&P.skip, 0);
     atomic_store(&P.seek_ms, -1);
-    atomic_store(&P.want_pause, false);
-    atomic_store(&P.want_resume, false);
+    atomic_store(&P.hold, 0);
     atomic_store(&P.paused, false);
     atomic_store(&P.published, false);   /* until the first file is loaded and its format published */
     atomic_store(&P.active, true);
