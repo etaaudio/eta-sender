@@ -99,13 +99,14 @@ static int pick(HWND d, int id, const unsigned *v, size_t n)
     return i >= 0 && (size_t)i < n ? (int)v[i] : 0;
 }
 
-static void fill(HWND d, int id, const unsigned *v, size_t n, unsigned cur, const char *unit)
+static void fill(HWND d, int id, const unsigned *v, size_t n, unsigned cur, const char *unit, unsigned rate)
 {
     size_t sel = 0;
     for (size_t i = 0; i < n; i++) {
-        char t[80];
-        bool cyc = id == IDC_CYCLE;   /* and its samples at 44.1 and 48 kHz, as in eta-tui */
-        snprintf(t, sizeof t, "%g %s: %u / %u samples%s", cyc ? v[i] : v[i] / 1000.0, unit, (v[i] * 441 + 5000) / 10000, (v[i] * 48 + 500) / 1000,
+        char t[80], count[40] = "";
+        bool cyc = id == IDC_CYCLE;
+        if (rate) snprintf(count, sizeof count, ": %u samples", (unsigned)(((unsigned long long)v[i] * rate + 500000) / 1000000));
+        snprintf(t, sizeof t, "%g %s%s%s", cyc ? v[i] : v[i] / 1000.0, unit, count,
                  v[i] == (cyc ? 500 : 50000) ? " (default)" : !cyc && v[i] < 10000 ? ", may click" : "");
         SendDlgItemMessageA(d, id, CB_ADDSTRING, 0, (LPARAM)t);
         if (v[i] <= cur) sel = i;
@@ -129,8 +130,9 @@ static void load(HWND d)
     unsigned min = jms(j, "buffer_min_ms", 10);
     if (min < 2 * cur_cycle) min = 2 * cur_cycle;
     for (buf_first = 0; BUFFERS[buf_first] < min && BUFFERS[buf_first] < cur_buffer && buf_first < N(BUFFERS) - 1;) buf_first++;
-    fill(d, IDC_CYCLE, CYCLES, N(CYCLES), cur_cycle ? cur_cycle : 500, "\xb5s");
-    fill(d, IDC_BUFFER, BUFFERS + buf_first, N(BUFFERS) - buf_first, cur_buffer, "ms");
+    unsigned rate = jnum(j, "dsd_rate") ? 0 : jnum(j, "rate");   /* the samples of a size at the rate now; a DSD file has none of that kind, as in eta-tui */
+    fill(d, IDC_CYCLE, CYCLES, N(CYCLES), cur_cycle ? cur_cycle : 500, "\xb5s", rate);
+    fill(d, IDC_BUFFER, BUFFERS + buf_first, N(BUFFERS) - buf_first, cur_buffer, "ms", rate);
     bool paired = strstr(j, "\"paired\":true") != NULL;
     jstr(j, "receiver", rx, sizeof rx);
     jstr(j, "dac", dac, sizeof dac);
