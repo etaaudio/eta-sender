@@ -11,6 +11,11 @@ struct EtaPanel: View {
     @State private var otherDacs = false   // the receiver's unused DACs, folded away
     @State private var track = PlayTrack()
 
+    /// Ready-made pairs: name, buffer and send cycle in us (eta-tui's DEFAULTS). Any other pair is the user's own.
+    static let defaults: [(String, Int, Int)] = [("ETA: 20 ms buffer, 0.5 ms sends (live)", 20_000, 500), ("Smooth: 300 ms buffer, 4 ms sends (fewest packets, 0.3 s behind)", 300_000, 4_000)]
+    /// The cycle to set once the receiver holds this buffer: before, etad refuses a long one. Given up after 5 s.
+    @State private var wantCycle: (buffer: Int, cycle: Int, until: Double)?
+
     static let cycles: [(Int, String)] = [(125, "125 µs: for buffers under 1 ms"), (250, "250 µs: steadiest wired"), (500, "500 µs: default"), (1000, "1 ms"),
                                           (2000, "2 ms: lighter load"), (3000, "3 ms"), (4000, "4 ms: Wi-Fi")]
     /// us; those the receiver can't do are left out, and the line below the picture says so: under 10 ms they show only when the receiver offers them (eta-tui's BUFFERS)
@@ -22,6 +27,20 @@ struct EtaPanel: View {
                                            (50_000, "50 ms: default"), (96_000, "96 ms: 4,096 samples"), (100_000, "100 ms: busy network"), (150_000, "150 ms"),
                                            (200_000, "200 ms: Wi-Fi"), (300_000, "300 ms: weak Wi-Fi"), (500_000, "500 ms: most robust")]
     var bufferUs: Int { Int(((n("buffer_ms") ?? 50) * 1000).rounded()) }
+    var cycleUs: Int { p.status["cycle_setting_us"] as? Int ?? 500 }
+    func setDefault(_ i: Int) {
+        guard Self.defaults.indices.contains(i) else { return }   // "Your own" changes nothing: the two pickers below do
+        let d = Self.defaults[i]
+        wantCycle = (d.1, d.2, ProcessInfo.processInfo.systemUptime + 5)
+        if bufferUs != d.1 { p.run(String(format: "rx buffer %g", Double(d.1) / 1000)) } else { finishDefault(bufferUs, cycleUs) }
+    }
+    func finishDefault(_ buffer: Int, _ cycle: Int) {
+        guard let w = wantCycle else { return }
+        if ProcessInfo.processInfo.systemUptime > w.until { wantCycle = nil; return }
+        guard buffer == w.buffer else { return }
+        wantCycle = nil
+        if cycle != w.cycle { p.run("cycle \(w.cycle)") }
+    }
     var bufferRows: [(Int, String)] {
         let min = Swift.max(Int(((n("buffer_min_ms") ?? 10) * 1000).rounded()), 2 * (p.status["cycle_setting_us"] as? Int ?? 500))
         let rows = Self.buffers.filter { $0.0 >= min || $0.0 == bufferUs }
@@ -231,10 +250,14 @@ struct EtaPanel: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Settings") {
-                Picker("Send cycle", selection: Binding(get: { p.status["cycle_setting_us"] as? Int ?? 500 }, set: { p.run("cycle \($0)") })) {
+                Picker("Defaults", selection: Binding(get: { Self.defaults.firstIndex { $0.1 == bufferUs && $0.2 == cycleUs } ?? -1 }, set: { setDefault($0) })) {
+                    ForEach(Self.defaults.indices, id: \.self) { Text(Self.defaults[$0].0).tag($0) }
+                    Text("Your own: pick below").tag(-1)
+                }.disabled(!paired)
+                Picker("Send cycle", selection: Binding(get: { p.status["cycle_setting_us"] as? Int ?? 500 }, set: { wantCycle = nil; p.run("cycle \($0)") })) {
                     ForEach(Self.cycles, id: \.0) { Text("\($0.1)  (\(Self.samples($0.0)))").tag($0.0) }
                 }
-                Picker("Receiver buffer", selection: Binding(get: { bufferUs }, set: { p.run(String(format: "rx buffer %g", Double($0) / 1000)) })) {
+                Picker("Receiver buffer", selection: Binding(get: { bufferUs }, set: { wantCycle = nil; p.run(String(format: "rx buffer %g", Double($0) / 1000)) })) {
                     ForEach(bufferRows, id: \.0) { Text("\($0.1)  (\(Self.samples($0.0)))").tag($0.0) }
                 }.disabled(!paired)
                 BufferView(us: bufferUs, cycle: p.status["cycle_setting_us"] as? Int ?? 500,
@@ -263,6 +286,8 @@ struct EtaPanel: View {
         }
         .formStyle(.grouped)
         .onReceive(p.$status) { st in
+            let ms = st["buffer_ms"] as? Double ?? Double(st["buffer_ms"] as? Int ?? 50)   // from `st`: p.status is still the one before
+            finishDefault(Int((ms * 1000).rounded()), st["cycle_setting_us"] as? Int ?? 500)
             let rx = st["rx"] as? [String: Any] ?? [:]
             track.update(key: "\(st["peer_id"] ?? "") \(st["buffer_ms"] ?? "") \(st["cycle_setting_us"] ?? "")",
                          playing: st["state"] as? String == "STREAMING" && rx["output_running"] as? Bool == true,
