@@ -877,7 +877,6 @@ static void on_status(member *m, const tlvs *t, uint16_t epoch, uint64_t now)
         /* the receiver ended our stream (`output` switched its DACs, T_IDLE, a restart we missed): open a new one at
          * once rather than at the next track, as the Mac's etad does (SPEC 12.1) */
         fprintf(stderr, "%s: receiver is IDLE but we are streaming; opening a new stream\n", who(m));
-        if (ng == 1) try_failed(&s.trial);
         m->yielded = true;   /* no TAKEOVER: if another sender got it first (its TAKEN_OVER to us late or lost), we get BUSY and wait */
         member_stop(m, now, READY);
         return;
@@ -1748,7 +1747,7 @@ static void member_timers(member *m, uint64_t now, bool want)
     bool live = m->st == READY || m->st == PROBING || m->st == OPENING || m->st == STREAMING || m->st == CLOSING;
     if (live && m->status_armed && now - m->last_status > ETA_STATUS_TIMEOUT_NS) {
         fprintf(stderr, "%s: no STATUS for 500 ms\n", who(m));
-        if (ng == 1 && (m->st == STREAMING || m->st == OPENING)) try_failed(&s.trial);
+        if (ng == 1 && m->st == OPENING) try_failed(&s.trial);
         if (m->st == STREAMING) member_stop(m, now, FAULT);
         else go(m, FAULT);
         m->next_hello = now;

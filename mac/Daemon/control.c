@@ -1128,7 +1128,6 @@ static void on_status(const eta_tlv_index *t, uint16_t epoch, uint64_t now)
     if (c.st == STREAMING && state == ETA_ST_IDLE && (ng == 1 || c.sp.live) && now - c.join_at > 300 * MS) {
         /* the receiver ended our stream (T_IDLE, a move, a restart we missed): open a new one (SPEC 12.1) */
         fprintf(stderr, "etad: receiver is IDLE but we are streaming; opening a new stream\n");
-        if (ng == 1) try_failed(&c.trial);
         leave(now);
         go(READY);
         return;
@@ -2004,7 +2003,7 @@ static void tick(void)
     bool live = c.st == READY || c.st == PROBING || c.st == OPENING || c.st == STREAMING || c.st == CLOSING;
     if (live && c.status_armed && now - c.last_status > ETA_STATUS_TIMEOUT_NS) {
         fprintf(stderr, "etad: no STATUS for 500 ms\n");
-        if (ng == 1 && (c.st == STREAMING || c.st == OPENING)) try_failed(&c.trial);
+        if (ng == 1 && c.st == OPENING) try_failed(&c.trial);
         if (c.st == STREAMING) leave(now);
         go(FAULT);
     }
