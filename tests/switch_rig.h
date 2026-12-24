@@ -33,6 +33,8 @@ static const char *peers_text(void);
 static void settings(uint32_t cycle_us);
 static uint32_t cycle_now(void);
 static bool says_error(const char *part);
+static known_rx *known(void);
+static const char *known_file(void);
 
 static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
 {
@@ -145,6 +147,16 @@ static bool shows_off(const char *name)   /* listed as "not answering" */
     const char *p = strstr(strstr(peers_text(), "\"seen\""), want), *e = p ? strchr(p, '}') : NULL, *q = p ? strstr(p, "not answering") : NULL;
     return q && q < e;
 }
+static void played_before(int i) { uint8_t id[16]; memset(id, R[i].id, 16); known_use(known(), id, true, known_file()); }
+/* Turns it on: the seconds until it plays, which must be under 6 */
+static void plays_soon(int i, const char *how)
+{
+    uint64_t t0 = T;
+    R[i].on = true;
+    while (!R[i].playing && T - t0 < 60 * SWITCH_SEC) run(0.1);
+    printf("       %s: sound %.1f s after it was there\n", how, (double)(T - t0) * 1e-9);
+    assert(T - t0 < 6 * SWITCH_SEC && !strcmp(playing_to(), R[i].name));
+}
 #define ON(who) assert(!strcmp(playing_to(), who))
 
 static void cases(void)
@@ -177,6 +189,37 @@ static void cases(void)
 
     begin("the other one only on Wi-Fi: never", "");
     off(OLD); set_wifi(true); R[C].on = true; run(300); ON("");
+
+    begin("music plays, ours is turned off, another is turned on: the music goes there by itself, and stays", "");
+    music = true; run(5); assert(R[OLD].playing); off(OLD); run(12); plays_soon(D, "12 s later");
+    R[OLD].on = true; run(100); ON("Kitchen"); assert(R[D].opens == 1 && R[D].playing && !R[OLD].playing);
+    begin("the same with 4 s between them, and with 10 minutes", "");
+    music = true; run(5); off(OLD); run(4); plays_soon(D, "4 s later"); off(D); run(600); plays_soon(C, "10 minutes later");
+    begin("the same with the music paused", "");
+    off(OLD); run(12); R[D].on = true; run(6); ON("Kitchen"); assert(!R[D].opens);
+
+    begin("ours restarts within 9 s (Lyte OS) while the music plays, another was on all along: stays", "");
+    R[C].on = true; music = true; run(5); off(OLD); run(9); R[OLD].on = true; run(100); ON("Beta-OS"); assert(R[OLD].playing && !R[C].opens);
+
+    begin("it plays, and another is turned on: stays", "");
+    music = true; run(5); R[D].on = true; run(200); ON("Beta-OS"); assert(R[OLD].opens == 1 && !R[D].opens);
+
+    begin("one was on all along, another is turned on after ours went: the new one", "");
+    R[C].on = true; off(OLD); run(12); R[D].on = true; run(6); ON("Kitchen");
+
+    begin("two are turned on one after the other: the last one", "");
+    off(OLD); run(12); R[C].on = true; run(1.5); R[D].on = true; run(6); ON("Kitchen");
+
+    begin("two were on all along: after a minute the one played to last", "");
+    played_before(D); played_before(C); R[C].on = R[D].on = true; off(OLD); run(50); ON(""); run(15); ON("Bedroom");
+    { known_rx k; known_load(&k, known_file()); assert(k.n >= 2 && k.id[0][0] == R[C].id && k.id[1][0] == R[D].id); }   /* after a restart too */
+
+    begin("turned on, only on Wi-Fi, never played to: never", "");
+    set_wifi(true); off(OLD); run(12); R[D].on = true; run(300); ON("");
+    begin("turned on, only on Wi-Fi, played to before: switches", "");
+    set_wifi(true); played_before(D); music = true; run(5); off(OLD); run(12); plays_soon(D, "on Wi-Fi");
+    begin("on Wi-Fi all along, played to before: a minute", "");
+    set_wifi(true); played_before(D); R[D].on = true; off(OLD); run(50); ON(""); run(15); ON("Kitchen");
 
     /* ---- SPEC 11.6 ---- */
 #define KITCHEN "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"

@@ -8,25 +8,75 @@
 #include <stdio.h>
 #include <string.h>
 
-#define SWITCH_ROUNDS  50             /* seconds others must have answered without it: a Pi that restarts is back before */
-#define SWITCH_LOOK    10             /* seconds before a sender that knew its address asks everyone */
-#define SWITCH_HEARD   2500000000ull  /* ns: "answers now", so one lost reply doesn't matter */
-#define SWITCH_SHOWN 600000000000ull  /* ns the apps say so */
+#define SWITCH_SEC     1000000000ull
+#define SWITCH_WAIT    (60 * SWITCH_SEC)   /* the others were on all along: the old one may only be restarting */
+#define SWITCH_FRESH   (3 * SWITCH_SEC)    /* first answer this long after the old one went: turned on since */
+#define SWITCH_FRESH_WIFI (7 * SWITCH_SEC) /* Wi-Fi is asked a few seconds later than the cable */
+#define SWITCH_SURE    (3 * SWITCH_SEC)    /* it has to answer this long: our cable back in brings the old one back too */
+#define SWITCH_LOOK    1                   /* HELLO rounds to the old one alone before everyone is asked */
+#define SWITCH_LOOK_WIFI 4
+#define SWITCH_HEARD   2500000000ull       /* ns: "answers now", so one lost reply doesn't matter */
+#define SWITCH_LAPSE   (5 * SWITCH_SEC)    /* silent for longer: it answers anew */
+#define SWITCH_SHOWN 600000000000ull       /* ns the apps say so */
 
 /* A receiver other than the paired one that answers now. same_addr: at the paired one's address. busy: it plays
- * from another sender. */
-typedef struct { bool same_addr, busy, wifi; } switch_seen;
+ * from another sender. used: its place in known_rx, -1 for a stranger. since: when it began to answer. */
+typedef struct { bool same_addr, busy, wifi; int used; uint64_t since; } switch_seen;
 
-/* Index of the one to pair with, or -1. *rounds: 0 whenever the paired receiver answers. */
-static inline int switch_pick(const switch_seen *o, int n, unsigned *rounds)
+/* Index of the one to pair with, or -1. lost_at: when the paired one stopped answering. */
+static inline int switch_pick(const switch_seen *o, int n, uint64_t lost_at, uint64_t now)
 {
-    for (int i = 0; i < n; i++) if (o[i].same_addr) return i;   /* a new card in the same computer: the old one can't come back beside it */
-    *rounds = n ? *rounds + 1 : 0;   /* nobody answers: more likely our own cable */
-    return n == 1 && *rounds >= SWITCH_ROUNDS && !o[0].busy && !o[0].wifi ? 0 : -1;   /* two or more: the user picks */
+    int fresh = -1, used = -1, only = -1, can = 0;
+    bool tie = false;
+    for (int i = 0; i < n; i++) {
+        if (o[i].same_addr) return i;   /* a new card in the same computer: the old one can't come back beside it */
+        if (o[i].busy || (o[i].wifi && o[i].used < 0)) continue;   /* a stranger on Wi-Fi may be the neighbour's */
+        can++;
+        only = i;
+        if (o[i].used >= 0 && (used < 0 || o[i].used < o[used].used)) used = i;
+        if (o[i].since < lost_at + (o[i].wifi ? SWITCH_FRESH_WIFI : SWITCH_FRESH)) continue;
+        if (fresh < 0 || o[i].since > o[fresh].since + SWITCH_SEC / 2) { fresh = i; tie = false; continue; }
+        if (o[i].since + SWITCH_SEC / 2 < o[fresh].since) continue;
+        tie = o[i].used < 0 && o[fresh].used < 0;   /* both answered the same HELLO: the last used */
+        if (o[i].used >= 0 && (o[fresh].used < 0 || o[i].used < o[fresh].used)) fresh = i;
+    }
+    if (fresh >= 0) return now - o[fresh].since >= SWITCH_SURE && !tie ? fresh : -1;   /* one off, another on: the newest is meant */
+    if (now - lost_at < SWITCH_WAIT) return -1;
+    return can == 1 ? only : used;   /* several, none played to before: the user picks */
+}
+
+/* The receivers this sender played to, the last one first. Kept in the file "known": 16 bytes of DEVICE_ID each. */
+typedef struct { uint8_t id[16][16]; int n; } known_rx;
+
+static inline int known_find(const known_rx *k, const uint8_t id[16])
+{
+    for (int i = 0; i < k->n; i++) if (!memcmp(k->id[i], id, 16)) return i;
+    return -1;
+}
+
+static inline void known_load(known_rx *k, const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    k->n = f ? (int)fread(k->id, 16, 16, f) : 0;
+    if (f) fclose(f);
+}
+
+/* It plays to id. alone: not in a group, whose members keep their order. */
+static inline void known_use(known_rx *k, const uint8_t id[16], bool alone, const char *path)
+{
+    int at = known_find(k, id);
+    if (at == 0 || (at > 0 && !alone)) return;
+    if (at < 0) at = k->n < 16 ? k->n++ : 15;   /* full: the oldest goes */
+    memmove(k->id[1], k->id[0], (size_t)at * 16);
+    memcpy(k->id[0], id, 16);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fwrite(k->id, 16, (size_t)k->n, f);
+    fclose(f);
 }
 
 /* ---- receivers switched off because they don't answer (SPEC 11.6) ---- */
-#define GONE_ROUNDS (SWITCH_LOOK + SWITCH_ROUNDS)   /* seconds a member may be silent while another answers */
+#define GONE_ROUNDS 60                              /* seconds a member may be silent while another answers */
 #define GONE_NOW    3000000000ull                   /* ns: not answering, when the user picks another */
 #define GONE_ASK    5000000000ull                   /* ns between HELLOs to everyone while one is listed as not answering */
 

@@ -37,6 +37,8 @@ static bool says_error(const char *part) { return strstr(c.last_error, part); }
 static void choose(const char *list) { const char *err; assert(!control_set_group(list, &err)); }
 static int chosen(void) { int n = 0; for (int i = 0; i < ng; i++) n += !g[i].off; return n; }
 static const char *peers_text(void) { static char *p; free(p); return p = control_peers_json(); }
+static known_rx *known(void) { return &c.known; }
+static const char *known_file(void) { static char p[512]; path(p, sizeof p, "known"); return p; }
 static uint32_t cycle_now(void) { return c.cycle_us; }
 static void settings(uint32_t us) { c.cycle_us = us; }
 static const char *says_switched(void) { return c.switched_from[0] && T - c.switched_at < SWITCH_SHOWN ? c.switched_from : ""; }
@@ -87,8 +89,8 @@ int main(void)
 
     begin("unpaired by the user: nothing to tell any more", "");
     off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS"); assert(says_switched()[0]); unpair_now(T); assert(!says_switched()[0]);
-    const char *left[] = { "caps", "cycle_us", "group", "peer" };
-    for (int i = 0; i < 4; i++) { char p[512]; path(p, sizeof p, left[i]); unlink(p); }
+    const char *left[] = { "caps", "cycle_us", "group", "known", "peer" };
+    for (int i = 0; i < 5; i++) { char p[512]; path(p, sizeof p, left[i]); unlink(p); }
     assert(!rmdir(dir));
     printf("ok   etad: a new receiver in the place of one that is gone\n");
 }

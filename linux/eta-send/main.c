@@ -170,10 +170,12 @@ static struct {
     char last_error[96];         /* for the status socket */
     uint64_t next_publish;
     /* receivers that answered HELLO but aren't members, for `peers` and `group` */
-    struct { char id[80], name[64]; uint64_t at; net_addr addr; uint8_t devid[ETA_DEVID_LEN]; bool has_id, busy; } seen[16];
+    struct { char id[80], name[64]; uint64_t at, since; net_addr addr; uint8_t devid[ETA_DEVID_LEN]; bool has_id, busy; } seen[16];
     int nseen;
     /* SPEC 11.5: another receiver in the place of one that is gone */
-    unsigned lost_rounds, others_rounds;   /* HELLO rounds without ours; those where another one answered */
+    unsigned lost_rounds;        /* HELLO rounds without ours */
+    uint64_t lost_at;            /* SPEC 11.5: since when; 0 while it answers */
+    known_rx known;              /* the receivers played to */
     bool wifi;                   /* our interface */
     char switched_from[64];      /* the receiver this one took the place of, for the apps */
     uint64_t switched_at;
@@ -257,7 +259,7 @@ static void go(member *m, enum st n)
 {
     if (n != m->st) fprintf(stderr, "%s: %s -> %s\n", who(m), stname[m->st], stname[n]);
     m->st = n;
-    if (n != DISCOVERING && n != FAULT) s.lost_rounds = s.others_rounds = 0;
+    if (n != DISCOVERING && n != FAULT) s.lost_rounds = 0, s.lost_at = 0;
 }
 
 _Noreturn static void quit(int code, const char *why)
@@ -407,6 +409,7 @@ static bool lists(const eta_caps *c, eta_format f, uint32_t rate)
 }
 
 #if HAVE_DRV
+static const char *state_path(const char *name);
 static void unyield_all(void) { for (int i = 0; i < ng; i++) g[i].yielded = false; }
 #endif
 
@@ -456,6 +459,9 @@ static void start_group(uint64_t now)
 /* OPEN_OK: the member's stream starts at the group's present (SPEC 11.4). */
 static void member_streams(member *m, uint64_t now)
 {
+#if HAVE_DRV
+    if (m->have_peer_id) known_use(&s.known, m->peer_id, ng == 1, state_path("known"));   /* SPEC 11.5 */
+#endif
     m->seq = 0;
     m->base = s.pos;
     m->underruns_seen = 0;
@@ -762,9 +768,11 @@ static void note_seen(const tlvs *t, const net_addr *src, uint64_t now)
     if (i == s.nseen) {
         if (s.nseen == (int)(sizeof s.seen / sizeof s.seen[0])) i = s.nseen - 1;
         else s.nseen++;
+        s.seen[i].at = 0;
     }
     snprintf(s.seen[i].id, sizeof s.seen[i].id, "%s", id);
     snprintf(s.seen[i].name, sizeof s.seen[i].name, "%s", nm);
+    if (now - s.seen[i].at > SWITCH_LAPSE) s.seen[i].since = now;
     s.seen[i].at = now;
     s.seen[i].addr = *src;
     s.seen[i].has_id = has(t, ETA_TAG_DEVICE_ID, ETA_DEVID_LEN);
@@ -1044,14 +1052,16 @@ static bool switch_receiver(uint64_t now)
     member *m = &g[0];
     if (cfg.receivers || (ng == 1 && !m->paired && !m->sel[0])) return false;   /* --receivers is the user's choice */
     for (int i = 0; i < ng && ng > 1; i++) if (answers(&g[i])) return false;   /* a group: only once nobody in it answers */
+    if (!s.lost_at) s.lost_at = now;
     switch_seen o[16];
     int who_[16], n = 0;
     for (int i = 0; i < s.nseen; i++) {   /* our own is never in this list */
         if (!s.seen[i].has_id || now - s.seen[i].at > SWITCH_HEARD) continue;
-        o[n] = (switch_seen){ ng == 1 && m->paired && net_addr_same(&s.seen[i].addr, &m->peer), s.seen[i].busy, s.wifi };
+        o[n] = (switch_seen){ ng == 1 && m->paired && net_addr_same(&s.seen[i].addr, &m->peer), s.seen[i].busy, s.wifi,
+                              known_find(&s.known, s.seen[i].devid), s.seen[i].since };
         who_[n++] = i;
     }
-    int k = ng == 1 && m->paired && !m->have_peer_id ? -1 : switch_pick(o, n, &s.others_rounds);
+    int k = ng == 1 && m->paired && !m->have_peer_id ? -1 : switch_pick(o, n, s.lost_at, now);
     if (k < 0) return false;
     const char *id = s.seen[who_[k]].id, *name = s.seen[who_[k]].name;
     fprintf(stderr, "eta-send: %s is gone; switched to %s\n", m->rx_name[0] ? m->rx_name : m->sel, name);
@@ -1070,7 +1080,7 @@ static bool switch_receiver(uint64_t now)
     if (chosen) snprintf(m->sel, sizeof m->sel, "%.64s", id);
     if (chosen) save_group();   /* else a restart goes back to the old one */
     s.seen[who_[k]].at = 0;   /* a member from here on */
-    s.lost_rounds = s.others_rounds = 0;
+    s.lost_rounds = 0, s.lost_at = 0;
     return true;
 }
 
@@ -1681,7 +1691,7 @@ static void member_timers(member *m, uint64_t now, bool want)
         if (now >= m->next_hello) {
             if (m == &g[0] && switch_receiver(now)) break;
             send_hello(&m->peer);
-            if (m == &g[0] && !cfg.receivers && ++s.lost_rounds >= SWITCH_LOOK) {   /* SPEC 11.5: gone for good? Ask everyone */
+            if (m == &g[0] && !cfg.receivers && ++s.lost_rounds >= SWITCH_LOOK) {   /* SPEC 11.5: is there another? */
                 net_addr all = net_tx_broadcast(&s.net);
                 send_hello(&all);
             }
@@ -2056,6 +2066,7 @@ int main(int argc, char **argv)
         for (int i = 0; i < 3; i++) if (!strcmp(dm, dsd_names[i])) cfg.dsd = i;
     if (df) fclose(df);
     cfg.cycle_set = cfg.cycle_us;
+    known_load(&s.known, state_path("known"));
     char grp[8 * 66] = "";
     FILE *gf = cfg.receivers ? NULL : fopen(state_path("group"), "r");   /* `group` from eta-tui or the app, last time */
     if (gf) { if (!fgets(grp, sizeof grp, gf)) grp[0] = 0; grp[strcspn(grp, "\r\n")] = 0; fclose(gf); }

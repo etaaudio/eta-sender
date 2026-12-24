@@ -74,7 +74,9 @@ static struct {
     int dsd_mode;                     /* DSD files: DSD_AUTO (native if the receiver lists it, else DoP), DSD_NATIVE, DSD_DOP */
     unsigned fo_round;                /* T_HELLO rounds in FAULT: which other path to try */
     unsigned disc_rounds;             /* HELLO rounds since DISCOVERING began */
-    unsigned lost_rounds, others_rounds;   /* HELLO rounds without the paired receiver; those where another one answered */
+    unsigned lost_rounds;             /* HELLO rounds without the paired receiver */
+    uint64_t lost_at;                 /* SPEC 11.5: since when; 0 while it answers */
+    known_rx known;                   /* the receivers played to */
     char switched_from[64];           /* SPEC 11.5: the receiver this one took the place of, for the apps */
     uint64_t switched_at;
     gone_rx gone[GONE_MAX];           /* SPEC 11.6: switched off, not answering */
@@ -141,7 +143,7 @@ static void go(enum st n)
     }
     if (n == FAULT && c.st != FAULT) c.fo_round = 0;
     if (n == DISCOVERING && c.st != DISCOVERING) c.disc_rounds = 0;
-    if (n != DISCOVERING && n != FAULT) c.lost_rounds = c.others_rounds = 0;
+    if (n != DISCOVERING && n != FAULT) c.lost_rounds = 0, c.lost_at = 0;
     c.st = n;
     static const uint32_t link[] = { ETA_LINK_DISCOVERING, ETA_LINK_READY, ETA_LINK_READY, ETA_LINK_READY,
                                      ETA_LINK_STREAMING, ETA_LINK_READY, ETA_LINK_FAULT };
@@ -389,9 +391,9 @@ static void send_hello(void)
                 fprintf(stderr, "etad: failover: trying %s\n", c.ifs[ifi].name);
             }
         }
-        if (c.lost_rounds >= SWITCH_LOOK)   /* SPEC 11.5: gone for good? Ask every wired receiver */
+        if (c.lost_rounds >= SWITCH_LOOK)   /* SPEC 11.5: is there another? */
             for (int i = 0; i < c.nifs; i++)
-                if (c.ifs[i].fd >= 0 && !c.ifs[i].wifi && has_link(i) && (c.mode_auto || !strcmp(c.ifs[i].name, c.mode_name)))
+                if (c.ifs[i].fd >= 0 && (!c.ifs[i].wifi || c.lost_rounds >= SWITCH_LOOK_WIFI) && has_link(i) && (c.mode_auto || !strcmp(c.ifs[i].name, c.mode_name)))
                     bpf_send(&c.ifs[i], etad_broadcast, cbuf, (size_t)len);
         return;
     }
@@ -495,7 +497,7 @@ static const char *mname(const member *m) { return m->rx_name[0] ? m->rx_name : 
 static void mgo(member *m, enum st n)
 {
     if (n != m->st) fprintf(stderr, "etad [%s]: %s -> %s\n", mname(m), stname[m->st], stname[n]);
-    if (n != DISCOVERING && n != FAULT) c.lost_rounds = c.others_rounds = 0;
+    if (n != DISCOVERING && n != FAULT) c.lost_rounds = 0, c.lost_at = 0;
     m->st = n;
 }
 
@@ -823,8 +825,17 @@ static bool start_open(uint64_t now)
     return true;
 }
 
+/* SPEC 11.5: played to before, so also known on Wi-Fi, and the last one is preferred */
+static void used(const uint8_t *id)
+{
+    char p[512];
+    path(p, sizeof p, "known");
+    if (id) known_use(&c.known, id, ng == 1, p);
+}
+
 static void begin_streaming(uint64_t now)
 {
+    used(c.pr.has_id ? c.pr.id : NULL);
     c.join_at = now;
     if (ng > 1) {   /* revision 1.9: the group starts once every member answered (tick), or this one joins it now */
         c.yielded = false;
@@ -1218,10 +1229,17 @@ static void note_seen(int ifi, const uint8_t *b, int len, const uint8_t src[6], 
         char nm[64] = { 0 }, dac[64] = { 0 };
         if (t.v[ETA_TAG_NAME]) memcpy(nm, t.v[ETA_TAG_NAME], t.n[ETA_TAG_NAME] < 63 ? t.n[ETA_TAG_NAME] : 63);
         if (t.v[ETA_TAG_DAC_NAME]) memcpy(dac, t.v[ETA_TAG_DAC_NAME], t.n[ETA_TAG_DAC_NAME] < 63 ? t.n[ETA_TAG_DAC_NAME] : 63);
+        for (int i = 0; i < c.seen.n && devid && c.ifs[ifi].wifi; i++) {   /* it answers on the cable too: listed there */
+            const peer_seen *e = &c.seen.e[i];
+            if (e->has_id && !memcmp(e->devid, devid, ETA_DEVID_LEN) && now - e->caps_ns < SWITCH_HEARD &&
+                e->ifi >= 0 && e->ifi < c.nifs && !c.ifs[e->ifi].wifi) goto listed;
+        }
         peers_note(&c.seen, src, devid, ours ? PEER_PAIRED : PEER_AVAILABLE, nm, dac, ifi, now);
+        if (now - c.seen.e[0].caps_ns > SWITCH_LAPSE) c.seen.e[0].since = now;
         c.seen.e[0].caps_ns = now;
         if (devid) gone_del(c.gone, devid);   /* back: available, off */
         c.seen.e[0].busy = t.v[ETA_TAG_STATE] && t.n[ETA_TAG_STATE] == 1 && t.v[ETA_TAG_STATE][0] == ETA_ST_STREAMING;
+    listed:
         if (ours && !(is_udp(src) && c.mac_on_ok[ifi] && !is_udp(c.mac_on[ifi]))) {   /* raw is preferred */
             memcpy(c.mac_on[ifi], src, 6);
             c.mac_on_ok[ifi] = true;
@@ -1276,6 +1294,7 @@ static bool mopen(member *m, uint64_t now)
 /* OPEN_OK: it joins at the group's present (SPEC 11.4: the sender thread sets its base) */
 static void mstreams(member *m, uint64_t now)
 {
+    used(m->has_id ? m->id : NULL);
     m->underruns_seen = 0;
     m->yielded = false;
     m->have_lag = false;
@@ -1604,6 +1623,7 @@ static bool switch_receiver(uint64_t now)
 {
     if (ng == 1 && !c.pr.paired && !g[0].sel[0]) return false;   /* with no choice the first CAPS pairs */
     for (int i = 0; i < ng && ng > 1; i++) if (answers(i)) return false;   /* a group: only once nobody in it answers */
+    if (!c.lost_at) c.lost_at = now;
     switch_seen o[PEERS_MAX];
     const peer_seen *who[PEERS_MAX];
     int n = 0;
@@ -1615,13 +1635,13 @@ static bool switch_receiver(uint64_t now)
             bool member = false;
             for (int j = 0; j < ng; j++) member |= (rxid(j) && !memcmp(rxid(j), e->devid, ETA_DEVID_LEN)) || sel_is(g[j].sel, e->name, e->devid);
             if (member) continue;
-        } else if (c.pr.paired ? !c.pr.has_id || same_id(e->devid) : sel_is(g[0].sel, e->name, e->devid)) { c.others_rounds = 0; return false; }   /* it answers */
+        } else if (c.pr.paired ? !c.pr.has_id || same_id(e->devid) : sel_is(g[0].sel, e->name, e->devid)) { c.lost_at = 0; return false; }   /* it answers */
         /* a UDP key is the MAC with the group bit set (udp_key) */
         bool same = ng == 1 && c.pr.paired && (e->mac[0] | 1) == (c.pr.mac[0] | 1) && !memcmp(e->mac + 1, c.pr.mac + 1, 5);
-        o[n] = (switch_seen){ same, e->busy, c.ifs[e->ifi].wifi };
+        o[n] = (switch_seen){ same, e->busy, c.ifs[e->ifi].wifi, known_find(&c.known, e->devid), e->since };
         who[n++] = e;
     }
-    int k = switch_pick(o, n, &c.others_rounds);
+    int k = switch_pick(o, n, c.lost_at, now);
     if (k < 0) return false;
     char old[64], id[sizeof who[k]->id], name[64];
     strlcpy(old, c.rx_name, sizeof old);
@@ -2056,6 +2076,8 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
     if (!c.mode_auto) strlcpy(c.mode_name, want, sizeof c.mode_name);
     fprintf(stderr, "etad: path: %s\n", c.mode_auto ? "auto (wired first, then Wi-Fi)" : c.mode_name);
     load_caps_cache();
+    path(p, sizeof p, "known");
+    known_load(&c.known, p);
     char gl[MAX_MEMBERS * 66] = { 0 }, gs[MAX_MEMBERS][65];   /* revision 1.9: `group`, last time */
     path(p, sizeof p, "group");
     if (eta_state_load(p, gl, sizeof gl - 1) > 0) {
@@ -2130,7 +2152,7 @@ static int unpair_now(uint64_t now)
     c.max_packet = 0;
     c.status_armed = false;
     c.last_error[0] = c.switched_from[0] = 0;
-    c.lost_rounds = c.others_rounds = 0;
+    c.lost_rounds = 0, c.lost_at = 0;
     int pin = atomic_load(&c.pinned);
     if (pin >= 0) bpf_set_peer(&c.ifs[pin], NULL);
     atomic_store_explicit(&c.pinned, -1, memory_order_release);   /* rediscover on the chosen path */
@@ -2277,7 +2299,7 @@ static void pair_with(const peer_seen *d, const char *id, uint64_t now)
     c.status_armed = false;
     c.rx.have = false;
     c.last_error[0] = c.switched_from[0] = 0;
-    c.lost_rounds = c.others_rounds = 0;
+    c.lost_rounds = 0, c.lost_at = 0;
     c.trial.st = ng == 1 ? TRY_WATCH : TRY_OFF;
     if (has_id) gone_del(c.gone, devid);
     go(DISCOVERING);

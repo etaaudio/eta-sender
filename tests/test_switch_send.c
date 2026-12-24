@@ -66,6 +66,8 @@ static bool says_error(const char *part) { return strstr(g[0].last_error, part);
 static void choose(const char *list) { snprintf(pending, sizeof pending, "%s", list); }
 static int chosen(void) { return ng; }
 static const char *peers_text(void) { return shown_peers; }
+static known_rx *known(void) { return &s.known; }
+static const char *known_file(void) { return state_path("known"); }
 static uint32_t cycle_now(void) { return cfg.cycle_us; }
 static void settings(uint32_t us) { cfg.cycle_us = us; }
 static const char *field(const char *key)
@@ -123,6 +125,7 @@ int main(void)
     off(OLD); run(5); R[NEW].on = true; run(300); ON("");
     remove(state_path("cycle_us"));
     remove(state_path("group"));
+    remove(state_path("known"));
     rmdir(host_state_dir());
     rmdir(dir);
     printf("ok   eta-send: a new receiver in the place of one that is gone\n");
