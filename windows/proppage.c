@@ -25,7 +25,7 @@ static volatile LONG locks;
 
 /* The same choices as eta-tui's pickers. */
 static const unsigned CYCLES[] = { 125, 250, 500, 1000, 2000, 3000, 4000 };
-static const unsigned BUFFERS[] = { 350, 400, 500, 750, 1000, 1500, 2000, 3000, 6000, 10000, 12000, 20000, 24000, 30000, 48000, 50000, 96000, 100000, 150000, 200000, 300000, 500000 };   /* us */
+static const unsigned BUFFERS[] = { 350, 400, 500, 750, 1000, 1500, 2000, 3000, 5000, 6000, 10000, 12000, 20000, 24000, 30000, 48000, 50000, 96000, 100000, 150000, 200000, 300000, 500000 };   /* us */
 #define N(a) (sizeof a / sizeof a[0])
 
 /* ---- eta-send's status socket ---- */

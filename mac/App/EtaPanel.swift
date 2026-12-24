@@ -21,7 +21,7 @@ struct EtaPanel: View {
     /// us; those the receiver can't do are left out, and the line below the picture says so: under 10 ms they show only when the receiver offers them (eta-tui's BUFFERS)
     static let buffers: [(Int, String)] = [(350, "0.35 ms: may click"), (400, "0.4 ms: may click"), (500, "0.5 ms: may click"), (750, "0.75 ms: may click"), (1_000, "1 ms: may click"),
                                            (1_500, "1.5 ms: may click"), (2_000, "2 ms: may click"),
-                                           (3_000, "3 ms: may click"), (6_000, "6 ms: may click"),
+                                           (3_000, "3 ms: may click"), (5_000, "5 ms: may click"), (6_000, "6 ms: may click"),
                                            (10_000, "10 ms: real-time kernel"), (12_000, "12 ms"), (20_000, "20 ms"),
                                            (24_000, "24 ms"), (30_000, "30 ms: quiet wired"), (48_000, "48 ms"),
                                            (50_000, "50 ms: default"), (96_000, "96 ms"), (100_000, "100 ms: busy network"), (150_000, "150 ms"),
