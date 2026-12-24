@@ -541,7 +541,12 @@ static bool has_sound(const uint8_t *p, size_t n)
 static void listen_source(uint64_t now)
 {
     static uint8_t buf[4096 * 8];
-    if (!s.peek_last || now - s.peek_last > 200 * MS) { s.peek_last = now; return; }
+    if (!s.peek_last || now - s.peek_last > 200 * MS) {
+        /* not listened (no receiver answered): that isn't quiet, so the same music isn't new audio after it */
+        if (s.last_sound && s.last_sound + QUIET_ANEW_NS > s.peek_last && now - s.last_sound > 301 * MS) s.last_sound = now - 301 * MS;
+        s.peek_last = now;
+        return;
+    }
     uint32_t f = (uint32_t)((now - s.peek_last) * cfg.rate / 1000000000ull);
     if (!f) return;
     s.peek_last += (uint64_t)f * 1000000000ull / cfg.rate;
@@ -1073,6 +1078,7 @@ static bool switch_receiver(uint64_t now)
     ng = 1;
     memset(m, 0, sizeof *m);
     m->paired = m->have_peer_id = true;
+    m->yielded = true;   /* not new audio: another sender that got there first keeps it (SPEC 1.7) */
     m->peer = s.seen[who_[k]].addr;
     memcpy(m->peer_id, s.seen[who_[k]].devid, ETA_DEVID_LEN);
     m->st = DISCOVERING;   /* HELLO at once; only its CAPS makes it READY (a STATUS has no name or formats) */

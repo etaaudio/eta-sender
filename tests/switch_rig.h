@@ -13,6 +13,9 @@ enum { WORKS, ONLY_DEFAULTS, NEVER, SILENT_DAC, PLAYS_ANOTHER, NO_DAC };   /* ho
 typedef struct {
     const char *name; uint8_t id, mac; int ifi; bool on, busy, refuses, knows;
     int how; uint32_t buffer, cycle; uint16_t gen; bool playing; int opens, sets;
+    bool other;   /* another sender on this computer plays to it (ETA beside BAE Sender) */
+    int taken;    /* times we took it from that one */
+    uint16_t err;
 } fake_rx;
 static bool music;   /* the computer plays something */
 static fake_rx R[4];
@@ -49,11 +52,13 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
         uint8_t tag, n;
         const uint8_t *v;
         uint32_t level = 0;
+        bool takeover = false;
         while ((type == ETA_T_OPEN || type == ETA_T_SET || type == ETA_T_PROBE) && eta_ctrl_next_tlv(b, len, &off, &tag, &v, &n) > 0) {
             if (tag == ETA_TAG_CYCLE_US) r->cycle = eta_get16(v);
             if (tag == ETA_TAG_GENERATION) r->gen = eta_get16(v);
             if (tag == ETA_TAG_BUFFER_US) level = eta_get32(v);
             if (tag == ETA_TAG_BUFFER_MS) level = eta_get16(v) * 1000u;
+            takeover |= tag == ETA_TAG_TAKEOVER;
             if (tag == ETA_TAG_PROBE_SIZE) r->gen = eta_get16(v);
         }
         if (type == ETA_T_HELLO) back = r->refuses ? ETA_T_ERROR : ETA_T_CAPS;
@@ -62,7 +67,9 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
         else if (type == ETA_T_CLOSE) r->playing = false;
         else if (type == ETA_T_OPEN) {
             r->opens++;
-            if (r->how == PLAYS_ANOTHER) back = ETA_T_ERROR;
+            r->err = ETA_ERR_BUSY;
+            if (r->other && takeover) { r->other = false; r->taken++; }
+            if (r->how == PLAYS_ANOTHER || r->other) back = ETA_T_ERROR;
             else if (r->how != NEVER && (r->how != ONLY_DEFAULTS || (r->cycle == 500 && r->buffer == 20000))) { r->playing = true; back = ETA_T_OPEN_OK; }
         }
         if (back) { reply[nreply].who = i; reply[nreply++].type = back; }
@@ -71,7 +78,7 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
 
 static void rx_says(int i, int type)
 {
-    uint8_t b[512], v = ETA_VERSION, st = R[i].busy ? ETA_ST_STREAMING : ETA_ST_IDLE, id[ETA_DEVID_LEN], f[5] = { ETA_FMT_S16_LE }, p[2], mac[6] = { 2, 0, 0, 0, 0, R[i].mac };
+    uint8_t b[512], v = ETA_VERSION, st = R[i].busy || R[i].other ? ETA_ST_STREAMING : ETA_ST_IDLE, id[ETA_DEVID_LEN], f[5] = { ETA_FMT_S16_LE }, p[2], mac[6] = { 2, 0, 0, 0, 0, R[i].mac };
     memset(id, R[i].id, sizeof id);
     eta_put32(f + 1, 48000);
     eta_ctrl_begin(b, sizeof b, (uint8_t)type, R[i].id);
@@ -90,7 +97,7 @@ static void rx_says(int i, int type)
         R[i].knows = true;
     } else if (type == ETA_T_STATUS) {
         uint8_t run = R[i].playing && R[i].how != SILENT_DAC, many[24] = { 0 };
-        st = R[i].playing ? ETA_ST_STREAMING : ETA_ST_IDLE;
+        st = R[i].playing || R[i].other ? ETA_ST_STREAMING : ETA_ST_IDLE;
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_STATE, &st, 1);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_OUTPUT_RUNNING, &run, 1);
         if (R[i].playing) {
@@ -105,7 +112,7 @@ static void rx_says(int i, int type)
         eta_put16(p, R[i].gen);
         eta_ctrl_add_tlv(b, sizeof b, type == ETA_T_PROBE_OK ? ETA_TAG_PROBE_SIZE : ETA_TAG_GENERATION, p, 2);
     } else {
-        eta_put16(p, R[i].refuses ? ETA_ERR_NOT_PAIRED : ETA_ERR_BUSY);
+        eta_put16(p, R[i].refuses ? ETA_ERR_NOT_PAIRED : R[i].err);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_ERROR_CODE, p, 2);
     }
     deliver(R[i].ifi, b, eta_ctrl_finish(b), mac);
@@ -200,6 +207,30 @@ static void cases(void)
 
     begin("ours restarts within 9 s (Lyte OS) while the music plays, another was on all along: stays", "");
     R[C].on = true; music = true; run(5); off(OLD); run(9); R[OLD].on = true; run(100); ON("Beta-OS"); assert(R[OLD].playing && !R[C].opens);
+
+    begin("a second sender here (BAE beside ETA) took ours; ours goes, another comes: we don't take that from it", "");
+    music = true; run(5); assert(R[OLD].playing);
+    R[OLD].playing = false; R[OLD].other = true; R[OLD].err = ETA_ERR_TAKEN_OVER; rx_says(OLD, ETA_T_ERROR); run(20); assert(R[OLD].other && !R[OLD].taken);
+    off(OLD); R[OLD].other = false; run(12);
+    { uint64_t t0 = T; R[D].on = true; while (strcmp(playing_to(), "Kitchen") && T - t0 < 20 * SWITCH_SEC) run(0.1); }
+    ON("Kitchen"); assert(!R[D].opens); R[D].other = true;   /* both senders switched; the other one plays first */
+    run(100); assert(R[D].other && !R[D].taken && !R[D].playing);
+    puts("     it stops: ours plays");
+    R[D].other = false; run(5); assert(R[D].playing);
+
+    begin("ours played, both switched, and the other sender got there first: we don't take it, and ours plays when it stops", "");
+    music = true; run(5); assert(R[OLD].playing); off(OLD); run(12);
+    { uint64_t t0 = T; R[D].on = true; while (strcmp(playing_to(), "Kitchen") && T - t0 < 20 * SWITCH_SEC) run(0.1); }
+    ON("Kitchen"); assert(!R[D].opens); R[D].other = true;
+    run(100); assert(R[D].other && !R[D].taken && !R[D].playing);
+    R[D].other = false; run(5); assert(R[D].playing);
+
+    begin("the same, and ours only restarts", "");
+    music = true; run(5); R[OLD].playing = false; R[OLD].other = true; R[OLD].err = ETA_ERR_TAKEN_OVER; rx_says(OLD, ETA_T_ERROR); run(20);
+    off(OLD); run(9); R[OLD].on = true; run(100); assert(R[OLD].other && !R[OLD].taken);
+
+    begin("the second sender switched first and plays: we wait where we are, and never take it", "");
+    music = true; run(5); off(OLD); run(12); R[D].on = R[D].other = true; run(100); assert(R[D].other && !R[D].opens); R[D].other = false; run(6); assert(R[D].playing);
 
     begin("it plays, and another is turned on: stays", "");
     music = true; run(5); R[D].on = true; run(200); ON("Beta-OS"); assert(R[OLD].opens == 1 && !R[D].opens);

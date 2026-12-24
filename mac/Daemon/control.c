@@ -1654,6 +1654,7 @@ static bool switch_receiver(uint64_t now)
         save_group(id);
         apply_group(sel, 1, now);
     } else pair_with(who[k], id, now);
+    c.yielded = true;   /* not new audio: another sender that got there first keeps it (SPEC 1.7) */
     if (strcmp(old, name)) {   /* the same name: the same receiver, set up again */
         strlcpy(c.switched_from, old[0] ? old : "another receiver", sizeof c.switched_from);
         c.switched_at = now;
