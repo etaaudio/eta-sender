@@ -2,6 +2,7 @@
  * is gone. sh tests/run.sh, on Linux or a Mac. */
 #ifdef __linux__
 #define _GNU_SOURCE
+#define main eta_send_main
 #include "../linux/eta-send/main.c"
 #else
 #include "host_stub.c"
@@ -40,7 +41,7 @@ uint32_t status_take_cycle(void) { return 0; }
 int status_take_dsd(void) { return -1; }
 uint32_t status_take_rx_buffer(void) { return 0; }
 int status_take_mode(void) { return -1; }
-bool status_take_rx_pair(char *o) { (void)o; return false; }
+bool status_take_rx_pair(char o[2 * ETA_DEVID_LEN + 1]) { (void)o; return false; }
 bool status_take_rx_output(char *o, size_t n) { (void)o; (void)n; return false; }
 bool status_take_group(char *o, size_t n) { (void)o; (void)n; return false; }
 static char dir[] = "/tmp/eta-switch-XXXXXX";
