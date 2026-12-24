@@ -9,6 +9,7 @@
  * error a real sender would recover from by choosing again exits instead.
  * DSD and DoP sources come with M6. */
 #include "net_tx.h"
+#include "switch.h"
 #include "eta_clock.h"
 #include "eta_proto.h"
 #include "eta_testsignal.h"
@@ -167,8 +168,13 @@ static struct {
     char last_error[96];         /* for the status socket */
     uint64_t next_publish;
     /* receivers that answered HELLO but aren't members, for `peers` and `group` */
-    struct { char id[80], name[64]; uint64_t at; } seen[16];
+    struct { char id[80], name[64]; uint64_t at; net_addr addr; uint8_t devid[ETA_DEVID_LEN]; bool has_id, busy; } seen[16];
     int nseen;
+    /* SPEC 11.5: another receiver in the place of one that is gone */
+    unsigned lost_rounds, others_rounds;   /* HELLO rounds without ours; those where another one answered */
+    bool wifi;                   /* our interface */
+    char switched_from[64];      /* the receiver this one took the place of, for the apps */
+    uint64_t switched_at;
     /* the file player (player.c): the stream carries its audio, in this decoded format */
     bool playing;
     eta_phys pfmt;
@@ -244,6 +250,7 @@ static void go(member *m, enum st n)
 {
     if (n != m->st) fprintf(stderr, "%s: %s -> %s\n", who(m), stname[m->st], stname[n]);
     m->st = n;
+    if (ng == 1 && n != DISCOVERING && n != FAULT) s.lost_rounds = s.others_rounds = 0;
 }
 
 _Noreturn static void quit(int code, const char *why)
@@ -750,6 +757,10 @@ static void note_seen(const tlvs *t, const net_addr *src, uint64_t now)
     snprintf(s.seen[i].id, sizeof s.seen[i].id, "%s", id);
     snprintf(s.seen[i].name, sizeof s.seen[i].name, "%s", nm);
     s.seen[i].at = now;
+    s.seen[i].addr = *src;
+    s.seen[i].has_id = has(t, ETA_TAG_DEVICE_ID, ETA_DEVID_LEN);
+    if (s.seen[i].has_id) memcpy(s.seen[i].devid, t->v[ETA_TAG_DEVICE_ID], ETA_DEVID_LEN);
+    s.seen[i].busy = has(t, ETA_TAG_STATE, 1) && t->v[ETA_TAG_STATE][0] == ETA_ST_STREAMING;
 }
 
 static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoch, uint64_t now)
@@ -825,6 +836,11 @@ static void on_status(member *m, const tlvs *t, uint16_t epoch, uint64_t now)
     m->status_armed = true;
     m->last_status = now;
     if (new_epoch(m, epoch) && m->st != CLOSING && m->st != DISCOVERING) {
+        if (m->st == FAULT) {   /* back, or another one at its address (SPEC 11.5): its CAPS says which */
+            go(m, DISCOVERING);
+            send_hello(&m->peer);
+            return;
+        }
         if (m->st == STREAMING) member_stop(m, now, READY);
         else go(m, READY);
         return;
@@ -923,6 +939,47 @@ static void on_error(member *m, const tlvs *t, uint64_t now)
     }
 }
 
+#if HAVE_DRV
+static const char *state_path(const char *name);
+#endif
+
+/* SPEC 11.5: our one receiver doesn't answer; does another take its place? Asked at every HELLO. */
+static bool switch_receiver(uint64_t now)
+{
+    member *m = &g[0];
+    if (ng > 1 || cfg.receivers || (!m->paired && !m->sel[0])) return false;   /* a group and --receivers are the user's choice */
+    switch_seen o[16];
+    int who_[16], n = 0;
+    for (int i = 0; i < s.nseen; i++) {   /* our own is never in this list */
+        if (!s.seen[i].has_id || now - s.seen[i].at > SWITCH_HEARD) continue;
+        o[n] = (switch_seen){ m->paired && net_addr_same(&s.seen[i].addr, &m->peer), s.seen[i].busy, s.wifi };
+        who_[n++] = i;
+    }
+    int k = m->paired && !m->have_peer_id ? -1 : switch_pick(o, n, &s.others_rounds);
+    if (k < 0) return false;
+    const char *id = s.seen[who_[k]].id, *name = s.seen[who_[k]].name;
+    fprintf(stderr, "eta-send: %s is gone; switched to %s\n", m->rx_name[0] ? m->rx_name : m->sel, name);
+    snprintf(s.switched_from, sizeof s.switched_from, "%s", m->rx_name[0] ? m->rx_name : "another receiver");
+    s.switched_at = now;
+    bool chosen = m->sel[0];
+    memset(m, 0, sizeof *m);
+    m->paired = m->have_peer_id = true;
+    m->peer = s.seen[who_[k]].addr;
+    memcpy(m->peer_id, s.seen[who_[k]].devid, ETA_DEVID_LEN);
+    m->st = DISCOVERING;   /* HELLO at once; only its CAPS makes it READY (a STATUS has no name or formats) */
+    s.next_hello = now;
+    if (chosen) snprintf(m->sel, sizeof m->sel, "%.64s", id);
+#if HAVE_DRV
+    if (chosen) {   /* the saved choice, else a restart goes back to the old one */
+        FILE *f = fopen(state_path("group"), "w");
+        if (f) { fprintf(f, "%s\n", id); fclose(f); }
+    }
+#endif
+    s.seen[who_[k]].at = 0;   /* a member from here on */
+    s.lost_rounds = s.others_rounds = 0;
+    return true;
+}
+
 /* SPEC 11.1: the paired receiver's CAPS came from another address (it moved
  * interface or binding, or restarted elsewhere). Answer there from now on;
  * any stream on the old path is over (the receiver ends it), so open a new
@@ -958,6 +1015,9 @@ static void on_packet(const uint8_t *b, int len, const net_addr *src, uint64_t n
                 if (nl && nl < sizeof g[i].rx_name && strlen(g[i].rx_name) == nl && !memcmp(g[i].rx_name, t.v[ETA_TAG_NAME], nl)) {
                     fprintf(stderr, "%s: %s was set up again: paired with its new identity\n", who(&g[i]), g[i].rx_name);
                     g[i].have_peer_id = false;   /* on_caps stores the new one */
+                } else if (ng == 1 && !cfg.receivers && (g[0].st == DISCOVERING || g[0].st == FAULT)) {
+                    note_seen(&t, src, now);
+                    if (!switch_receiver(now)) return;   /* SPEC 11.5: a new card in the same computer */
                 } else {
                     static const char why[] = "another receiver answers at the paired one's address: unpair, then pair again";
                     if (strcmp(g[i].last_error, why)) fprintf(stderr, "%s: %s\n", who(&g[i]), why);
@@ -1077,6 +1137,8 @@ static void publish_status(uint64_t now)
         m->counters[3], (unsigned long long)s.packets, (unsigned long long)s.dropped);
     const char *err = s.last_error[0] ? s.last_error : m->last_error;
     if (err[0]) n += snprintf(st + n, sizeof st - (size_t)n, "\"last_error\":%s,", jstr(err, a, sizeof a));
+    if (s.switched_from[0] && now - s.switched_at < SWITCH_SHOWN)   /* SPEC 11.5 */
+        n += snprintf(st + n, sizeof st - (size_t)n, "\"switched_from\":%s,", jstr(s.switched_from, a, sizeof a));
     if (cfg.driver)
         n += snprintf(st + n, sizeof st - (size_t)n, "\"driver\":{\"level_ms\":%.2f,\"silent\":%llu,\"resyncs\":%llu},",
                       ds.level_ms, (unsigned long long)ds.silent, (unsigned long long)ds.resyncs);
@@ -1437,7 +1499,12 @@ static void member_timers(member *m, uint64_t now, bool want)
     switch (m->st) {
     case FAULT:
         if (now >= m->next_hello) {
+            if (m == &g[0] && switch_receiver(now)) break;
             send_hello(&m->peer);
+            if (ng == 1 && !cfg.receivers && ++s.lost_rounds >= SWITCH_LOOK) {   /* SPEC 11.5: gone for good? Ask everyone */
+                net_addr all = net_tx_broadcast(&s.net);
+                send_hello(&all);
+            }
             m->next_hello = now + 1000 * MS;
         }
         break;
@@ -1491,7 +1558,7 @@ static void timers(uint64_t now)
         starting |= g[i].st == PROBING || g[i].st == OPENING;
         waiting |= g[i].st == STREAMING;   /* answered OPEN; the group hasn't started yet */
     }
-    if (discovering && now >= s.next_hello) {   /* one broadcast HELLO serves every member still looking */
+    if (discovering && now >= s.next_hello && !switch_receiver(now)) {   /* one broadcast HELLO serves every member still looking */
         net_addr all = net_tx_broadcast(&s.net);
         send_hello(&all);
         s.next_hello = now + 1000 * MS;
@@ -1529,6 +1596,7 @@ static void timers(uint64_t now)
             g[i].n_rx_wait = g[i].n_rx_out = 0;
             go(&g[i], DISCOVERING);
         }
+        s.switched_from[0] = 0;
         fprintf(stderr, "eta-send: unpaired from the status socket\n");
     }
     uint32_t us = status_take_cycle(), bus = status_take_rx_buffer();
@@ -1779,6 +1847,7 @@ int main(int argc, char **argv)
     s.bpf = eta_bytes_per_frame(cfg.fmt);
     s.ts = (eta_ts){ cfg.seed, 0, cfg.fmt == ETA_FMT_S16_LE ? 16 : cfg.fmt == ETA_FMT_S32_LE ? 32 : 24 };
     if (net_tx_open(&s.net, cfg.iface, cfg.binding)) return 1;
+    s.wifi = net_wifi(cfg.iface);
 #if HAVE_DRV
     player_init();
     status_start(cfg.status_socket ? cfg.status_socket : status_default_path());   /* eta-tui on this machine; works without it */
