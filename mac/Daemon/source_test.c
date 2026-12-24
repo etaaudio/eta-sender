@@ -223,13 +223,15 @@ static uint64_t fade_out(uint64_t wp, uint32_t rate)
 {
     eta_shm *s = W.shm;
     uint32_t rf = s->ring_frames, bpf = s->bytes_per_frame, n = rate * FADE_MS / 1000;
-    uint64_t at = atomic_load_explicit(&s->read_pos, memory_order_acquire) + rate / 100;   /* 10 ms on: the sender takes 4 ms at most */
+    uint32_t cycle = eta_cycle_ok(W.sp.cycle_us) ? W.sp.cycle_us : ETA_CYCLE_US;
+    /* what the sender may take while we fade: one cycle, and 2 ms for a late one. No more: the next song waits for this */
+    uint64_t at = atomic_load_explicit(&s->read_pos, memory_order_acquire) + (uint64_t)rate * (cycle + 2000) / 1000000;
     if (!P.r.file || P.phys > ETA_SHM_PHYS_F32 || P.tdop || at + n > wp) return wp;
     for (uint64_t i = 0; at + i < wp; i++) {
         uint8_t *f = s->ring + (size_t)((at + i) % rf) * bpf;
         fade_frame(P.phys, f, f, i < n ? n - 1 - (uint32_t)i : 0, n);
     }
-    for (int i = 0; i < 50 && link_streaming() && atomic_load_explicit(&s->read_pos, memory_order_acquire) < at + n; i++) nap();
+    for (int i = 0; i < 200 && link_streaming() && atomic_load_explicit(&s->read_pos, memory_order_acquire) < at + n; i++) nanosleep(&(struct timespec){ 0, 500000 }, NULL);
     return at + n;
 }
 
