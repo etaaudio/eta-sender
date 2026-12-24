@@ -1639,7 +1639,7 @@ static void say(uint64_t now, const char *text)
 /* SPEC 11.5: the paired receiver doesn't answer; does another take its place? */
 static bool switch_receiver(uint64_t now)
 {
-    if (no_switch || (ng == 1 && !c.pr.paired && !g[0].sel[0])) return false;   /* with no choice the first CAPS pairs */
+    if (ng == 1 && !c.pr.paired && !g[0].sel[0]) return false;   /* with no choice the first CAPS pairs */
     for (int i = 0; i < ng && ng > 1; i++) if (answers(i)) return false;   /* a group: only once nobody in it answers */
     if (!c.lost_at) c.lost_at = now;
     switch_seen o[PEERS_MAX];
@@ -1659,7 +1659,15 @@ static bool switch_receiver(uint64_t now)
         o[n] = (switch_seen){ same, e->busy, c.ifs[e->ifi].wifi, known_find(&c.known, e->devid), e->since };
         who[n++] = e;
     }
-    int k = switch_pick(o, n, c.lost_at, now);
+    int k = no_switch ? 0 : switch_pick(o, n, c.lost_at, now);
+    if (no_switch) {   /* only ours, set up again: its address and its name (SPEC 11.1) */
+        while (k < n && !o[k].same_addr) k++;
+        if (k == n) return false;
+        if (!c.rx_name[0] || strcmp(who[k]->name, c.rx_name)) {
+            set_error("another receiver answers at the paired one's address (%s): unpair, then pair again", who[k]->mac);
+            return false;
+        }
+    }
     if (k < 0) return false;
     char old[64], id[sizeof who[k]->id], name[64];
     strlcpy(old, c.rx_name, sizeof old);

@@ -1056,9 +1056,10 @@ static void gone_tick(uint64_t now)
 static bool switch_receiver(uint64_t now)
 {
     member *m = &g[0];
-    if (s.no_switch || cfg.receivers || (ng == 1 && !m->paired && !m->sel[0])) return false;   /* --receivers is the user's choice */
+    if (cfg.receivers || (ng == 1 && !m->paired && !m->sel[0])) return false;   /* --receivers is the user's choice */
     for (int i = 0; i < ng && ng > 1; i++) if (answers(&g[i])) return false;   /* a group: only once nobody in it answers */
     if (!s.lost_at) s.lost_at = now;
+    if (s.no_switch) return false;
     switch_seen o[16];
     int who_[16], n = 0;
     for (int i = 0; i < s.nseen; i++) {   /* our own is never in this list */
@@ -1126,7 +1127,7 @@ static void on_packet(const uint8_t *b, int len, const net_addr *src, uint64_t n
                 if (nl && nl < sizeof g[i].rx_name && strlen(g[i].rx_name) == nl && !memcmp(g[i].rx_name, t.v[ETA_TAG_NAME], nl)) {
                     fprintf(stderr, "%s: %s was set up again: paired with its new identity\n", who(&g[i]), g[i].rx_name);
                     g[i].have_peer_id = false;   /* on_caps stores the new one */
-                } else if (ng == 1 && !cfg.receivers && (g[0].st == DISCOVERING || g[0].st == FAULT)) {
+                } else if (ng == 1 && !cfg.receivers && !s.no_switch && (g[0].st == DISCOVERING || g[0].st == FAULT)) {
                     note_seen(&t, src, now);
                     if (!switch_receiver(now)) return;   /* SPEC 11.5: a new card in the same computer */
                 } else {

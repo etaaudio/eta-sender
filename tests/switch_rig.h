@@ -209,6 +209,11 @@ static void cases(void)
     R[C].on = true; off(OLD); run(12); R[D].on = true; run(200); assert(!R[D].opens && !R[C].opens && strcmp(playing_to(), "Kitchen") && strcmp(playing_to(), "Bedroom") && !says_switched()[0]);
     R[OLD].on = true; run(10); ON("Beta-OS"); assert(R[OLD].playing);
     autoswitch(true); off(C); off(D); off(OLD); run(12); assert(autoswitch_kept(true)); plays_soon(D, "switched on again");
+    begin("switched off, and ours is set up again (its address and name, another identity): followed", "");
+    autoswitch(false); off(OLD); R[NEW].on = true; R[NEW].name = "Beta-OS"; run(5); ON("Beta-OS"); assert(!says_switched()[0]); music = true; run(5); assert(R[NEW].playing);
+    begin("switched off, and another receiver has its address: not taken, and said", "");
+    autoswitch(false); off(OLD); R[NEW].on = true; run(100); ON(""); assert(!says_switched()[0] && says_error("another receiver answers"));
+    autoswitch(true); run(5); ON("Lyte-OS"); assert(!says_error("another receiver"));
     begin("the same with the music paused", "");
     off(OLD); run(12); R[D].on = true; run(6); ON("Kitchen"); assert(!R[D].opens);
 
