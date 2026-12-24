@@ -114,6 +114,22 @@ int main(void)
     music = false; T += 10 * MS; tick(); T += 100 * MS; tick(); assert(!c.sp.live && !R[OLD].playing && !R[NEW].playing);
     run(2); music = true; run(5); assert(!silent && R[OLD].playing && R[NEW].playing);
 
+    begin("ETA Player stops while another app holds the output open, silent: no stream for that; its sound starts one", "");
+    static uint8_t ring_was[48000];
+    shm->ring_frames = 12000; memset(shm->ring, 7, sizeof ring_was); atomic_store(&shm->write_pos, 12000);   /* the player's last music */
+    atomic_store(&shm->io_running, 1);
+    music = true; run(3); assert(R[OLD].playing);
+    opens = R[OLD].opens; music = false;
+    for (int i = 0; i < 20; i++) {   /* the other app's silence, as the plug-in writes it */
+        uint64_t w = atomic_load(&shm->write_pos);
+        for (int k = 0; k < 4800; k++) memset(shm->ring + (w + (uint64_t)k) % 12000 * 4, 0, 4);
+        atomic_store(&shm->write_pos, w + 4800); atomic_fetch_add(&shm->plugin_heartbeat, 1); run(.11);
+    }
+    assert(!R[OLD].playing && R[OLD].opens == opens);
+    memset(shm->ring, 7, sizeof ring_was); atomic_fetch_add(&shm->write_pos, 4800); atomic_fetch_add(&shm->plugin_heartbeat, 1); run(.5);
+    assert(R[OLD].opens == opens + 1);
+    atomic_store(&shm->io_running, 0); run(5);
+
     begin("unpaired by the user: nothing to tell any more", "");
     off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS"); assert(says_switched()[0]); unpair_now(T); assert(!says_switched()[0]);
     const char *left[] = { "auto_switch", "caps", "cycle_us", "group", "known", "peer" };

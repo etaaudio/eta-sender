@@ -609,9 +609,13 @@ static void heard(uint64_t now)
  * be overwriting yet. eta play counts as sound: it's someone pressing play. */
 static void listen_ring(uint64_t now)
 {
-    if (play_active()) { heard(now); return; }
+    static uint64_t played;   /* q: when eta play last had the ring */
+    if (play_active()) { heard(now); played = now; return; }
     eta_shm *m = W.shm;
     uint64_t wp = atomic_load_explicit(&m->write_pos, memory_order_acquire);
+    /* eta play has ended while an app holds the device open. Its music, still in the ring, isn't that app's sound: a
+     * stream for it would be silent and could switch the DAC's rate and back, making the next song start late. */
+    if (played && now - played < ETA_MAC_RING_MS * MS) { c.last_sound = 0; c.sound_pos = wp; return; }
     uint32_t rf = m->ring_frames, bpf = m->bytes_per_frame;
     if (!rf || !bpf || (uint64_t)rf * bpf > ETA_SHM_RING_BYTES) return;
     uint64_t from = c.sound_pos;
