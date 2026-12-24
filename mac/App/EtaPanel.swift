@@ -12,7 +12,7 @@ struct EtaPanel: View {
     @State private var track = PlayTrack()
 
     /// Ready-made pairs: name, buffer and send cycle in us (eta-tui's DEFAULTS). Any other pair is the user's own.
-    static let defaults: [(String, Int, Int)] = [("ETA: 20 ms buffer, 0.5 ms sends (live)", 20_000, 500), ("Zee: 300 ms buffer, 4 ms sends (weak networks, 0.3 s behind)", 300_000, 4_000)]
+    static let defaults: [(String, Int, Int)] = [("ETA: 20 ms buffer, 0.5 ms sends (live)", 20_000, 500), ("Smooth: 300 ms buffer, 4 ms sends (fewest packets, 0.3 s behind)", 300_000, 4_000)]
     /// The cycle to set once the receiver holds this buffer: before, etad refuses a long one. Given up after 5 s.
     @State private var wantCycle: (buffer: Int, cycle: Int, until: Double)?
 
