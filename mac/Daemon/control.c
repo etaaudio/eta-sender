@@ -6,6 +6,7 @@
  * changes), and XPC requests hop onto the same queue. Based on the tested
  * state machine in linux/eta-send/main.c. */
 #include "etad.h"
+#include "../../linux/eta-send/switch.h"
 #include <SystemConfiguration/SystemConfiguration.h>
 #include "eta_clock.h"
 #include "eta_conf.h"
@@ -73,6 +74,9 @@ static struct {
     int dsd_mode;                     /* DSD files: DSD_AUTO (native if the receiver lists it, else DoP), DSD_NATIVE, DSD_DOP */
     unsigned fo_round;                /* T_HELLO rounds in FAULT: which other path to try */
     unsigned disc_rounds;             /* HELLO rounds since DISCOVERING began */
+    unsigned lost_rounds, others_rounds;   /* HELLO rounds without the paired receiver; those where another one answered */
+    char switched_from[64];           /* SPEC 11.5: the receiver this one took the place of, for the apps */
+    uint64_t switched_at;
     bool mac_on_ok[ETAD_MAX_IF];      /* the paired receiver's MAC on each interface, from CAPS this run */
     uint8_t mac_on[ETAD_MAX_IF][6];
 } c = { .pinned = -1, .mode_auto = true };
@@ -121,6 +125,7 @@ static void go(enum st n)
     }
     if (n == FAULT && c.st != FAULT) c.fo_round = 0;
     if (n == DISCOVERING && c.st != DISCOVERING) c.disc_rounds = 0;
+    if (n != DISCOVERING && n != FAULT) c.lost_rounds = c.others_rounds = 0;
     c.st = n;
     static const uint32_t link[] = { ETA_LINK_DISCOVERING, ETA_LINK_READY, ETA_LINK_READY, ETA_LINK_READY,
                                      ETA_LINK_STREAMING, ETA_LINK_READY, ETA_LINK_FAULT };
@@ -368,6 +373,10 @@ static void send_hello(void)
                 fprintf(stderr, "etad: failover: trying %s\n", c.ifs[ifi].name);
             }
         }
+        if (ng == 1 && c.lost_rounds >= SWITCH_LOOK)   /* SPEC 11.5: gone for good? Ask every wired receiver */
+            for (int i = 0; i < c.nifs; i++)
+                if (c.ifs[i].fd >= 0 && !c.ifs[i].wifi && has_link(i) && (c.mode_auto || !strcmp(c.ifs[i].name, c.mode_name)))
+                    bpf_send(&c.ifs[i], etad_broadcast, cbuf, (size_t)len);
         return;
     }
     c.disc_rounds++;
@@ -1187,6 +1196,8 @@ static void note_seen(int ifi, const uint8_t *b, int len, const uint8_t src[6], 
         if (t.v[ETA_TAG_NAME]) memcpy(nm, t.v[ETA_TAG_NAME], t.n[ETA_TAG_NAME] < 63 ? t.n[ETA_TAG_NAME] : 63);
         if (t.v[ETA_TAG_DAC_NAME]) memcpy(dac, t.v[ETA_TAG_DAC_NAME], t.n[ETA_TAG_DAC_NAME] < 63 ? t.n[ETA_TAG_DAC_NAME] : 63);
         peers_note(&c.seen, src, devid, ours ? PEER_PAIRED : PEER_AVAILABLE, nm, dac, ifi, now);
+        c.seen.e[0].caps_ns = now;
+        c.seen.e[0].busy = t.v[ETA_TAG_STATE] && t.n[ETA_TAG_STATE] == 1 && t.v[ETA_TAG_STATE][0] == ETA_ST_STREAMING;
         if (ours && !(is_udp(src) && c.mac_on_ok[ifi] && !is_udp(c.mac_on[ifi]))) {   /* raw is preferred */
             memcpy(c.mac_on[ifi], src, 6);
             c.mac_on_ok[ifi] = true;
@@ -1543,6 +1554,40 @@ static void on_packet(int ifi, const uint8_t *b, int len, const uint8_t src[6], 
     }
 }
 
+static void pair_with(const peer_seen *d, const char *id, uint64_t now);
+
+/* SPEC 11.5: the paired receiver doesn't answer; does another take its place? */
+static bool switch_receiver(uint64_t now)
+{
+    if (ng > 1 || (!c.pr.paired && !g[0].sel[0])) return false;   /* a group is the user's choice; with no choice the first CAPS pairs */
+    switch_seen o[PEERS_MAX];
+    const peer_seen *who[PEERS_MAX];
+    int n = 0;
+    for (int i = 0; i < c.seen.n; i++) {
+        const peer_seen *e = &c.seen.e[i];
+        if (!e->has_id || now - e->caps_ns > SWITCH_HEARD || e->status == PEER_REFUSED || e->ifi < 0 || e->ifi >= c.nifs || c.ifs[e->ifi].fd < 0) continue;
+        if (!c.mode_auto && strcmp(c.ifs[e->ifi].name, c.mode_name)) continue;   /* only on the interface the user chose */
+        if (c.pr.paired ? !c.pr.has_id || same_id(e->devid) : sel_is(g[0].sel, e->name, e->devid)) { c.others_rounds = 0; return false; }   /* it answers */
+        /* a UDP key is the MAC with the group bit set (udp_key) */
+        bool same = c.pr.paired && (e->mac[0] | 1) == (c.pr.mac[0] | 1) && !memcmp(e->mac + 1, c.pr.mac + 1, 5);
+        o[n] = (switch_seen){ same, e->busy, c.ifs[e->ifi].wifi };
+        who[n++] = e;
+    }
+    int k = switch_pick(o, n, &c.others_rounds);
+    if (k < 0) return false;
+    char old[64], id[sizeof who[k]->id], name[64];
+    strlcpy(old, c.rx_name, sizeof old);
+    strlcpy(id, who[k]->id, sizeof id);
+    strlcpy(name, who[k]->name, sizeof name);
+    pair_with(who[k], id, now);
+    if (strcmp(old, name)) {   /* the same name: the same receiver, set up again */
+        strlcpy(c.switched_from, old[0] ? old : "another receiver", sizeof c.switched_from);
+        c.switched_at = now;
+    }
+    fprintf(stderr, "etad: %s is gone; switched to %s\n", old[0] ? old : "the paired receiver", name);
+    return true;
+}
+
 /* ---- timers and conditions, every 2 ms ---- */
 
 /* Adapters are opened as root at startup, before etad drops to _eta, so one plugged in
@@ -1726,7 +1771,8 @@ static void tick(void)
                 c.next_hello = 0;
             }
         }
-        if (now >= c.next_hello) {
+        if (now >= c.next_hello && !switch_receiver(now)) {
+            c.lost_rounds++;
             send_hello();
             c.next_hello = now + 1000 * MS;
         }
@@ -1939,7 +1985,8 @@ static int unpair_now(uint64_t now)
     c.have_peer_epoch = false;
     c.max_packet = 0;
     c.status_armed = false;
-    c.last_error[0] = 0;
+    c.last_error[0] = c.switched_from[0] = 0;
+    c.lost_rounds = c.others_rounds = 0;
     int pin = atomic_load(&c.pinned);
     if (pin >= 0) bpf_set_peer(&c.ifs[pin], NULL);
     atomic_store_explicit(&c.pinned, -1, memory_order_release);   /* rediscover on the chosen path */
@@ -2013,8 +2060,6 @@ char *control_peers_json(void)
     return out;
 }
 
-static void pair_with(const peer_seen *d, const char *id, uint64_t now);
-
 /* Pair with a receiver from `peers`: it becomes the peer, its interface is pinned, and
  * discovery starts over there with a unicast HELLO so its next CAPS brings us to READY. */
 int control_pair(const char *id, const char **err)
@@ -2041,7 +2086,18 @@ int control_pair(const char *id, const char **err)
     return r;
 }
 
-/* Pair with a receiver heard (from `peers` or `group`) */
+/* The receivers chosen, comma-separated, for the next start. */
+static int save_group(const char *list)
+{
+    char v[MAX_MEMBERS * 66 + 2], p[512];
+    snprintf(v, sizeof v, "%s\n", list);
+    path(p, sizeof p, "group");
+    int r = eta_state_save(p, v, strlen(v));
+    if (r) fprintf(stderr, "etad: could not save the group\n");
+    return r;
+}
+
+/* Pair with a receiver heard (from `peers` or `group`, or in place of one that is gone) */
 static void pair_with(const peer_seen *d, const char *id, uint64_t now)
 {
     uint8_t mac[6], devid[ETA_DEVID_LEN];
@@ -2049,6 +2105,10 @@ static void pair_with(const peer_seen *d, const char *id, uint64_t now)
     int ifi = d->ifi;
     memcpy(mac, d->mac, 6);
     memcpy(devid, d->devid, ETA_DEVID_LEN);
+    if (ng == 1 && g[0].sel[0] && !sel_is(g[0].sel, d->name, has_id ? devid : NULL)) {   /* the saved choice, else a restart goes back to the old one */
+        strlcpy(g[0].sel, id, sizeof g[0].sel);
+        save_group(id);
+    }
     if (c.st == STREAMING || c.st == OPENING || c.st == CLOSING) {   /* best effort: tell the old peer */
         leave(now);
         if (c.pr.paired) send_close(now);
@@ -2070,7 +2130,8 @@ static void pair_with(const peer_seen *d, const char *id, uint64_t now)
     c.have_peer_epoch = false;
     c.status_armed = false;
     c.rx.have = false;
-    c.last_error[0] = 0;
+    c.last_error[0] = c.switched_from[0] = 0;
+    c.lost_rounds = c.others_rounds = 0;
     go(DISCOVERING);
     send_hello();
     c.next_hello = now + 1000 * MS;
@@ -2161,12 +2222,9 @@ int control_set_group(const char *list, const char **err)
     if (k < 0) { *err = "group: at most 8 receivers, each a NAME or DEVICE_ID under 65 bytes"; return -1; }
     __block int r = 0;
     dispatch_sync(q, ^{
-        char v[MAX_MEMBERS * 66 + 2] = "", p[512];
+        char v[MAX_MEMBERS * 66] = "";
         for (int i = 0; i < k; i++) { if (i) strlcat(v, ",", sizeof v); strlcat(v, sel.s[i], sizeof v); }
-        strlcat(v, "\n", sizeof v);
-        path(p, sizeof p, "group");
-        r = eta_state_save(p, v, strlen(v));
-        if (r) fprintf(stderr, "etad: could not save the group\n");
+        r = save_group(v);
         apply_group(sel.s, k, etad_now_ns());
     });
     *err = r ? "could not save the group" : NULL;
@@ -2457,6 +2515,8 @@ char *control_status_json(void)
         if (json_str(b, sizeof b, c.rx_name, true) < 0) strcpy(b, "\"\"");
         if (!c.last_error[0]) strcpy(le, "null");
         else if (json_str(le, sizeof le, c.last_error, false) < 0) strcpy(le, "\"error\"");
+        char sf[160] = "null";
+        if (c.switched_from[0] && etad_now_ns() - c.switched_at < SWITCH_SHOWN && json_str(sf, sizeof sf, c.switched_from, true) < 0) strcpy(sf, "null");
         eta_shm *s = W.shm;
         uint32_t phys, rate, bpf;
         shm_format(&phys, &rate, &bpf);
@@ -2493,12 +2553,12 @@ char *control_status_json(void)
         char *grs = group_json(etad_now_ns());
         if (!grs) { free(o); return; }
         int n = snprintf(o, cap,
-            "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"dsd\":\"%s\",\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
+            "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"switched_from\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"dsd\":\"%s\",\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
             "\"device_format\":\"%s\",\"rate\":%u,\"sender_mode\":\"%s\",\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
             "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
             "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx_waiting\":%s,\"group\":%s,\"rx\":",
-            stname[c.st], pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, c.pr.paired ? "true" : "false", c.pr.mac[0], c.pr.mac[1], c.pr.mac[2], c.pr.mac[3],
+            stname[c.st], pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, sf, c.pr.paired ? "true" : "false", c.pr.mac[0], c.pr.mac[1], c.pr.mac[2], c.pr.mac[3],
             c.pr.mac[4], c.pr.mac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], paths, b, a, phys_name(phys), rate, sender_modes[atomic_load(&smode)],
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
             atomic_load(&s->bit_perfect) && phys != ETA_SHM_PHYS_F32 ? "true" : "false",

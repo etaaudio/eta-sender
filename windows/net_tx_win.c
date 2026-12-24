@@ -33,6 +33,9 @@ static int fail(net_tx *n, const char *what)
     return -EIO;
 }
 
+static bool wifi;   /* the adapter net_udp_open found */
+bool net_wifi(const char *ifname) { (void)ifname; return wifi; }
+
 /* Walk the adapters; with list set, print them, else find `name`. Returns the adapter's IPv6 index or 0. */
 static unsigned adapters(const char *name, uint32_t *mtu, int list)
 {
@@ -65,6 +68,7 @@ static unsigned adapters(const char *name, uint32_t *mtu, int list)
         if (!_stricmp(fn, name) || !strcmp(want_idx, name)) {
             found = (unsigned)a->Ipv6IfIndex;
             *mtu = (uint32_t)a->Mtu;
+            wifi = a->IfType == IF_TYPE_IEEE80211;
             if (a->OperStatus != IfOperStatusUp) fprintf(stderr, "eta-send: warning: %s is not connected\n", fn);
             if (!ll) fprintf(stderr, "eta-send: warning: %s has no link-local IPv6 address (is IPv6 enabled on it?)\n", fn);
             break;

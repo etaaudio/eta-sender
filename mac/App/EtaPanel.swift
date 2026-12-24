@@ -238,6 +238,7 @@ struct EtaPanel: View {
             Section("Receiver") {
                 Label(verdict.0, systemImage: "circle.fill").foregroundStyle(verdict.1)
                 if let e = p.status["last_error"] as? String, !e.isEmpty { Text(e).foregroundStyle(.red).font(.caption) }
+                if let old = p.status["switched_from"] as? String { Text("Switched to \(s("receiver")): \(old) is gone").foregroundStyle(.orange).font(.caption) }
                 LabeledContent("Receiver", value: paired ? s("receiver") : "not paired")
                 LabeledContent("DAC", value: s("dac"))
                 LabeledContent("Network", value: s("interface"))

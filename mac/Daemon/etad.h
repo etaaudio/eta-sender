@@ -86,6 +86,8 @@ typedef struct {
     int status;               /* PEER_* when last heard */
     int ifi;                  /* index into the BPF interfaces it was heard on; -1 unknown */
     uint64_t last_ns;
+    uint64_t caps_ns;         /* its last CAPS: only that says who it is (a STATUS has no DEVICE_ID) */
+    bool busy;                /* and then: playing from a sender */
 } peer_seen;
 typedef struct { peer_seen e[PEERS_MAX]; int n; } peer_list;   /* newest first */
 /* Insert or refresh a device, found by DEVICE_ID when both sides have one, else by MAC.
