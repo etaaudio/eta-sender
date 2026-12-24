@@ -567,6 +567,24 @@ int control_set_sender_mode(const char *name, const char **err)
     return r;
 }
 
+/* SPEC 11.5 switched off: stay with the chosen receiver, also when it is gone. Saved: a restart keeps it. */
+static bool no_switch;   /* q */
+int control_set_autoswitch(const char *how, const char **err)
+{
+    bool off = !strcmp(how, "off");
+    if (!off && strcmp(how, "on")) { *err = "autoswitch takes on or off"; return -1; }
+    __block int r;
+    dispatch_sync(q, ^{
+        no_switch = off;
+        char p[512];
+        path(p, sizeof p, "auto_switch");
+        r = eta_state_save(p, how, strlen(how));
+    });
+    fprintf(stderr, "etad: switching to another receiver by itself: %s\n", how);
+    if (r) *err = "could not save the setting";
+    return r;
+}
+
 static bool wants_stream(void)
 {
     if (atomic_load(&smode) == SENDER_STANDBY) return false;
@@ -1621,7 +1639,7 @@ static void say(uint64_t now, const char *text)
 /* SPEC 11.5: the paired receiver doesn't answer; does another take its place? */
 static bool switch_receiver(uint64_t now)
 {
-    if (ng == 1 && !c.pr.paired && !g[0].sel[0]) return false;   /* with no choice the first CAPS pairs */
+    if (no_switch || (ng == 1 && !c.pr.paired && !g[0].sel[0])) return false;   /* with no choice the first CAPS pairs */
     for (int i = 0; i < ng && ng > 1; i++) if (answers(i)) return false;   /* a group: only once nobody in it answers */
     if (!c.lost_at) c.lost_at = now;
     switch_seen o[PEERS_MAX];
@@ -2059,6 +2077,9 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
     if (eta_state_load(p, sm, sizeof sm - 1) > 0)
         for (int i = 0; i < 3; i++) if (!strcmp(sm, sender_modes[i])) atomic_store(&smode, i), atomic_store(&sender_pace, i);
     fprintf(stderr, "etad: sender %s\n", sender_modes[atomic_load(&smode)]);
+    char as[8] = { 0 };
+    path(p, sizeof p, "auto_switch");
+    no_switch = eta_state_load(p, as, sizeof as - 1) > 0 && !strncmp(as, "off", 3);
     char fo[8] = { 0 };
     path(p, sizeof p, "failover");
     c.failover = eta_state_load(p, fo, sizeof fo - 1) > 0 && !strncmp(fo, "on", 2);
@@ -2773,12 +2794,12 @@ char *control_status_json(void)
         if (!grs) { free(o); return; }
         int n = snprintf(o, cap,
             "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"switched_from\":%s,\"notice\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"dsd\":\"%s\",\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
-            "\"device_format\":\"%s\",\"rate\":%u,\"sender_mode\":\"%s\",\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
+            "\"device_format\":\"%s\",\"rate\":%u,\"sender_mode\":\"%s\",\"auto_switch\":%s,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
             "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
             "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx_waiting\":%s,\"group\":%s,\"rx\":",
             stname[sm ? sm->st : c.st], sm && sm->ifi >= 0 ? c.ifs[sm->ifi].name : pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, sf, nt, c.pr.paired ? "true" : "false", pmac[0], pmac[1], pmac[2], pmac[3],
-            pmac[4], pmac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], paths, b, a, phys_name(phys), rate, sender_modes[atomic_load(&smode)],
+            pmac[4], pmac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], paths, b, a, phys_name(phys), rate, sender_modes[atomic_load(&smode)], no_switch ? "false" : "true",
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
             atomic_load(&s->bit_perfect) && phys != ETA_SHM_PHYS_F32 ? "true" : "false",
             live ? wire_name(c.sp.wire) : "", live ? (sm ? sm->max_packet : c.max_packet) : 0, live ? (sm ? sm->ppc : c.sp.ppc) : 0, live ? (sm ? sm->gen : c.sp.gen) : 0,

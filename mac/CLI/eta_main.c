@@ -22,6 +22,7 @@ static void usage(void)
         "       eta failover on|off               (with interface auto: switch to another wired path if this one dies)\n"
         "       eta dsd auto|native|dop           (DSD files, beta: native DSD, DoP, or auto: native if the DAC takes it, else DoP)\n"
         "       eta cycle <us>                    (send cycle 125..4000 us, default 500: longer = fewer, bigger packets)\n"
+        "       eta autoswitch on|off             (play to another receiver when yours is gone; default on)\n"
         "       eta rx output                     (the receiver's DACs; * in use, L the leader)\n"
         "       eta rx output <id> [<id>...]      (play on these DACs, up to 4, in sync; the first leads)\n"
         "       eta histo --dump <file.csv>\n"
@@ -347,6 +348,15 @@ int main(int argc, char **argv)
         if (print_reply_error(j)) return 1;
         free(j);
         printf("asked the receiver for %s%s (eta rx output to check)\n", argc > 4 ? "these DACs, the first leading: " : "", c + 10);
+        return 0;
+    }
+    if (!strcmp(cmd, "autoswitch") && argc == 3) {   /* SPEC 11.5 */
+        char c[32];
+        snprintf(c, sizeof c, "autoswitch %s", argv[2]);
+        char *j = sock_cmd(c);
+        if (print_reply_error(j)) return 1;
+        free(j);
+        printf("%s\n", !strcmp(argv[2], "on") ? "plays to another receiver by itself when yours is gone" : "stays with your receiver, also when it is gone");
         return 0;
     }
     if (!strcmp(cmd, "cycle") && argc == 3) {   /* SPEC 1.6 */

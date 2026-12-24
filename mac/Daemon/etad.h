@@ -228,6 +228,7 @@ extern const char *const sender_modes[3];
 int control_sender_mode(void);
 extern _Atomic int sender_pace;   /* sender.c's thread: the `sender` mode, set by control.c */
 int control_set_sender_mode(const char *name, const char **err);   /* `sender priority|normal|standby` */
+int control_set_autoswitch(const char *how, const char **err);     /* `autoswitch on|off` (SPEC 11.5) */
 int  control_set_cycle(uint32_t us, const char **err);   /* SPEC 1.6; persisted; restarts a running stream */
 /* SPEC 7.4: ask the paired receiver for a buffer level (0 = leave it) and/or a device (NULL = leave it). */
 int  control_rx_set(uint32_t buffer_us, const char *output_id, const char **err);
