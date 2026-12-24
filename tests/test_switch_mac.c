@@ -9,7 +9,7 @@ const uint8_t etad_broadcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 static eta_shm *shm;
 static bpf_if ifs[2] = { { .fd = 1, .name = "en3", .mtu = 1500, .ufd = -1 }, { .fd = 2, .name = "en0", .wifi = true, .mtu = 1500, .ufd = -1 } };
 static disc_rec none[DISC_MAX];
-static char dir[] = "build/switch-XXXXXX";   /* run from mac/ */
+static char dir[] = "/tmp/switch-XXXXXX";
 int bpf_set_peer(bpf_if *t, const uint8_t m[6]) { (void)t; (void)m; return 0; }
 int bpf_send(bpf_if *t, const uint8_t dst[6], const void *b, size_t n) { (void)n; rig_send((int)(t - ifs), dst, b); return 0; }
 int bpf_recv(bpf_if *t, uint8_t *b, size_t n, uint8_t s[6]) { (void)t; (void)b; (void)n; (void)s; return 0; }
