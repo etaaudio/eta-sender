@@ -106,6 +106,14 @@ int main(void)
     choose("Beta-OS,Lyte-OS"); run(5);
     assert(R[OLD].playing && R[NEW].playing && c.sp.live && !silent);
 
+    begin("that group's music stops: the sender gets time to fade out, then both are given back; a restart in between plays on", "");
+    music = true; R[NEW].mac = 5; R[NEW].on = true; run(2); choose("Beta-OS,Lyte-OS"); run(5); assert(R[OLD].playing && R[NEW].playing && !silent);
+    int opens = R[OLD].opens;
+    music = false; T += 10 * MS; tick(); assert(silent && c.sp.live && R[OLD].playing && R[NEW].playing);
+    music = true; T += 10 * MS; tick(); assert(!silent && c.sp.live && R[OLD].opens == opens);
+    music = false; T += 10 * MS; tick(); T += 100 * MS; tick(); assert(!c.sp.live && !R[OLD].playing && !R[NEW].playing);
+    run(2); music = true; run(5); assert(!silent && R[OLD].playing && R[NEW].playing);
+
     begin("unpaired by the user: nothing to tell any more", "");
     off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS"); assert(says_switched()[0]); unpair_now(T); assert(!says_switched()[0]);
     const char *left[] = { "auto_switch", "caps", "cycle_us", "group", "known", "peer" };

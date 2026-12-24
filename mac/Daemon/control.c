@@ -1812,6 +1812,7 @@ static void adapters_changed(uint64_t now)
     exit(0);
 }
 
+#define GROUP_FADE_NS (100 * MS)   /* IO stopped: time for the unsent end of the music and its fade before CLOSE */
 #define GROUP_WAIT_NS (300 * MS)   /* SPEC 11.4: the cycle waits this long for every member's OPEN_OK */
 
 /* A member's retries and timeouts; open: there is sound to play (the same rule as the first receiver's) */
@@ -1868,7 +1869,13 @@ static void group_tick(uint64_t now, bool want, bool sound)
 {
     if (c.sp.live) {
         uint32_t phys, rate, bpf;
-        if (!want) {   /* IO stopped: CLOSE */
+        bool fading = !want && atomic_load(&smode) != SENDER_STANDBY && !play_active() && now - c.want_at < GROUP_FADE_NS;
+        if (fading != c.sp.hold) {
+            c.sp.hold = fading;
+            group_publish();
+        }
+        if (fading) {
+        } else if (!want) {   /* IO stopped: CLOSE */
             stop_stream(now, true);
         } else if (!c.last_sound || now - c.last_sound > SILENCE_RELEASE_NS) {   /* SPEC 11: an idle Mac lets go */
             fprintf(stderr, "etad: only silence for 5 s; giving the receivers back until sound returns\n");
@@ -1999,7 +2006,7 @@ static void tick(void)
         }
         if (ng > 1) break;   /* a group: group_tick() looks after the stream */
         if (first_stream_failed(now)) break;
-        if (held != c.sp.hold) {   /* the sender sends silence while held, the ring again once IO is back */
+        if (held != c.sp.hold) {   /* the sender fades to silence while held, the ring again once IO is back */
             c.sp.hold = held;
             stream_publish(&c.sp);
         }

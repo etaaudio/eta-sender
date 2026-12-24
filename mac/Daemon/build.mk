@@ -44,6 +44,11 @@ test-etad:
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon \
 	    ../tests/test_etad_decode.c Daemon/decode.c $(COMMON)/eta_decode.c $(COMMON)/eta_flac.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_proto.c \
 	    -framework AudioToolbox -framework CoreFoundation -o $(OUT)/test_etad_decode
+	$(CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon \
+	    ../tests/test_play_pause.c Daemon/sender.c Daemon/caps.c Daemon/decode.c $(COMMON)/eta_proto.c $(COMMON)/eta_timeline.c $(COMMON)/eta_format.c \
+	    $(COMMON)/eta_histo.c $(COMMON)/eta_decode.c $(COMMON)/eta_flac.c $(COMMON)/eta_testsignal.c \
+	    -framework AudioToolbox -framework CoreFoundation -o $(OUT)/test_play_pause
+	$(OUT)/test_play_pause
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -I$(COMMON) ../eta-protocol/tools/eta-mkfile.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_proto.c -o $(OUT)/eta-mkfile
 	ETA_MKFILE=$(OUT)/eta-mkfile $(OUT)/test_etad_decode
 

@@ -143,6 +143,8 @@ bool dnssd_parse_txt(const void *txt, uint16_t len, disc_rec *r);   /* true if i
 bool eui64_mac(const struct in6_addr *a, uint8_t mac[6]);           /* a MAC from an EUI-64 interface id */
 
 /* ---- sender.c ---- */
+#define FADE_MS 5              /* a pause fades out over this: a cut from music to silence clicks */
+void fade_frame(uint32_t phys, uint8_t *out, const uint8_t *in, uint32_t num, uint32_t den);   /* one PCM frame times num / den */
 #define ETAD_MAX_MEMBERS 8     /* revision 1.9: receivers in a group (SPEC 11.4) */
 typedef struct {               /* a group member after the first: its own session, the group's audio */
     bool live;                 /* in the stream now */
@@ -162,7 +164,7 @@ typedef struct {
     uint16_t bpf_phys, bpf_wire;
     uint32_t ppc, cap_frames;
     uint32_t cycle_us;         /* SPEC 1.6: the send cycle, 125..4000 us */
-    bool hold;                 /* the plug-in's IO stopped a moment ago: send silence on the timeline (ETA_IO_HOLD_NS) */
+    bool hold;                 /* the plug-in's IO stopped a moment ago: send what is left, a fade and silence on the timeline (ETA_IO_HOLD_NS) */
     /* revision 1.9, a group (SPEC 11.4): gen, peer, ppc and cap_frames above are the first receiver's */
     bool out0;                 /* the first receiver isn't in the stream now; the others play on */
     uint8_t n_more;

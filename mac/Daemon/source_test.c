@@ -217,6 +217,22 @@ static void publish_format(void)
     control_wake();
 }
 
+/* A pause, a stop or a skip cuts the music: fade what the sender hasn't taken yet and wait until that is sent.
+ * Returns the position after the fade, or wp unchanged where nothing is faded (DSD, the test signal, the last moments). */
+static uint64_t fade_out(uint64_t wp, uint32_t rate)
+{
+    eta_shm *s = W.shm;
+    uint32_t rf = s->ring_frames, bpf = s->bytes_per_frame, n = rate * FADE_MS / 1000;
+    uint64_t at = atomic_load_explicit(&s->read_pos, memory_order_acquire) + rate / 100;   /* 10 ms on: the sender takes 4 ms at most */
+    if (!P.r.file || P.phys > ETA_SHM_PHYS_F32 || P.tdop || at + n > wp) return wp;
+    for (uint64_t i = 0; at + i < wp; i++) {
+        uint8_t *f = s->ring + (size_t)((at + i) % rf) * bpf;
+        fade_frame(P.phys, f, f, i < n ? n - 1 - (uint32_t)i : 0, n);
+    }
+    for (int i = 0; i < 50 && link_streaming() && atomic_load_explicit(&s->read_pos, memory_order_acquire) < at + n; i++) nap();
+    return at + n;
+}
+
 enum { SEG_END, SEG_STOP, SEG_PAUSE, SEG_SKIP, SEG_SEEK };
 
 /* One stream: wait for it to open, then keep the ring 50 ms ahead of its timeline. */
@@ -276,8 +292,9 @@ static int segment(bool reopen)
         struct timespec t = { 0, 1000000 };
         nanosleep(&t, NULL);
     }
+    uint64_t heard = why == SEG_END ? wp : fade_out(wp, rate);
     if (why == SEG_PAUSE && P.d) {   /* resume where the DAC stopped, not where decoding had got to */
-        uint64_t rp = atomic_load_explicit(&s->read_pos, memory_order_acquire), unsent = wp > rp ? wp - rp : 0;
+        uint64_t rp = heard < wp ? heard : atomic_load_explicit(&s->read_pos, memory_order_acquire), unsent = wp > rp ? wp - rp : 0;
         uint64_t back = unsent <= P.tpos ? P.tpos - unsent : 0;
         if (!dec_seek(P.d, back)) { P.tpos = back; pthread_mutex_lock(&P.mu); P.pos_base = back; pthread_mutex_unlock(&P.mu); }
     }
