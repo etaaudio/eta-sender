@@ -35,6 +35,8 @@ static int chosen(void);
 static const char *peers_text(void);
 static void settings(uint32_t cycle_us);
 static uint32_t cycle_now(void);
+static void autoswitch(bool on);   /* the user's `autoswitch` */
+static bool autoswitch_kept(bool on);   /* in the status, and saved for the next start */
 static bool says_error(const char *part);
 static known_rx *known(void);
 static const char *known_file(void);
@@ -202,6 +204,16 @@ static void cases(void)
     R[OLD].on = true; run(100); ON("Kitchen"); assert(R[D].opens == 1 && R[D].playing && !R[OLD].playing);
     begin("the same with 4 s between them, and with 10 minutes", "");
     music = true; run(5); off(OLD); run(4); plays_soon(D, "4 s later"); off(D); run(600); plays_soon(C, "10 minutes later");
+    begin("switched off by the user: stays with ours, which plays again when it is back; on again: switches", "");
+    assert(autoswitch_kept(true)); autoswitch(false); music = true; run(5); assert(autoswitch_kept(false) && R[OLD].playing);
+    R[C].on = true; off(OLD); run(12); R[D].on = true; run(200); assert(!R[D].opens && !R[C].opens && strcmp(playing_to(), "Kitchen") && strcmp(playing_to(), "Bedroom") && !says_switched()[0]);
+    R[OLD].on = true; run(10); ON("Beta-OS"); assert(R[OLD].playing);
+    autoswitch(true); off(C); off(D); off(OLD); run(12); assert(autoswitch_kept(true)); plays_soon(D, "switched on again");
+    begin("switched off, and ours is set up again (its address and name, another identity): followed", "");
+    autoswitch(false); off(OLD); R[NEW].on = true; R[NEW].name = "Beta-OS"; run(5); ON("Beta-OS"); assert(!says_switched()[0]); music = true; run(5); assert(R[NEW].playing);
+    begin("switched off, and another receiver has its address: not taken, and said", "");
+    autoswitch(false); off(OLD); R[NEW].on = true; run(100); ON(""); assert(!says_switched()[0] && says_error("another receiver answers"));
+    autoswitch(true); run(5); ON("Lyte-OS"); assert(!says_error("another receiver"));
     begin("the same with the music paused", "");
     off(OLD); run(12); R[D].on = true; run(6); ON("Kitchen"); assert(!R[D].opens);
 

@@ -179,6 +179,7 @@ static struct {
     bool wifi;                   /* our interface */
     char switched_from[64];      /* the receiver this one took the place of, for the apps */
     uint64_t switched_at;
+    bool no_switch;              /* `autoswitch off`: stay with the chosen receiver, also when it is gone */
     gone_rx gone[GONE_MAX];      /* SPEC 11.6: switched off, not answering */
     uint64_t next_gone, next_ask;
     try_set trial;               /* SPEC 11.7 */
@@ -1058,6 +1059,7 @@ static bool switch_receiver(uint64_t now)
     if (cfg.receivers || (ng == 1 && !m->paired && !m->sel[0])) return false;   /* --receivers is the user's choice */
     for (int i = 0; i < ng && ng > 1; i++) if (answers(&g[i])) return false;   /* a group: only once nobody in it answers */
     if (!s.lost_at) s.lost_at = now;
+    if (s.no_switch) return false;
     switch_seen o[16];
     int who_[16], n = 0;
     for (int i = 0; i < s.nseen; i++) {   /* our own is never in this list */
@@ -1125,7 +1127,7 @@ static void on_packet(const uint8_t *b, int len, const net_addr *src, uint64_t n
                 if (nl && nl < sizeof g[i].rx_name && strlen(g[i].rx_name) == nl && !memcmp(g[i].rx_name, t.v[ETA_TAG_NAME], nl)) {
                     fprintf(stderr, "%s: %s was set up again: paired with its new identity\n", who(&g[i]), g[i].rx_name);
                     g[i].have_peer_id = false;   /* on_caps stores the new one */
-                } else if (ng == 1 && !cfg.receivers && (g[0].st == DISCOVERING || g[0].st == FAULT)) {
+                } else if (ng == 1 && !cfg.receivers && !s.no_switch && (g[0].st == DISCOVERING || g[0].st == FAULT)) {
                     note_seen(&t, src, now);
                     if (!switch_receiver(now)) return;   /* SPEC 11.5: a new card in the same computer */
                 } else {
@@ -1237,10 +1239,10 @@ static void publish_status(uint64_t now)
     int n = snprintf(st, sizeof st,
         "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":%s,\"interface_mode\":%s,"
         "\"paired\":%s,\"peer\":%s,\"receiver\":%s,\"dac\":%s,\"device_format\":\"%s\",\"rate\":%u,"
-        "\"sender_mode\":\"%s\",\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,\"source\":\"%s\",",
+        "\"sender_mode\":\"%s\",\"auto_switch\":%s,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,\"source\":\"%s\",",
         stname[m->st], jstr(cfg.iface, a, sizeof a), jstr(cfg.iface, b, sizeof b), m->paired ? "true" : "false",
         jstr(peer, c, sizeof c), jstr(m->rx_name, d, sizeof d), jstr(m->dac_name, e, sizeof e),
-        s.playing ? physname[s.pfmt] : cfg.driver && df.known ? physname[df.phys] : "?", cfg.rate, mode_names[s.mode],
+        s.playing ? physname[s.pfmt] : cfg.driver && df.known ? physname[df.phys] : "?", cfg.rate, mode_names[s.mode], s.no_switch ? "false" : "true",
         s.playing || (cfg.driver && df.running) ? "true" : "false", s.playing && streaming ? "true" : "false",
         s.playing || (cfg.driver && df.known && df.phys != ETA_PHYS_F32) ? "true" : "false",
         s.playing ? "ETA player" : cfg.driver ? (df.running ? HOST " (ETA driver)" : "idle (ETA driver)") : cfg.loopback ? "loopback capture" : cfg.file ? "file" : "test signal");
@@ -1819,6 +1821,13 @@ static void timers(uint64_t now)
         if (f) { fprintf(f, "%s\n", mode_names[sm]); fclose(f); }
         fprintf(stderr, "eta-send: sender %s\n", mode_names[sm]);
     }
+    int as = status_take_autoswitch();
+    if (as >= 0 && as == s.no_switch) {   /* saved: a restart keeps it */
+        s.no_switch = !as;
+        FILE *f = fopen(state_path("auto_switch"), "w");
+        if (f) { fprintf(f, "%s\n", as ? "on" : "off"); fclose(f); }
+        fprintf(stderr, "eta-send: switching to another receiver by itself: %s\n", as ? "on" : "off");
+    }
     char hex[2 * ETA_DEVID_LEN + 1];
     if (status_take_rx_pair(hex)) rx_pair(hex);
     char outs[4 * 66];
@@ -2066,6 +2075,10 @@ int main(int argc, char **argv)
     if (mf && fscanf(mf, "%15s", mn) == 1)
         for (int i = 0; i < 3; i++) if (!strcmp(mn, mode_names[i])) s.mode = i;
     if (mf) fclose(mf);
+    FILE *af = fopen(state_path("auto_switch"), "r");
+    char am[8] = "";
+    if (af && fscanf(af, "%7s", am) == 1) s.no_switch = !strcmp(am, "off");
+    if (af) fclose(af);
     FILE *df = fopen(state_path("dsd"), "r");
     char dm[16] = "";
     if (df && fscanf(df, "%15s", dm) == 1)

@@ -189,6 +189,10 @@ struct EtaPanel: View {
                 Text("Turn on more receivers to play to them together (beta); others show here once heard")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Toggle(isOn: Binding(get: { p.status["auto_switch"] as? Bool ?? true }, set: { p.run("autoswitch \($0 ? "on" : "off")") })) {
+                Text("Move to another receiver by itself")
+                Text("When yours is gone. Mind the volume: the other amp may be louder.").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 

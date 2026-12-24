@@ -41,6 +41,17 @@ static known_rx *known(void) { return &c.known; }
 static const char *known_file(void) { static char p[512]; path(p, sizeof p, "known"); return p; }
 static uint32_t cycle_now(void) { return c.cycle_us; }
 static void settings(uint32_t us) { c.cycle_us = us; }
+static void autoswitch(bool on) { const char *err; assert(control_set_autoswitch("maybe", &err) && !control_set_autoswitch(on ? "on" : "off", &err)); }
+static bool autoswitch_kept(bool on)
+{
+    char p[512], v[8] = "on";   /* no file: the default */
+    path(p, sizeof p, "auto_switch");
+    if (eta_state_load(p, v, sizeof v - 1) < 0) strcpy(v, "on");
+    char *j = control_status_json();
+    bool shown = j && strstr(j, on ? "\"auto_switch\":true" : "\"auto_switch\":false");
+    free(j);
+    return shown && !strncmp(v, on ? "on" : "off", on ? 2 : 3);
+}
 static const char *says_switched(void) { return c.switched_from[0] && T - c.switched_at < SWITCH_SHOWN ? c.switched_from : ""; }
 static void set_wifi(bool on) { for (int i = 0; on && i < 4; i++) if (i != OLD) R[i].ifi = 1; }
 static void start(const char *chosen)
@@ -89,7 +100,7 @@ int main(void)
 
     begin("unpaired by the user: nothing to tell any more", "");
     off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS"); assert(says_switched()[0]); unpair_now(T); assert(!says_switched()[0]);
-    const char *left[] = { "caps", "cycle_us", "group", "known", "peer" };
+    const char *left[] = { "auto_switch", "caps", "cycle_us", "group", "known", "peer" };
     for (int i = 0; i < 5; i++) { char p[512]; path(p, sizeof p, left[i]); unlink(p); }
     assert(!rmdir(dir));
     printf("ok   etad: a new receiver in the place of one that is gone\n");

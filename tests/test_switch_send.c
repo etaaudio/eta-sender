@@ -46,6 +46,8 @@ uint32_t status_take_cycle(void) { return 0; }
 int status_take_dsd(void) { return -1; }
 uint32_t status_take_rx_buffer(void) { return 0; }
 int status_take_mode(void) { return -1; }
+static int as_asked = -1;
+int status_take_autoswitch(void) { int v = as_asked; as_asked = -1; return v; }
 bool status_take_rx_pair(char o[2 * ETA_DEVID_LEN + 1]) { (void)o; return false; }
 bool status_take_rx_output(char *o, size_t n) { (void)o; (void)n; return false; }
 bool status_take_group(char *o, size_t n) { bool any = pending[0]; if (any) snprintf(o, n, "%s", pending); pending[0] = 0; return any; }
@@ -79,6 +81,14 @@ static const char *field(const char *key)
     const char *p = strstr(shown_status, key);
     if (p) sscanf(p + strlen(key), "%95[^\"]", o);
     return o;
+}
+static void autoswitch(bool on) { as_asked = on; }
+static bool autoswitch_kept(bool on)
+{
+    char v[8] = "on";   /* no file: the default */
+    FILE *f = fopen(state_path("auto_switch"), "r");
+    if (f) { if (fscanf(f, "%7s", v) != 1) v[0] = 0; fclose(f); }
+    return strstr(shown_status, on ? "\"auto_switch\":true" : "\"auto_switch\":false") && !strcmp(v, on ? "on" : "off");
 }
 static const char *says_switched(void) { return field("\"switched_from\":\""); }
 static const char *says_notice(void) { return field("\"notice\":\""); }
@@ -126,6 +136,7 @@ int main(void)
     remove(state_path("cycle_us"));
     remove(state_path("group"));
     remove(state_path("known"));
+    remove(state_path("auto_switch"));
     rmdir(host_state_dir());
     rmdir(dir);
     printf("ok   eta-send: a new receiver in the place of one that is gone\n");
