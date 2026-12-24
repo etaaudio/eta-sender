@@ -7,10 +7,15 @@
 #else
 #include "host_stub.c"
 void host_name(char *o, size_t n) { snprintf(o, n, "test"); }
-bool host_heard(void) { return false; }
+static bool music_plays(void);
+bool host_heard(void) { return music_plays(); }
 #endif
 #undef main
 #include "switch_rig.h"
+#ifndef __linux__
+static bool music_plays(void) { return music; }
+#endif
+static char pending[600];   /* what an app asked with `group` */
 
 int net_raw_open(net_tx *n, const char *i) { (void)n; (void)i; return -1; }
 int net_raw_send(net_tx *n, const uint8_t d[6], const void *b, size_t len) { (void)n; (void)len; rig_send(0, d, b); return 0; }
@@ -20,8 +25,8 @@ int net_udp_send(net_tx *n, const net_addr *d, const void *b, size_t len) { (voi
 int net_udp_recv(net_tx *n, uint8_t *b, size_t c, net_addr *a) { (void)n; (void)b; (void)c; (void)a; return 0; }
 bool net_wifi(const char *i) { (void)i; return false; }
 int drv_open(void) { return 0; }
-drv_format drv_get_format(void) { return (drv_format){ 0 }; }
-void drv_read(eta_format w, uint8_t *o, uint32_t f, uint32_t owed) { (void)w; (void)o; (void)f; (void)owed; }
+drv_format drv_get_format(void) { return (drv_format){ .rate = 48000, .phys = ETA_PHYS_S16, .known = true, .running = music }; }
+void drv_read(eta_format w, uint8_t *o, uint32_t f, uint32_t owed) { (void)owed; memset(o, music, (size_t)f * eta_bytes_per_frame(w)); }
 void drv_set_ppb(int64_t p) { (void)p; }
 drv_stats drv_get_stats(void) { return (drv_stats){ 0 }; }
 void player_init(void) {}
@@ -32,10 +37,10 @@ void player_unplayable(const char *w) { (void)w; }
 uint32_t player_read(uint8_t *o, uint32_t f) { (void)o; (void)f; return 0; }
 void player_json(char *o, size_t n) { snprintf(o, n, "null"); }
 bool player_take_started(void) { return false; }
-static char shown_status[16384];
+static char shown_status[16384], shown_peers[8192];
 const char *status_default_path(void) { return ""; }
 int status_start(const char *p) { (void)p; return 0; }
-void status_publish(const char *a, const char *b, const char *i) { (void)b; (void)i; snprintf(shown_status, sizeof shown_status, "%s", a); }
+void status_publish(const char *a, const char *b, const char *i) { (void)i; snprintf(shown_status, sizeof shown_status, "%s", a); snprintf(shown_peers, sizeof shown_peers, "%s", b); }
 bool status_take_unpair(void) { return false; }
 uint32_t status_take_cycle(void) { return 0; }
 int status_take_dsd(void) { return -1; }
@@ -43,7 +48,7 @@ uint32_t status_take_rx_buffer(void) { return 0; }
 int status_take_mode(void) { return -1; }
 bool status_take_rx_pair(char o[2 * ETA_DEVID_LEN + 1]) { (void)o; return false; }
 bool status_take_rx_output(char *o, size_t n) { (void)o; (void)n; return false; }
-bool status_take_group(char *o, size_t n) { (void)o; (void)n; return false; }
+bool status_take_group(char *o, size_t n) { bool any = pending[0]; if (any) snprintf(o, n, "%s", pending); pending[0] = 0; return any; }
 static char dir[] = "/tmp/eta-switch-XXXXXX";
 const char *host_state_dir(void);
 const char *host_state_dir(void) { static char d[64]; snprintf(d, sizeof d, "%s/eta", dir); return d; }
@@ -55,22 +60,37 @@ static void deliver(int ifi, const uint8_t *b, int len, const uint8_t mac[6])
     memcpy(a.mac, mac, 6);
     on_packet(b, len, &a, T);
 }
-static void tick_sender(void) { timers(T); }
-static const char *playing_to(void) { return g[0].st == READY ? g[0].rx_name : ""; }
-static const char *says_switched(void)
+static void tick_sender(void) { if (s.streaming && music) heard(T); timers(T); }   /* send_cycle hears the music */
+static const char *playing_to(void) { return answers(shown()) ? shown()->rx_name : ""; }
+static bool says_error(const char *part) { return strstr(g[0].last_error, part); }
+static void choose(const char *list) { snprintf(pending, sizeof pending, "%s", list); }
+static int chosen(void) { return ng; }
+static const char *peers_text(void) { return shown_peers; }
+static uint32_t cycle_now(void) { return cfg.cycle_us; }
+static void settings(uint32_t us) { cfg.cycle_us = us; }
+static const char *field(const char *key)
 {
-    static char n[64];
-    n[0] = 0;
-    const char *p = strstr(shown_status, "\"switched_from\":\"");
-    if (p) sscanf(p + 17, "%63[^\"]", n);
-    return n;
+    static char n[2][96];
+    static int k;
+    char *o = n[k ^= 1];
+    o[0] = 0;
+    const char *p = strstr(shown_status, key);
+    if (p) sscanf(p + strlen(key), "%95[^\"]", o);
+    return o;
 }
+static const char *says_switched(void) { return field("\"switched_from\":\""); }
+static const char *says_notice(void) { return field("\"notice\":\""); }
 static void set_wifi(bool on) { s.wifi = on; }
 static void start(const char *chosen)
 {
     memset(&s, 0, sizeof s);
     memset(g, 0, sizeof g);
     ng = 1;
+    cfg.cycle_us = 500;
+    cfg.fmt = ETA_FMT_S16_LE;
+    cfg.rate = 48000;
+    s.bpf = 4;
+    s.next_gen = 100;
     s.leader = -1;
     s.epoch = 7;
     s.net.kind = NET_RAW;
@@ -80,7 +100,7 @@ static void start(const char *chosen)
 
 int main(void)
 {
-    if (!freopen("/dev/null", "w", stderr) || !mkdtemp(dir)) return 1;
+    if (!freopen(LOG_TO, "w", stderr) || !mkdtemp(dir)) return 1;
     setenv("XDG_STATE_HOME", dir, 1);
     mkdir(host_state_dir(), 0700);
     cfg.iface = "test0";
@@ -98,13 +118,11 @@ int main(void)
     fclose(f);
     remove(state_path("group"));
 
-    begin("a group of receivers: never", "");
-    set_group("Beta-OS,Kitchen", T); run(3);
-    off(OLD); run(5); R[NEW].on = R[C].on = true; run(300); ON("");
-
     begin("--receivers: never", "");
     cfg.receivers = "Beta-OS"; set_group("Beta-OS", T); run(3);
     off(OLD); run(5); R[NEW].on = true; run(300); ON("");
+    remove(state_path("cycle_us"));
+    remove(state_path("group"));
     rmdir(host_state_dir());
     rmdir(dir);
     printf("ok   eta-send: a new receiver in the place of one that is gone\n");

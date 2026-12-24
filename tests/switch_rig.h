@@ -1,13 +1,20 @@
 /* Pretend receivers for test_switch_mac.c and test_switch_send.c: the senders' own code against the same cases
- * (SPEC 11.5), on a pretend clock. The including file gives deliver(), tick_sender(), playing_to() (the receiver it
- * is READY for, or ""), says_switched() (what the apps show, or ""), start(chosen) and set_wifi(). */
+ * (SPEC 11.5 to 11.7), on a pretend clock. The including file gives deliver(), tick_sender(), playing_to() (the receiver it
+ * is READY for, or ""), says_switched() and says_notice() (what the apps show, or ""), start(chosen), set_wifi(),
+ * choose(list), chosen() (how many), peers_text() (`peers`) and settings(). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#undef assert   /* stderr is the sender's log */
+#define LOG_TO (getenv("SWITCH_LOG") ? getenv("SWITCH_LOG") : "/dev/null")   /* the sender's own log: SWITCH_LOG=/dev/stdout */
+#undef assert   /* stderr is that log */
 #define assert(x) do { if (!(x)) { printf("line %d: %s; playing to \"%s\", says \"%s\"\n", __LINE__, #x, playing_to(), says_switched()); exit(1); } } while (0)
 
-typedef struct { const char *name; uint8_t id, mac; int ifi; bool on, busy, refuses, knows; } fake_rx;
+enum { WORKS, ONLY_DEFAULTS, NEVER, SILENT_DAC, PLAYS_ANOTHER, NO_DAC };   /* how it takes a stream */
+typedef struct {
+    const char *name; uint8_t id, mac; int ifi; bool on, busy, refuses, knows;
+    int how; uint32_t buffer, cycle; uint16_t gen; bool playing; int opens, sets;
+} fake_rx;
+static bool music;   /* the computer plays something */
 static fake_rx R[4];
 static uint64_t T = 1000000000000ull;
 static struct { int who, type; } reply[64];
@@ -19,22 +26,50 @@ static const char *playing_to(void);
 static const char *says_switched(void);
 static void start(const char *chosen);
 static void set_wifi(bool on);
+static const char *says_notice(void);
+static void choose(const char *list);
+static int chosen(void);
+static const char *peers_text(void);
+static void settings(uint32_t cycle_us);
+static uint32_t cycle_now(void);
+static bool says_error(const char *part);
 
 static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
 {
-    if (b[3] != ETA_T_HELLO) return;
+    if (b[2] != ETA_VERSION || b[3] == 0) return;
+    uint8_t type = b[3];
     for (int i = 0; i < 4; i++) {
         uint8_t mac[6] = { 2, 0, 0, 0, 0, R[i].mac };
-        if (R[i].on && R[i].ifi == ifi && (dst[0] == 0xff || !memcmp(dst, mac, 6)) && nreply < 64) {
-            reply[nreply].who = i;
-            reply[nreply++].type = R[i].refuses ? ETA_T_ERROR : ETA_T_CAPS;
+        if (!R[i].on || R[i].ifi != ifi || (dst[0] != 0xff && memcmp(dst, mac, 6)) || nreply == 64) continue;
+        fake_rx *r = &R[i];
+        int back = 0;
+        size_t off = ETA_CTRL_HDR, len = ETA_CTRL_HDR + eta_get16(b + 6);
+        uint8_t tag, n;
+        const uint8_t *v;
+        uint32_t level = 0;
+        while ((type == ETA_T_OPEN || type == ETA_T_SET || type == ETA_T_PROBE) && eta_ctrl_next_tlv(b, len, &off, &tag, &v, &n) > 0) {
+            if (tag == ETA_TAG_CYCLE_US) r->cycle = eta_get16(v);
+            if (tag == ETA_TAG_GENERATION) r->gen = eta_get16(v);
+            if (tag == ETA_TAG_BUFFER_US) level = eta_get32(v);
+            if (tag == ETA_TAG_BUFFER_MS) level = eta_get16(v) * 1000u;
+            if (tag == ETA_TAG_PROBE_SIZE) r->gen = eta_get16(v);
         }
+        if (type == ETA_T_HELLO) back = r->refuses ? ETA_T_ERROR : ETA_T_CAPS;
+        else if (type == ETA_T_PROBE) back = ETA_T_PROBE_OK;
+        else if (type == ETA_T_SET && level) { r->buffer = level; r->sets++; back = ETA_T_CAPS; }
+        else if (type == ETA_T_CLOSE) r->playing = false;
+        else if (type == ETA_T_OPEN) {
+            r->opens++;
+            if (r->how == PLAYS_ANOTHER) back = ETA_T_ERROR;
+            else if (r->how != NEVER && (r->how != ONLY_DEFAULTS || (r->cycle == 500 && r->buffer == 20000))) { r->playing = true; back = ETA_T_OPEN_OK; }
+        }
+        if (back) { reply[nreply].who = i; reply[nreply++].type = back; }
     }
 }
 
-static void say(int i, int type)
+static void rx_says(int i, int type)
 {
-    uint8_t b[256], v = ETA_VERSION, st = R[i].busy ? ETA_ST_STREAMING : ETA_ST_IDLE, zero = 0, id[ETA_DEVID_LEN], f[5] = { ETA_FMT_S16_LE }, p[2], mac[6] = { 2, 0, 0, 0, 0, R[i].mac };
+    uint8_t b[512], v = ETA_VERSION, st = R[i].busy ? ETA_ST_STREAMING : ETA_ST_IDLE, id[ETA_DEVID_LEN], f[5] = { ETA_FMT_S16_LE }, p[2], mac[6] = { 2, 0, 0, 0, 0, R[i].mac };
     memset(id, R[i].id, sizeof id);
     eta_put32(f + 1, 48000);
     eta_ctrl_begin(b, sizeof b, (uint8_t)type, R[i].id);
@@ -42,17 +77,33 @@ static void say(int i, int type)
         eta_put16(p, 1500);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_VERSIONS, &v, 1);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_NAME, R[i].name, (uint8_t)strlen(R[i].name));
-        eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_FORMATS, f, 5);
+        eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_FORMATS, f, R[i].how == NO_DAC ? 0 : 5);
+        uint8_t bu[8];
+        eta_put32(bu, R[i].buffer);
+        eta_put32(bu + 4, 1000);
+        eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_BUFFER_US, bu, 8);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_MAX_PACKET, p, 2);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_STATE, &st, 1);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_DEVICE_ID, id, sizeof id);
         R[i].knows = true;
     } else if (type == ETA_T_STATUS) {
-        st = ETA_ST_IDLE;
+        uint8_t run = R[i].playing && R[i].how != SILENT_DAC, many[24] = { 0 };
+        st = R[i].playing ? ETA_ST_STREAMING : ETA_ST_IDLE;
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_STATE, &st, 1);
-        eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_OUTPUT_RUNNING, &zero, 1);
+        eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_OUTPUT_RUNNING, &run, 1);
+        if (R[i].playing) {
+            eta_put16(p, R[i].gen);
+            eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_GENERATION, p, 2);
+            eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_PLAYED_POS, many, 8);
+            eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_COUNTERS, many, 24);
+            eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_OUTPUT_DELAY, many, 4);
+            eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_RING_LEVEL, many, 4);
+        }
+    } else if (type == ETA_T_PROBE_OK || type == ETA_T_OPEN_OK) {
+        eta_put16(p, R[i].gen);
+        eta_ctrl_add_tlv(b, sizeof b, type == ETA_T_PROBE_OK ? ETA_TAG_PROBE_SIZE : ETA_TAG_GENERATION, p, 2);
     } else {
-        eta_put16(p, ETA_ERR_NOT_PAIRED);
+        eta_put16(p, R[i].refuses ? ETA_ERR_NOT_PAIRED : ETA_ERR_BUSY);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_ERROR_CODE, p, 2);
     }
     deliver(R[i].ifi, b, eta_ctrl_finish(b), mac);
@@ -66,8 +117,8 @@ static void run(double seconds)
         struct { int who, type; } now_[64];
         memcpy(now_, reply, sizeof now_);
         nreply = 0;
-        for (int i = 0; i < n; i++) if (R[now_[i].who].on) say(now_[i].who, now_[i].type);
-        for (int i = 0; i < 4; i++) if (R[i].on && R[i].knows) say(i, ETA_T_STATUS);   /* every peer gets it (SPEC 11) */
+        for (int i = 0; i < n; i++) if (R[now_[i].who].on) rx_says(now_[i].who, now_[i].type);
+        for (int i = 0; i < 4; i++) if (R[i].on && R[i].knows) rx_says(i, ETA_T_STATUS);   /* every peer gets it (SPEC 11) */
         tick_sender();
     }
 }
@@ -76,8 +127,9 @@ enum { C, OLD, NEW, D };   /* C answers before OLD: the unlucky order */
 static void begin(const char *what, const char *chosen)
 {
     printf("     %s\n", what);
-    static const fake_rx r[4] = { { "Bedroom", 0xc1, 3, 0, 0, 0, 0, 0 }, { "Beta-OS", 0xa1, 1, 0, 1, 0, 0, 0 },
-                                  { "Lyte-OS", 0xb1, 1, 0, 0, 0, 0, 0 }, { "Kitchen", 0xd1, 4, 0, 0, 0, 0, 0 } };
+    static const fake_rx r[4] = { { .name = "Bedroom", .id = 0xc1, .mac = 3, .buffer = 50000 }, { .name = "Beta-OS", .id = 0xa1, .mac = 1, .buffer = 50000, .on = true },
+                                  { .name = "Lyte-OS", .id = 0xb1, .mac = 1, .buffer = 50000 }, { .name = "Kitchen", .id = 0xd1, .mac = 4, .buffer = 50000 } };
+    music = false;
     memcpy(R, r, sizeof R);
     nreply = 0;
     set_wifi(false);
@@ -85,7 +137,14 @@ static void begin(const char *what, const char *chosen)
     run(4);
     assert(!strcmp(playing_to(), "Beta-OS") && !says_switched()[0]);
 }
-static void off(int i) { R[i].on = R[i].knows = false; }
+static void off(int i) { R[i].on = R[i].knows = R[i].playing = false; }
+static bool shows_off(const char *name)   /* listed as "not answering" */
+{
+    char want[80];
+    snprintf(want, sizeof want, "\"name\":\"%s\"", name);
+    const char *p = strstr(strstr(peers_text(), "\"seen\""), want), *e = p ? strchr(p, '}') : NULL, *q = p ? strstr(p, "not answering") : NULL;
+    return q && q < e;
+}
 #define ON(who) assert(!strcmp(playing_to(), who))
 
 static void cases(void)
@@ -118,4 +177,53 @@ static void cases(void)
 
     begin("the other one only on Wi-Fi: never", "");
     off(OLD); set_wifi(true); R[C].on = true; run(300); ON("");
+
+    /* ---- SPEC 11.6 ---- */
+#define KITCHEN "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+#define BETA    "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    begin("ours is gone, the user turns on another: it takes its place, no group, one stream", "");
+    R[D].on = true; off(OLD); run(12); music = true; choose(BETA "," KITCHEN); run(10);
+    ON("Kitchen"); assert(chosen() == 1 && R[D].opens == 1 && R[D].playing && shows_off("Beta-OS"));
+    R[OLD].on = true; run(20); ON("Kitchen"); assert(R[D].opens == 1 && chosen() == 1 && !shows_off("Beta-OS") && strstr(peers_text(), "Beta-OS"));
+
+    begin("both answer: turning on another makes a group", "");
+    R[D].on = true; run(2); choose(BETA "," KITCHEN); run(5); music = true; run(5); assert(chosen() == 2 && R[D].playing && R[OLD].playing);
+
+    puts("     the first of that group goes: the other plays on without a break; switched off after a minute");
+    { int n = R[D].opens; off(OLD); run(50); ON("Kitchen"); assert(chosen() == 2 && R[D].opens == n); run(15); ON("Kitchen"); assert(chosen() == 1 && R[D].opens == n && shows_off("Beta-OS"));
+      music = false; run(12); music = true; run(12); ON("Kitchen"); assert(R[D].playing && chosen() == 1);
+      n = R[D].opens; R[OLD].on = true; run(30); assert(R[D].opens == n && !R[OLD].playing && !shows_off("Beta-OS")); }
+
+    begin("the second of a group goes, and is back within the minute: it joins again", "");
+    R[D].on = true; run(2); choose(BETA "," KITCHEN); run(5); music = true; run(5); off(D); run(40); R[D].on = true; run(10);
+    assert(chosen() == 2 && R[D].playing && R[OLD].playing && R[OLD].opens == 1);
+
+    begin("a group behind our own unplugged cable: both still chosen after five minutes", "");
+    R[D].on = true; run(2); choose(BETA "," KITCHEN); run(5); off(D); off(OLD); run(300); R[D].on = true; run(5); R[OLD].on = true; run(5);
+    assert(chosen() == 2);
+
+    begin("a group that is gone, and one other answers: it takes over after about a minute", "");
+    R[D].on = true; run(2); choose(BETA "," KITCHEN); run(5); off(D); off(OLD); R[C].on = true; run(45); ON(""); run(30); ON("Bedroom"); assert(chosen() == 1);
+
+    /* ---- SPEC 11.7 ---- */
+    begin("the first stream works: nobody's settings change", "");
+    settings(2000); music = true; run(20); assert(R[OLD].playing && R[OLD].cycle == 2000 && R[OLD].buffer == 50000 && !R[OLD].sets && !says_notice()[0]);
+    puts("     later failures are not a first stream: nothing changes");
+    R[OLD].how = NEVER; off(OLD); run(2); R[OLD].on = true; run(30); assert(!R[OLD].sets && cycle_now() == 2000);
+
+    begin("the first stream fails and ETA's defaults work: kept, and said", "");
+    settings(2000); R[OLD].how = ONLY_DEFAULTS; music = true; run(20);
+    assert(R[OLD].playing && R[OLD].cycle == 500 && R[OLD].buffer == 20000 && R[OLD].sets == 1 && !strcmp(says_notice(), "Using ETA's default settings: 20 ms, 0.5 ms"));
+
+    begin("the defaults don't help either: tried once, then the user's settings again", "");
+    settings(2000); R[OLD].how = NEVER; music = true; run(60); assert(R[OLD].buffer == 50000 && R[OLD].sets == 2 && cycle_now() == 2000 && strstr(says_notice(), "yours are back"));
+
+    begin("it takes the stream but its DAC never starts: the same", "");
+    settings(2000); R[OLD].how = SILENT_DAC; music = true; run(60); assert(R[OLD].buffer == 50000 && R[OLD].sets == 2 && cycle_now() == 2000);
+
+    begin("it plays from another sender: settings left alone, and said why", "");
+    settings(2000); R[OLD].how = PLAYS_ANOTHER; music = true; run(60); assert(!R[OLD].sets && cycle_now() == 2000 && says_error("another sender"));
+
+    begin("no DAC: settings left alone, and said why", "");
+    settings(2000); off(OLD); R[OLD].how = NO_DAC; run(2); R[OLD].on = true; music = true; run(30); assert(!R[OLD].sets && !R[OLD].opens && cycle_now() == 2000 && says_error("no DAC"));
 }
