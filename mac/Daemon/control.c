@@ -1896,6 +1896,7 @@ static void group_tick(uint64_t now, bool want, bool sound)
             eta_clock_init(&c.clk, c.sp.rate, c.saved_ppb, c.saved_integral);
             eta_clock_set_target_us(&c.clk, group_buffer_us());
             c.sp.live = true;
+            c.sp.hold = false;   /* left from a short stop while one receiver played */
             c.sp.epoch++;
             c.stream_start = now;
             c.snd_underruns_seen = atomic_load(&W.underruns);

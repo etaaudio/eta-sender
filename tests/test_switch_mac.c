@@ -23,7 +23,8 @@ void iface_refresh(const char *name, bool *link, uint32_t *mtu) { (void)name; *l
 int dnssd_start(dispatch_queue_t x) { (void)x; return 0; }
 const disc_rec *dnssd_table(void) { return none; }
 bool eui64_mac(const struct in6_addr *a, uint8_t m[6]) { (void)a; (void)m; return false; }
-void stream_publish(const stream_params *p) { (void)p; atomic_store(&W.started_epoch, p->epoch); }
+static bool silent;   /* the sender was told to send silence */
+void stream_publish(const stream_params *p) { silent = p->hold; atomic_store(&W.started_epoch, p->epoch); }
 bool play_active(void) { return music; }
 bool play_ready(void) { return music; }
 bool play_paused(void) { return false; }
@@ -97,6 +98,13 @@ int main(void)
 
     begin("the same Pi, paired over Wi-Fi: its new card is found on the cable", "");
     off(OLD); strcpy(c.pr.ifname, "en0"); c.pinned = -1; go(DISCOVERING); R[NEW].on = true; run(4); ON("Lyte-OS");
+
+    begin("a second receiver turned on right after the app stopped its sound: the group isn't silent", "");
+    music = true; run(3); assert(R[OLD].playing && !silent);
+    R[NEW].mac = 5; R[NEW].on = true; run(2);
+    c.sp.hold = true; stream_publish(&c.sp);   /* a short stop */
+    choose("Beta-OS,Lyte-OS"); run(5);
+    assert(R[OLD].playing && R[NEW].playing && c.sp.live && !silent);
 
     begin("unpaired by the user: nothing to tell any more", "");
     off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS"); assert(says_switched()[0]); unpair_now(T); assert(!says_switched()[0]);

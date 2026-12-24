@@ -111,6 +111,7 @@ typedef struct {
     bool yielded;                /* TAKEN_OVER: no TAKEOVER until our audio starts anew */
     /* its stream */
     uint32_t ppc, cap_frames, seq;
+    uint32_t rate; eta_format fmt;   /* what its OPEN said */
     uint64_t base;               /* group position at its OPEN_OK: its wire position 0 */
     uint64_t join_at;            /* when it got OPEN_OK */
     /* the receiver's view, from STATUS */
@@ -432,6 +433,8 @@ static void start_open(member *m, uint64_t now)
     uint32_t payload = m->max_packet - ETA_AUDIO_HDR;
     m->ppc = eta_packets_per_cycle(cfg.rate, s.bpf, (uint16_t)payload, cfg.cycle_us);
     m->cap_frames = payload / s.bpf;
+    m->rate = cfg.rate;
+    m->fmt = cfg.fmt;
     if (m->ppc < 1 || m->ppc > 255) quit(1, "rate too high for this packet size (more than 255 packets per cycle)");
     m->gen = s.next_gen++;
     m->tries = 1;
@@ -1782,6 +1785,16 @@ static void timers(uint64_t now)
          * may have a track the DAC does take, and the device may be at another rate by now. */
         for (int i = 0; i < ng; i++) ready |= g[i].st == READY && (g[i].pair_ok || (s.fmt_wait && s.caps.n));
         if ((ready || waiting) && !s.finished && s.mode != MODE_STANDBY) want = want_audio(now);
+        /* another track or rate since OPEN: close, and open again for it */
+        for (int i = 0; i < ng; i++) {
+            member *m = &g[i];
+            if ((m->st != STREAMING && m->st != OPENING) || (m->fmt == cfg.fmt && m->rate == cfg.rate)) continue;
+            m->tries = 1;
+            go(m, CLOSING);
+            send_close(m, now);
+            waiting = false;
+            s.first_ok = 0;
+        }
         /* the cycle starts once every member asked has answered OPEN, or after GROUP_WAIT_NS */
         if (waiting && !want) stop_group(now, true);
         else if (waiting && (!starting || now - s.first_ok > GROUP_WAIT_NS)) start_group(now);
@@ -2062,6 +2075,9 @@ int main(int argc, char **argv)
     s.wifi = net_wifi(cfg.iface);
 #if HAVE_DRV
     player_init();
+#ifndef _WIN32
+    signal(SIGPIPE, SIG_IGN);   /* a status client that closes before its reply */
+#endif
     status_start(cfg.status_socket ? cfg.status_socket : status_default_path());   /* eta-tui on this machine; works without it */
     if (!cfg.cycle_set) {   /* the cycle eta-tui or the ETA tab chose last time; --cycle overrides it */
         FILE *f = fopen(state_path("cycle_us"), "r");
