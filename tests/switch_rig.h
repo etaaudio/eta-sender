@@ -297,6 +297,15 @@ static void cases(void)
     puts("     later failures are not a first stream: nothing changes");
     R[OLD].how = NEVER; off(OLD); run(2); R[OLD].on = true; run(30); assert(!R[OLD].sets && cycle_now() == 2000);
 
+    begin("someone sets the receiver's buffer during the first stream, so it ends that one: their choice stays", "");
+    settings(2000); music = true; run(3); assert(R[OLD].playing);
+    R[OLD].playing = false; R[OLD].buffer = 120000; rx_says(OLD, ETA_T_CAPS); rx_says(OLD, ETA_T_STATUS); run(20);
+    assert(R[OLD].playing && !R[OLD].sets && R[OLD].buffer == 120000 && cycle_now() == 2000 && !says_notice()[0]);
+
+    begin("the receiver is away for a moment during the first stream: nobody's settings change", "");
+    settings(2000); music = true; run(3); off(OLD); R[OLD].playing = false; run(2); R[OLD].on = true; run(20);
+    assert(R[OLD].playing && !R[OLD].sets && cycle_now() == 2000);
+
     begin("the first stream fails and ETA's defaults work: kept, and said", "");
     settings(2000); R[OLD].how = ONLY_DEFAULTS; music = true; run(20);
     assert(R[OLD].playing && R[OLD].cycle == 500 && R[OLD].buffer == 20000 && R[OLD].sets == 1 && !strcmp(says_notice(), "Using ETA's default settings: 20 ms, 0.5 ms"));
