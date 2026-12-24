@@ -104,7 +104,7 @@ int main(void)
     with_control(300);
     for (int t = 0; t < 40; t++) {
         const char *w = press[t % 10];
-        int gap = t / 10 * 5;   /* 0 to 15 ms between two presses */
+        int gap = (const int[]){ 0, 5, 12, 60 }[t / 10];   /* ms between two presses: at 60 the pause is reached and the stream closed */
         bool on = true;
         for (const char *k = w; *k; k++) {
             if (*k == 'p') { play_pause(); on = false; }
