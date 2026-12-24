@@ -87,5 +87,8 @@ int main(void)
 
     begin("unpaired by the user: nothing to tell any more", "");
     off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS"); assert(says_switched()[0]); unpair_now(T); assert(!says_switched()[0]);
+    const char *left[] = { "caps", "cycle_us", "group", "peer" };
+    for (int i = 0; i < 4; i++) { char p[512]; path(p, sizeof p, left[i]); unlink(p); }
+    assert(!rmdir(dir));
     printf("ok   etad: a new receiver in the place of one that is gone\n");
 }
