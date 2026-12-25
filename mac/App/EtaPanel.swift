@@ -147,7 +147,9 @@ struct EtaPanel: View {
         let d: [String: Any]? = seen.first { $0["id"] as? String == id }
         let m: [String: Any] = member(id) ?? [:]
         var parts: [String] = []
-        parts.append(d?["detail"] as? String ?? m["dac"] as? String ?? "")
+        let paired: String? = (p.peers["paired"] as? [String: Any])?["id"] as? String
+        let dac: String? = d?["detail"] as? String ?? m["dac"] as? String
+        parts.append(dac ?? (id == paired ? s("dac") : ""))
         parts.append(st == "paired" ? "" : st == "refused" ? "paired to another sender" : st)
         if chosen.count > 1 {
             parts.append(m["role"] as? String ?? "")
@@ -198,12 +200,12 @@ struct EtaPanel: View {
             }
             if rows.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
             else if rows.count < 2 {
-                Text("Turn on more receivers to play to them together (beta); others show here once heard")
+                Text("Others show here once they are switched on")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Toggle(isOn: Binding(get: { p.status["auto_switch"] as? Bool ?? true }, set: { p.run("autoswitch \($0 ? "on" : "off")") })) {
                 Text("Move to another receiver by itself")
-                Text("When yours is gone. Mind the volume: the other amp may be louder.").font(.caption).foregroundStyle(.secondary)
+                Text("When yours is gone. The other amp may be louder.").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -215,7 +217,7 @@ struct EtaPanel: View {
         let inUse = outs.filter { $0["leader"] as? Bool == true } + outs.filter { $0["current"] as? Bool == true && $0["leader"] as? Bool != true }
         let ids = inUse.compactMap { $0["id"] as? String }
         let unused = outs.filter { !ids.contains($0["id"] as? String ?? "") }
-        ForEach(inUse.indices, id: \.self) { i in dacToggle(inUse[i], ids) }
+        if outs.count > 1 { ForEach(inUse.indices, id: \.self) { i in dacToggle(inUse[i], ids) } }   // the only one: under the receiver's name, its switch could do nothing
         if !unused.isEmpty {
             DisclosureGroup("Other outputs (\(unused.count))", isExpanded: $otherDacs) {
                 ForEach(unused.indices, id: \.self) { i in dacToggle(unused[i], ids) }
