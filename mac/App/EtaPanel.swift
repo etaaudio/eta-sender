@@ -205,10 +205,6 @@ struct EtaPanel: View {
                 if r.id == pairedId || r.name == shownName { outputs.padding(.leading, 16) }
             }
             if rows.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
-            Toggle(isOn: Binding(get: { p.status["auto_switch"] as? Bool ?? true }, set: { p.run("autoswitch \($0 ? "on" : "off")") })) {
-                Text("Move to another receiver by itself")
-                Text("When yours is gone. The other amp may be louder.").font(.caption).foregroundStyle(.secondary)
-            }
         }
     }
 
@@ -356,16 +352,23 @@ struct EtaPanel: View {
                     }
                 }
             }
-            Section("Receiver") {
+            Section {
                 ReceiverCard(tell: tell, name: paired ? s("receiver") : "No receiver", path: wifi.map { $0 ? "Wi-Fi" : "Cable" } ?? "",
                              dac: p.status["dac"] as? String ?? "", rate: rateName, mode: mode, buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs,
                              min: minUs, enabled: paired, receivers: receiverChoices, dacs: dacChoices, run: p.run, pick: pick)
                 if let e = p.status["last_error"] as? String, !e.isEmpty { Text(e).foregroundStyle(.red).font(.caption) }
                 if let old = p.status["switched_from"] as? String { Text("Switched to \(s("receiver")): \(old) is gone").foregroundStyle(.orange).font(.caption) }
                 if let t = p.status["notice"] as? String { Text(t).foregroundStyle(.orange).font(.caption) }
-                DisclosureGroup("Details for experts", isExpanded: $details) { expert(paired) }
             }
             receiversSection
+            Section {
+                DisclosureGroup("Details for Experts", isExpanded: $details) {
+                    expert(paired)
+                    Toggle(isOn: Binding(get: { p.status["auto_switch"] as? Bool ?? true }, set: { p.run("autoswitch \($0 ? "on" : "off")") })) {
+                        SettingLabel(name: "Move to another receiver", icon: "arrow.triangle.swap", color: .gray, about: "By itself, when yours is gone. The other amp may be louder.")
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         .onReceive(p.$status) { st in
@@ -444,7 +447,7 @@ enum Tone {   // dark enough for white text on them
     static let green = Color(red: 0.102, green: 0.478, blue: 0.263), amber = Color(red: 1, green: 0.725, blue: 0.22)
 }
 
-/// The coloured line at the top: how it plays, and what to do about it.
+/// The line at the top: how it plays, and what to do about it.
 struct Tell: Equatable {
     enum Kind { case good, bad, ready }
     var kind: Kind, title: String, text: String
@@ -593,40 +596,40 @@ struct ReceiverCard: View {
     var receivers: [Choice] = [], dacs: [Choice] = []
     let run: (String) -> Void, pick: (PlayMode) -> Void
 
-    var tone: Color { switch tell.kind { case .good: Tone.green; case .bad: Tone.amber; case .ready: Tone.blue } }
+    @Environment(\.colorScheme) private var scheme
+    var tone: Color { switch tell.kind { case .good: .green; case .bad: .orange; case .ready: .blue } }
     var icon: String { switch tell.kind { case .good: "checkmark.circle"; case .bad: "exclamationmark.triangle"; case .ready: "play.circle" } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 12) {
-                Image(systemName: icon).font(.system(size: 26))
+                Image(systemName: icon).font(.system(size: 26)).foregroundStyle(tone)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(tell.title).font(.title3.weight(.semibold))
-                    Text(tell.text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    Text(tell.text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(tell.kind == .bad ? Color(red: 0.17, green: 0.11, blue: 0) : .white)
-            .padding(.horizontal, 16).padding(.vertical, 13)
-            .background(tone, in: RoundedRectangle(cornerRadius: 12))
             .accessibilityElement(children: .combine)
 
-            HStack(alignment: .top, spacing: 0) {
-                stop("laptopcomputer", Tone.blue, "Your Mac", Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "")
-                line
-                chooser("receiver", receivers, stop("cpu", Tone.purple, name + more(receivers), path, menu: !receivers.isEmpty))
-                line
-                chooser("DAC", dacs, stop("hifispeaker", Tone.green, (dac.isEmpty ? "DAC" : dac) + more(dacs), rate, menu: !dacs.isEmpty))
+            if !receivers.isEmpty || !dacs.isEmpty {   // the way the music goes: only while there is something to choose on it
+                HStack(alignment: .top, spacing: 0) {
+                    stop("laptopcomputer", Tone.blue, "Your Mac", Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "")
+                    line
+                    chooser("receiver", receivers, stop("cpu", Tone.purple, name + more(receivers), path, menu: !receivers.isEmpty))
+                    line
+                    chooser("DAC", dacs, stop("hifispeaker", Tone.green, (dac.isEmpty ? "DAC" : dac) + more(dacs), rate, menu: !dacs.isEmpty))
+                }
             }
 
-            VStack(alignment: .leading, spacing: 10) {
-                Text("How should it play?").font(.headline)
-                HStack(spacing: 8) { ForEach(PlayMode.allCases, id: \.self) { choice($0) } }
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 2) { ForEach(PlayMode.allCases, id: \.self) { choice($0) } }
+                    .padding(3).background(.primary.opacity(0.09), in: Capsule())
+                    .accessibilityElement(children: .contain).accessibilityLabel("How should it play?")
+                blocks
                 Text(mode?.about ?? "Your own: the values in the details.").font(.callout).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .topLeading).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
             }.disabled(!enabled).opacity(enabled ? 1 : 0.5)
-
-            blocks.opacity(enabled ? 1 : 0.5)
         }.padding(.vertical, 6)
     }
 
@@ -664,14 +667,15 @@ struct ReceiverCard: View {
     func choice(_ m: PlayMode) -> some View {
         let on = m == mode
         return Button { pick(m) } label: {
-            VStack(spacing: 7) {
-                Image(systemName: m.icon).font(.system(size: 21))
-                Text(m.name).font(.callout.weight(.semibold))
+            HStack(spacing: 5) {
+                Image(systemName: m.icon)
+                Text(m.name).lineLimit(1)
             }
-            .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-            .frame(maxWidth: .infinity, minHeight: 76)
-            .background(m.color.opacity(on ? 1 : 0.28), in: RoundedRectangle(cornerRadius: 12))
-            .contentShape(Rectangle())
+            .font(.callout.weight(.semibold))
+            .foregroundStyle(on && scheme == .light ? m.color : .primary)
+            .frame(maxWidth: .infinity, minHeight: 34)
+            .background { if on { Capsule().fill(.white.opacity(scheme == .light ? 1 : 0.22)).shadow(color: .black.opacity(0.15), radius: 2, y: 1) } }
+            .contentShape(Capsule())
         }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
     }
 
@@ -692,12 +696,6 @@ struct ReceiverCard: View {
     var blocks: some View {
         let b = Blocks(us: buffer, cycle: cycle, mode: mode), wrong = problem
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("\(String(format: b.even ? "%.0f" : "%.1f", b.sends)) sends per buffer").font(.callout.weight(.semibold))
-                Spacer()
-                if wrong == nil { Label("Even", systemImage: "checkmark.circle").font(.callout).foregroundStyle(.green) }
-                else { Label("Uneven", systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange) }
-            }
             Canvas { g, size in
                 let gap: CGFloat = b.count > 30 ? 1.5 : 3, w = (size.width + gap) * CGFloat(cycle * b.per) / CGFloat(buffer)
                 for i in 0..<b.count {
@@ -705,8 +703,8 @@ struct ReceiverCard: View {
                     let r = CGRect(x: x, y: 0, width: Swift.max(1, last ? size.width - x : w - gap), height: size.height)
                     g.fill(Path(roundedRect: r, cornerRadius: 2.5), with: .color(mode?.color ?? .secondary))
                 }
-            }.frame(height: 36).accessibilityHidden(true)
-            if let wrong { Text(wrong).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-        }.accessibilityElement(children: .combine)
+            }.frame(height: 24)
+            if let wrong { Label(wrong, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+        }.accessibilityElement(children: .ignore).accessibilityLabel("\(String(format: b.even ? "%.0f" : "%.1f", b.sends)) sends per buffer. \(wrong ?? "Even")")
     }
 }
