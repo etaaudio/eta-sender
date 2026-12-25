@@ -68,7 +68,7 @@ struct EtaPanel: View {
         (p.interfaces["interfaces"] as? [[String: Any]] ?? []).first { $0["name"] as? String == p.status["interface"] as? String }.map { $0["kind"] as? String == "wifi" }
     }
     var tell: Tell {
-        Tell.of(p.status, recent: drops.recent(ProcessInfo.processInfo.systemUptime), wifi: wifi, safest: mode == .safest)
+        Tell.of(p.status, recent: drops.recent(ProcessInfo.processInfo.systemUptime), wifi: wifi, smooth: mode == .smooth)
     }
 
     /// Revision 1.9: the group's members (status "group"), null for one receiver.
@@ -179,7 +179,7 @@ struct EtaPanel: View {
             if !caption.isEmpty { Text(caption).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
         }
         HStack(spacing: 10) {
-            if sidebar { Image(systemName: "hifispeaker").font(.system(size: 15)).foregroundStyle(.tint).frame(width: 22) }
+            if sidebar { Tile(icon: "cpu", color: Tone.purple) }
             if st == "discovered" || st == "refused" {
                 HStack { label; Spacer(); Button("Pair") { p.run("pair " + r.id) }.disabled(st == "refused") }
             } else {
@@ -285,7 +285,7 @@ struct EtaPanel: View {
     /// The picture is shown, and its rows are the menus of the buffer, the send cycle and the USB cycle.
     var pictured: Bool { readings && (usbUs > 0 || minUs < 10_000) }
     @ViewBuilder var readingRows: some View {
-        Toggle(isOn: $readings) { SettingLabel(name: "Readings and USB cycle", icon: "gauge.with.needle", color: .gray) }
+        Toggle(isOn: $readings) { SettingLabel(name: "Readings and USB cycle", icon: "gauge.with.needle", color: Tone.gray) }
         if readings {
             if pictured {
                 PathPicture(fit: Fit(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, usb: usbUs), level: n("level_ms").map { $0 * 1000 } ?? 0,
@@ -304,7 +304,7 @@ struct EtaPanel: View {
         var all = [
             Reading(icon: "waveform.path.ecg", name: "Dropouts", value: gaps + dry == 0 ? "None" : "\(gaps + dry)", note: "\(gaps) gap\(gaps == 1 ? "" : "s"), \(dry) dry, \(late) late", kind: gaps + dry == 0 ? .good : .bad),
             Reading(icon: "metronome", name: "Clock", value: ppm.map { String(format: "%+.1f ppm", $0) } ?? "—", note: ppm == nil ? "" : off ? "Far off the DAC's" : "In step with the DAC", kind: ppm == nil ? .ready : off ? .bad : .good),
-            Reading(icon: "drop.halffull", name: "Buffer", value: level > 0 ? String(format: "%.1f ms", level) : "—", note: level > 0 ? String(format: "of %g ms", Double(bufferUs) / 1000) + (rate.map { ", \(Self.samples(bufferUs, $0)) samples" } ?? "") : "Nothing is playing", kind: .ready)]
+            Reading(icon: "memorychip", name: "Buffer", value: level > 0 ? String(format: "%.1f ms", level) : "—", note: level > 0 ? String(format: "of %g ms", Double(bufferUs) / 1000) + (rate.map { ", \(Self.samples(bufferUs, $0)) samples" } ?? "") : "Nothing is playing", kind: .ready)]
         if readings { all += counts.map { Reading(icon: $0.name == "Interrupts" ? "bolt" : "cpu", name: $0.name, value: $0.value, note: "", kind: .ready) } }
         return all
     }
@@ -354,18 +354,18 @@ struct EtaPanel: View {
     var detailsButton: some View {
         Button { details.toggle() } label: {
             HStack(spacing: 10) {
-                Image(systemName: "slider.horizontal.3").font(.system(size: 15)).foregroundStyle(.tint).frame(width: 22)
+                Tile(icon: "slider.horizontal.3", color: Tone.gray)
                 Text("Details for Experts")
                 Spacer()
                 Image(systemName: "chevron.up").font(.caption.weight(.semibold)).foregroundStyle(.secondary).rotationEffect(.degrees(details ? 180 : 0))
-            }.padding(.horizontal, 20).frame(height: 48).contentShape(Rectangle())
+            }.padding(.horizontal, 16).frame(height: 48).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityValue(details ? "Shown" : "Hidden").overlay(alignment: .top) { Divider() }
     }
 
     @ViewBuilder func expertRows(_ paired: Bool) -> some View {
         expert(paired)
         Toggle(isOn: Binding(get: { p.status["auto_switch"] as? Bool ?? true }, set: { p.run("autoswitch \($0 ? "on" : "off")") })) {
-            SettingLabel(name: "Move to another receiver", icon: "arrow.triangle.swap", color: .gray, about: "The other amp may be louder")
+            SettingLabel(name: "Move to another receiver", icon: "arrow.triangle.swap", color: Tone.gray, about: "The other amp may be louder")
         }
     }
 
@@ -468,31 +468,32 @@ struct Dropouts {
 
 /// The three ways to play. Anything else is the user's own.
 enum PlayMode: CaseIterable {
-    case quick, everyday, safest
-    var name: String { switch self { case .quick: "Quick"; case .everyday: "Everyday"; case .safest: "Safest" } }
-    var icon: String { switch self { case .quick: "bolt"; case .everyday: "music.note"; case .safest: "checkmark.shield" } }
+    case quick, everyday, smooth
+    var name: String { switch self { case .quick: "Quick"; case .everyday: "Everyday"; case .smooth: "Smooth" } }
+    var icon: String { switch self { case .quick: "bolt"; case .everyday: "music.note"; case .smooth: "water.waves" } }
     var about: String {
         switch self {
         case .quick: "For video and games. Shortest delay, best with a cable."
         case .everyday: "For music on most networks. The normal choice."
-        case .safest: "For music over Wi-Fi. Starts half a second later, so not for video."
+        case .smooth: "For music over Wi-Fi. Starts half a second later, so not for video."
         }
     }
-    var color: Color { switch self { case .quick: Tone.purple; case .everyday: Tone.blue; case .safest: Tone.green } }
-    var cycle: Int { self == .safest ? 1_000 : 500 }
+    var color: Color { switch self { case .quick: Tone.purple; case .everyday: Tone.blue; case .smooth: Tone.green } }
+    var cycle: Int { self == .smooth ? 1_000 : 500 }
     /// us; the shortest one the receiver allows, in whole sends, if it can't go this low
     func buffer(min: Int) -> Int {
-        let us = switch self { case .quick: 5_000; case .everyday: 20_000; case .safest: 500_000 }
+        let us = switch self { case .quick: 5_000; case .everyday: 20_000; case .smooth: 500_000 }
         return Swift.max(us, (min + cycle - 1) / cycle * cycle)
     }
     static func of(buffer: Int, cycle: Int, min: Int) -> PlayMode? {
-        [.everyday, .safest, .quick].first { $0.cycle == cycle && $0.buffer(min: min) == buffer }
+        [.everyday, .smooth, .quick].first { $0.cycle == cycle && $0.buffer(min: min) == buffer }
     }
 }
 
 enum Tone {   // dark enough for white text on them
     static let purple = Color(red: 0.486, green: 0.227, blue: 0.929), blue = Color(red: 0.145, green: 0.388, blue: 0.922)
     static let green = Color(red: 0.102, green: 0.478, blue: 0.263), amber = Color(red: 1, green: 0.725, blue: 0.22)
+    static let gray = Color(red: 0.46, green: 0.46, blue: 0.49)
 }
 
 /// The line at the top: how it plays, and what to do about it.
@@ -500,7 +501,7 @@ struct Tell: Equatable {
     enum Kind { case good, bad, ready }
     var kind: Kind, title: String, text: String
 
-    static func of(_ st: [String: Any], recent: Bool?, wifi: Bool?, safest: Bool) -> Tell {
+    static func of(_ st: [String: Any], recent: Bool?, wifi: Bool?, smooth: Bool) -> Tell {
         if st["ok"] as? Bool == false { return Tell(kind: .bad, title: "ETA isn't running", text: st["error"] as? String ?? "") }
         if let u = (st["update"] as? [String: Any])?["state"] as? String, !["done", "failed"].contains(u) { return Tell(kind: .ready, title: "Updating the receiver", text: "Leave it switched on") }
         if st["paired"] as? Bool != true { return Tell(kind: .ready, title: "No receiver yet", text: "Switch one on, then pair it below") }
@@ -508,7 +509,7 @@ struct Tell: Equatable {
         switch st["state"] as? String ?? "" {
         case "STREAMING" where (st["rx"] as? [String: Any])?["output_running"] as? Bool == true:
             if recent == true {
-                let tips = [safest ? nil : "try Safest", wifi == true ? "plug in the cable" : nil].compactMap { $0 }.joined(separator: ", or ")
+                let tips = [smooth ? nil : "try Smooth", wifi == true ? "plug in the cable" : nil].compactMap { $0 }.joined(separator: ", or ")
                 return Tell(kind: .bad, title: "The sound dropped out", text: tips.isEmpty ? "The network may be busy" : tips.prefix(1).uppercased() + tips.dropFirst())
             }
             return Tell(kind: .good, title: "Playing well", text: recent == nil ? "No dropouts" : "No new dropouts")
@@ -531,7 +532,7 @@ struct ReadingTile: View {
     var color: Color { switch r.kind { case .good: .green; case .bad: .orange; case .ready: .blue } }
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) { Image(systemName: r.icon); Text(r.name) }.font(.caption).lineLimit(1).foregroundStyle(color)
+            HStack(spacing: 4) { Image(systemName: r.icon).symbolVariant(.fill); Text(r.name) }.font(.caption).lineLimit(1).foregroundStyle(color)
             Text(r.value).font(.title3.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
             if !r.note.isEmpty { Text(r.note).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true).fixedSize(horizontal: false, vertical: true) }
         }
@@ -540,12 +541,21 @@ struct ReadingTile: View {
     }
 }
 
+/// A white, filled symbol on a softly shaded tile, all one size, as in System Settings.
+struct Tile: View {
+    let icon: String, color: Color
+    var body: some View {
+        Image(systemName: icon).symbolVariant(.fill).font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+            .frame(width: 26, height: 26).background(color.gradient, in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+    }
+}
+
 struct SettingLabel: View {
     let name: String, icon: String, color: Color
     var about = ""
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: icon).font(.system(size: 13)).foregroundStyle(.white).frame(width: 26, height: 26).background(color, in: RoundedRectangle(cornerRadius: 7))
+            Tile(icon: icon, color: color)
             VStack(alignment: .leading, spacing: 1) { Text(name); if !about.isEmpty { Text(about).font(.caption).foregroundStyle(.secondary).lineLimit(nil).fixedSize(horizontal: false, vertical: true) } }
         }
     }
@@ -601,12 +611,12 @@ struct PathPicture: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(spacing: 12) {   // each bar has the full width: beside the menus its pieces ran together
-                row("Network", "arrow.down.circle.fill", ms(fit.cycle) + " a send", fit.cycle, .blue, cycles, fit.networkBad || fit.buffer % fit.cycle != 0)
-                row("Memory", "memorychip", "\(ms(fit.buffer)) buffer", 0, .purple, buffers, fit.memoryBad)
-                if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb) + " a piece", fit.usb, .green, usbs, fit.usbBad || fit.buffer % fit.usb != 0) }
+                row("Network", "arrow.down", ms(fit.cycle) + " a send", fit.cycle, .blue, Tone.blue, cycles, fit.networkBad || fit.buffer % fit.cycle != 0)
+                row("Memory", "memorychip", "\(ms(fit.buffer)) buffer", 0, .purple, Tone.purple, buffers, fit.memoryBad)
+                if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb) + " a piece", fit.usb, .green, Tone.green, usbs, fit.usbBad || fit.buffer % fit.usb != 0) }
             }
-            if let p = fit.problem { Label(p, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
-            else { Label("These settings fit together", systemImage: "checkmark.circle").foregroundStyle(.green) }
+            if let p = fit.problem { Label(p, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+            else { Label("These settings fit together", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
             if fit.window < fit.buffer { Text("First \(ms(fit.window)) of \(ms(fit.buffer))").foregroundStyle(.secondary) }   // else the bars show all of it
         }.font(.caption).padding(.vertical, 4)
     }
@@ -614,10 +624,10 @@ struct PathPicture: View {
     func ms(_ us: Int) -> String { String(format: "%g ms", Double(us) / 1000) }
 
     /// piece 0: one bar, as full as the memory is.
-    func row(_ name: String, _ icon: String, _ size: String, _ piece: Int, _ color: Color, _ values: Values, _ bad: Bool) -> some View {
+    func row(_ name: String, _ icon: String, _ size: String, _ piece: Int, _ color: Color, _ tile: Color, _ values: Values, _ bad: Bool) -> some View {
         VStack(spacing: 5) {
             HStack {
-                Label(name, systemImage: icon)
+                HStack(spacing: 10) { Tile(icon: icon, color: bad ? .orange : tile); Text(name) }
                 Spacer(minLength: 8)
                 Menu {
                     Picker(name, selection: Binding(get: { values.now }, set: values.set)) { ForEach(values.rows, id: \.0) { Text($0.1).tag($0.0) } }.pickerStyle(.inline).labelsHidden()
@@ -679,7 +689,7 @@ struct ModeSlider: View {
     }
 
     func name(_ m: PlayMode, _ on: Bool) -> some View {
-        HStack(spacing: 5) { Image(systemName: m.icon).foregroundStyle(.tint); Text(m.name).fontWeight(on ? .semibold : .regular) }.lineLimit(1).minimumScaleFactor(0.8)
+        HStack(spacing: 5) { Image(systemName: m.icon).symbolVariant(.fill).foregroundStyle(.tint); Text(m.name).fontWeight(on ? .semibold : .regular) }.lineLimit(1).minimumScaleFactor(0.8)
     }
 
     var body: some View {
@@ -724,7 +734,7 @@ struct ReceiverCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 12) {
-                Image(systemName: icon).font(.system(size: 26)).foregroundStyle(tone)
+                Image(systemName: icon).symbolVariant(.fill).font(.system(size: 28)).symbolRenderingMode(.palette).foregroundStyle(.white, tone.gradient)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(tell.title).font(.title3.weight(.semibold))
                     Text(tell.text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -807,7 +817,7 @@ struct ReceiverCard: View {
                     g.fill(Path(roundedRect: r, cornerRadius: 2.5), with: .color(mode?.color ?? .secondary))
                 }
             }.frame(height: 24)
-            if let wrong { Label(wrong, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+            if let wrong { Label(wrong, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
         }.accessibilityElement(children: .ignore).accessibilityLabel("\(String(format: b.even ? "%.0f" : "%.1f", b.sends)) sends per buffer. \(wrong ?? "Even")")
     }
 }
