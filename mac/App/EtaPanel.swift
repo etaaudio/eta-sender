@@ -375,6 +375,7 @@ struct EtaPanel: View {
                 VStack(spacing: 0) {
                     List { sections.lineLimit(nil) }.listStyle(.sidebar).toggleStyle(Apart()).environment(\.defaultMinListRowHeight, 34)
                         .environment(\.controlActiveState, .key)   // it plays on behind other windows, and must stay readable there
+                    if !tell.quiet { Warning(tell: tell).padding(.horizontal, 16).padding(.vertical, 12) }
                     detailsButton
                 }
             } else {
@@ -417,9 +418,10 @@ struct EtaPanel: View {
                 if let old = p.status["switched_from"] as? String { Text("Switched to \(s("receiver")): \(old) is gone").foregroundStyle(.orange).font(.caption) }
                 if let t = p.status["notice"] as? String { Text(t).foregroundStyle(.orange).font(.caption) }
             }
-            receiversSection
+            if details || tell.lost { receiversSection }   // without a receiver it is where one is paired; else the icons above choose
             if !sidebar {
                 Section { DisclosureGroup("Details for Experts", isExpanded: $details) { expertRows(paired) } }
+                if !tell.quiet { Section { Warning(tell: tell) } }
             } else if details {
                 Section { expertRows(paired) } header: { heading("Details for Experts") }
             }
@@ -501,12 +503,14 @@ struct Tell: Equatable {
     enum Kind { case good, bad, ready }
     var kind: Kind, title: String, text: String
     var quiet = false   // nothing to do: the colour of the lines says enough
+    var lost = false    // no receiver: what comes after it is unknown, and grey
+    var tone: Color { switch kind { case .good: .green; case .bad: .orange; case .ready: .blue } }
 
     static func of(_ st: [String: Any], recent: Bool?, wifi: Bool?, smooth: Bool) -> Tell {
-        if st["ok"] as? Bool == false { return Tell(kind: .bad, title: "ETA isn't running", text: st["error"] as? String ?? "") }
+        if st["ok"] as? Bool == false { return Tell(kind: .bad, title: "ETA isn't running", text: st["error"] as? String ?? "", lost: true) }
         if let u = (st["update"] as? [String: Any])?["state"] as? String, !["done", "failed"].contains(u) { return Tell(kind: .ready, title: "Updating the receiver", text: "Leave it switched on") }
-        if st["paired"] as? Bool != true { return Tell(kind: .ready, title: "No receiver yet", text: "Switch one on, then pair it below") }
-        if st["sender_mode"] as? String == "standby" { return Tell(kind: .ready, title: "Standby", text: "Nothing is sent until you press play") }
+        if st["paired"] as? Bool != true { return Tell(kind: .ready, title: "No receiver yet", text: "Switch one on, then pair it here", lost: true) }
+        if st["sender_mode"] as? String == "standby" { return Tell(kind: .ready, title: "Standby", text: "Nothing is sent until you press play", quiet: true) }
         switch st["state"] as? String ?? "" {
         case "STREAMING" where (st["rx"] as? [String: Any])?["output_running"] as? Bool == true:
             if recent == true {
@@ -515,10 +519,25 @@ struct Tell: Equatable {
             }
             return Tell(kind: .good, title: "Playing well", text: recent == nil ? "No dropouts" : "No new dropouts", quiet: true)
         case "STREAMING", "PROBING", "OPENING": return Tell(kind: .ready, title: "Starting", text: "The music is on its way", quiet: true)
-        case "DISCOVERING": return Tell(kind: .bad, title: "Looking for the receiver", text: "Is it switched on?")
-        case "FAULT": return Tell(kind: .bad, title: "The receiver is gone", text: "Check its power and network")
+        case "DISCOVERING": return Tell(kind: .bad, title: "Looking for the receiver", text: "Is it switched on?", lost: true)
+        case "FAULT": return Tell(kind: .bad, title: "The receiver is gone", text: "Check its power and network", lost: true)
         default: return Tell(kind: .ready, title: "Ready", text: "Press play", quiet: true)
         }
+    }
+}
+
+/// What to do about it, at the bottom of the panel: there only when there is something to do.
+struct Warning: View {
+    let tell: Tell
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: tell.kind == .bad ? "exclamationmark.triangle.fill" : "info.circle.fill").font(.system(size: 26)).symbolRenderingMode(.palette).foregroundStyle(.white, tell.tone.gradient).frame(width: 30)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(tell.title).fontWeight(.semibold)
+                Text(tell.text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }.accessibilityElement(children: .combine)
     }
 }
 
@@ -701,7 +720,7 @@ struct ModeSlider: View {
                 HStack(spacing: 0) {
                     ForEach(PlayMode.allCases, id: \.self) { m in
                         Button { pick(m) } label: { name(m, false).opacity(m == mode && moved == nil ? 0 : 1).frame(width: w, height: g.size.height).contentShape(Rectangle()) }
-                            .buttonStyle(.plain).accessibilityLabel(m.name).accessibilityAddTraits(m == mode ? .isSelected : [])
+                            .buttonStyle(.plain).help(m.about).accessibilityLabel(m.name).accessibilityAddTraits(m == mode ? .isSelected : [])
                     }
                 }
                 if let start {
@@ -729,42 +748,32 @@ struct ReceiverCard: View {
     var sidebar = false
 
     @Environment(\.colorScheme) private var scheme
-    var tone: Color { switch tell.kind { case .good: .green; case .bad: .orange; case .ready: .blue } }
-    var icon: String { switch tell.kind { case .good: "checkmark.circle"; case .bad: "exclamationmark.triangle"; case .ready: "info.circle" } }
+    var tone: Color { tell.tone }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            if !tell.quiet {
-                HStack(spacing: 12) {
-                    Image(systemName: icon).symbolVariant(.fill).font(.system(size: 28)).symbolRenderingMode(.palette).foregroundStyle(.white, tone.gradient)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(tell.title).font(.title3.weight(.semibold))
-                        Text(tell.text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .accessibilityElement(children: .combine)
-            }
-
             HStack(alignment: .top, spacing: 0) {
                 stop("laptopcomputer", Tone.blue, "Your Mac", Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "")
-                line
-                chooser("receiver", receivers, stop("cpu", Tone.purple, name + more(receivers), path, menu: !receivers.isEmpty))
-                line
-                chooser("DAC", dacs, stop("speaker.wave.2", Tone.green, (dac.isEmpty ? "DAC" : dac) + more(dacs), rate, menu: !dacs.isEmpty))
-            }.help(tell.title + ": " + tell.text).accessibilityElement(children: .contain).accessibilityLabel(tell.title + ". " + tell.text)
+                line(tone)
+                chooser("receiver", receivers, stop("cpu", Tone.purple, name + more(receivers), tell.lost ? "" : path, menu: !receivers.isEmpty))
+                line(tell.lost ? .gray.opacity(0.4) : tone)
+                if tell.lost || dac.isEmpty { stop("speaker.wave.2", .gray, "DAC", "").opacity(0.4) } else {
+                    chooser("DAC", dacs, stop("speaker.wave.2", Tone.green, dac + more(dacs), rate, menu: !dacs.isEmpty))
+                }
+            }.contentShape(Rectangle()).help(tell.title + ": " + tell.text)   // the status, with the mouse over the lines
+                .accessibilityElement(children: .contain).accessibilityLabel(tell.title + ". " + tell.text)
 
             VStack(alignment: .leading, spacing: 12) {
                 if sidebar { Text("Play Mode").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, -4) }
                 ModeSlider(mode: mode, pick: pick)
                 blocks
-                Text(mode?.about ?? "Your own: the values in the details.").font(.callout).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-            }.disabled(!enabled).opacity(enabled ? 1 : 0.5)
+            }.disabled(!enabled || tell.lost).opacity(enabled && !tell.lost ? 1 : 0.4)
         }.padding(.vertical, 6)
     }
 
-    var line: some View { Capsule().fill(tone).frame(height: 5).frame(maxWidth: .infinity).padding(.horizontal, -12).padding(.top, 22) }
+    func line(_ color: Color) -> some View {
+        Capsule().fill(color).frame(height: 5).frame(maxWidth: .infinity).padding(.horizontal, -12).frame(height: 48).contentShape(Rectangle()).help(tell.title + ": " + tell.text)
+    }
 
     func stop(_ icon: String, _ color: Color, _ title: String, _ text: String, menu: Bool = false) -> some View {
         VStack(spacing: 2) {
