@@ -80,14 +80,15 @@
         // the picture of network, memory and USB
         // the slider: dropped past the middle, the knob goes to the next name, and never past the ends
         ck([-50, 0, 49, 51, 149, 151, 900].map { ModeSlider.at($0, 100) } == [.quick, .quick, .quick, .everyday, .everyday, .smooth, .smooth])
-        // the picture: the whole buffer up to 64 pieces
-        ck(Fit(buffer: 20_000, cycle: 500, usb: 1000).window == 20_000 && Fit(buffer: 50_000, cycle: 500, usb: 1000).window == 32_000)
+        // the picture: a few pieces
+        ck(Fit(buffer: 20_000, cycle: 500, usb: 1000).window == 4_000 && Fit(buffer: 3_000, cycle: 500, usb: 1000).window == 3_000 && Fit(buffer: 20_000, cycle: 500, usb: 0).window == 2_000 && Fit(buffer: 20_000, cycle: 4000, usb: 125).window == 4_000)
+        ck([(500, 1000), (1000, 1000), (4000, 500), (500, 0)].map { Fit(buffer: 20_000, cycle: $0.0, usb: $0.1).ratio } == ["2 sends make 1 USB piece", "1 send makes 1 USB piece", "1 send makes 8 USB pieces", "These settings fit together"])
         func clash(_ b: Int, _ c: Int, _ u: Int) -> String { (Fit(buffer: b, cycle: c, usb: u).problem ?? "fits").components(separatedBy: ".")[0] }
         ck(clash(20_000, 500, 2_000) == "fits" && clash(5_000, 500, 125) == "fits" && clash(500_000, 1_000, 0) == "fits")
         ck(clash(6_000, 4_000, 125).hasPrefix("Each send") && clash(3_000, 500, 2_000).hasPrefix("Each USB piece") && clash(3_000, 500, 125).hasPrefix("The memory"))
         ck(clash(5_000, 2_000, 125).hasPrefix("The sends") && clash(5_000, 500, 2_000).hasPrefix("The USB pieces"))
         for b in EtaPanel.buffers.map(\.0) { for c in EtaPanel.cycles.map(\.0) { for u in [0, 125, 250, 500, 1_000, 2_000] {
-            let f = Fit(buffer: b, cycle: c, usb: u); ck(f.window > 0 && f.window <= b && f.window / min(c, u > 0 ? u : c) <= 64)
+            let f = Fit(buffer: b, cycle: c, usb: u); ck(f.window > 0 && f.window <= b && f.window / min(c, u > 0 ? u : c) <= 32)
         } } }
         // dropouts: not the start; amber for 30 s; a new setting starts afresh
         var d = Dropouts()
