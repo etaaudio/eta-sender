@@ -200,7 +200,8 @@ struct EtaPanel: View {
     /// The paired receiver's outputs (revision 1.10), under its name: the ones playing, leader first,
     /// then the rest folded away. Turn on several to play them in sync; the first on leads the clock.
     @ViewBuilder var outputs: some View {
-        let outs = p.status["rx_outputs"] as? [[String: Any]] ?? []
+        // Lyte OS and βETA OS send their counts as a line of this list too (eta rx output shows it): nothing to play on
+        let outs = (p.status["rx_outputs"] as? [[String: Any]] ?? []).filter { !($0["name"] as? String ?? "").hasPrefix("interrupts/s") }
         let inUse = outs.filter { $0["leader"] as? Bool == true } + outs.filter { $0["current"] as? Bool == true && $0["leader"] as? Bool != true }
         let ids = inUse.compactMap { $0["id"] as? String }
         let unused = outs.filter { !ids.contains($0["id"] as? String ?? "") }
