@@ -105,6 +105,9 @@
         let play: [String: Any] = ["state": "STREAMING", "rx": ["output_running": true]]
         ck(t(play) == "good Playing well: No dropouts" && t(play, false) == "good Playing well: No new dropouts")
         ck(t(play, true) == "bad The sound dropped out: Try Smooth, or plug in the cable")
+        // the headline only shows when there is something to do
+        let q = { (st: [String: Any], recent: Bool?) in Tell.of(["ok": true, "paired": true].merging(st) { $1 }, recent: recent, wifi: true, smooth: false).quiet }
+        ck(q(play, nil) && q(play, false) && q([:], nil) && !q(play, true) && !q(["paired": false], nil) && !q(["state": "FAULT"], nil))
         ck(t(play, true, wifi: false) == "bad The sound dropped out: Try Smooth" && t(play, true, smooth: true) == "bad The sound dropped out: Plug in the cable")
         ck(t(play, true, wifi: false, smooth: true) == "bad The sound dropped out: The network may be busy" && t(play, true, wifi: nil, smooth: true).hasSuffix("busy"))
         ck(t(["state": "READY"]) == "ready Ready: Press play" && t(["state": "FAULT"]).hasPrefix("bad The receiver is gone") && t(["paired": false]).hasPrefix("ready No receiver"))
