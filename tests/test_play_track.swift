@@ -51,6 +51,11 @@
         func read(_ id: String) -> [String] { panel(["rx_outputs": [out(id, "Eitr 2", true)] + counts]).counts.map { "\($0.name): \($0.value)" } }
         ck(read("interrupts/s:9,memory:87.1MB,programs:2,cores:5+1+0+1") == ["Interrupts: 9 a second", "Programs running: 2"])
         ck(read("hw:1,0").isEmpty && panel([:]).counts.isEmpty)
+        // the experts' tiles
+        func tile(_ st: [String: Any], _ i: Int) -> String { let r = panel(st).tiles[i]; return "\(r.value)|\(r.note)|\(r.kind)" }
+        ck(tile(["rx": ["gaps": 1, "underruns": 0]], 0) == "1|1 gap, 0 dry, 0 sent late|bad" && tile([:], 0) == "None|0 gaps, 0 dry, 0 sent late|good")
+        ck(tile(["ppm": -500.0], 1) == "-500.0 ppm|Far off the DAC's|bad" && tile(["ppm": -23.4], 1) == "-23.4 ppm|In step with the DAC|good" && tile([:], 1).hasSuffix("ready"))
+        ck(tile(["level_ms": 19.8, "buffer_ms": 20], 2) == "19.8 ms|of 20 ms|ready" && tile([:], 2).hasPrefix("—"))
         // the USB cycle's menu: up to half the buffer, and none where the receiver offers none
         func usb(_ ms: Double, _ auto: Bool, buffer: Double) -> [String] {
             let x = panel(["usb_block_ms": ms, "usb_block_auto": auto, "buffer_ms": buffer]); return x.usbRows.map { "\($0.name): \(x.usbCommand($0.us))" }
