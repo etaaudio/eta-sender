@@ -223,7 +223,7 @@ int main(int argc, char **argv)
     }
     for (int i = 0; i < n; i++) {
         if (bpf_open(found[i].name, &ifs[nifs])) continue;
-        strlcpy(ifs[nifs].label, found[i].label, sizeof ifs[nifs].label);
+        iface_label(found[i].name, ifs[nifs].label, sizeof ifs[nifs].label);
         ifs[nifs].wifi = found[i].wifi;
         fprintf(stderr, "etad: %s \"%s\" (%s, mtu %u, link %s)\n", ifs[nifs].name, ifs[nifs].label, found[i].wifi ? "Wi-Fi" : "Ethernet",
                 ifs[nifs].mtu, found[i].link ? "up" : "down");

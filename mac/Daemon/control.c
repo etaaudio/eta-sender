@@ -1158,6 +1158,24 @@ static uint64_t sent_smooth(uint64_t now)
     return eta_clock_sent(&c.clk, pos, atomic_load_explicit(&W.sent_ns, memory_order_relaxed), now, c.sp.cycle_us);
 }
 
+/* One STATUS for the clock. When this queue was held up, `now` is too late for the STATUS that waited, and the level
+ * looks too high by as much: one of 33 ms every 2 s emptied a 2 ms buffer. So the middle one of the last five counts. */
+static int64_t clock_status(uint64_t sent, uint64_t played, bool running, uint64_t now)
+{
+    static int64_t last[5];
+    static unsigned n;
+    int64_t s[5];
+    if (!c.clk.nlev) n = 0;   /* a new stream, or after running dry */
+    last[n++ % 5] = (int64_t)(sent - played);
+    int k = n < 5 ? (int)n : 5;
+    for (int i = 0; i < k; i++) {
+        int j = i;
+        for (; j && s[j - 1] > last[i]; j--) s[j] = s[j - 1];
+        s[j] = last[i];
+    }
+    return eta_clock_on_status(&c.clk, played + (uint64_t)s[(k - 1) / 2], played, running, now);
+}
+
 static void on_status(const eta_tlv_index *t, uint16_t epoch, uint64_t now)
 {
 #define HAS(tag, len) (t->v[tag] && t->n[tag] == (len))
@@ -1213,8 +1231,7 @@ static void on_status(const eta_tlv_index *t, uint16_t epoch, uint64_t now)
         c.rx_underruns_seen = c.rx.counters[3];
         eta_clock_underrun(&c.clk);
     }
-    int64_t ppb = eta_clock_on_status(&c.clk, sent_smooth(now) - base, c.rx.played,
-                                      c.rx.running, now);
+    int64_t ppb = clock_status(sent_smooth(now) - base, c.rx.played, c.rx.running, now);
     atomic_store_explicit(&W.shm->rate_offset_ppb, ppb, memory_order_release);
 #undef HAS
 }
@@ -1474,8 +1491,7 @@ static void mstatus(member *m, const eta_tlv_index *t, uint16_t epoch, uint64_t 
         m->underruns_seen = m->counters[3];
         eta_clock_underrun(&c.clk);
     }
-    int64_t ppb = eta_clock_on_status(&c.clk, sent_smooth(now) - base,
-                                      eta_get64(t->v[ETA_TAG_PLAYED_POS]), m->running, now);
+    int64_t ppb = clock_status(sent_smooth(now) - base, eta_get64(t->v[ETA_TAG_PLAYED_POS]), m->running, now);
     atomic_store_explicit(&W.shm->rate_offset_ppb, ppb, memory_order_release);
 #undef HAS
 }

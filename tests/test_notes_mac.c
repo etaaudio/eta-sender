@@ -22,7 +22,8 @@ static int far;
 static disc_rec none[DISC_MAX];
 int bpf_set_peer(bpf_if *t, const uint8_t m[6]) { (void)t; (void)m; return 0; }
 int bpf_recv(bpf_if *t, uint8_t *b, size_t n, uint8_t s[6]) { ssize_t r = recv(t->fd, b, n, MSG_DONTWAIT); memcpy(s, mac, 6); return r > 0 ? (int)r : 0; }
-int iface_scan(iface_info *o, int max) { (void)max; o[0] = (iface_info){ .link = true, .mtu = 1500 }; strcpy(o[0].name, "en3"); return 1; }
+static _Atomic bool slow;   /* the list of adapters takes long, on the queue that hears the receiver */
+int iface_scan(iface_info *o, int max) { (void)max; if (slow) usleep(33000); o[0] = (iface_info){ .link = true, .mtu = 1500 }; strcpy(o[0].name, "en3"); return 1; }
 void iface_refresh(const char *n, bool *l, uint32_t *m) { (void)n; *l = true; *m = 1500; }
 int dnssd_start(dispatch_queue_t x) { (void)x; return 0; }
 const disc_rec *dnssd_table(void) { return none; }
@@ -234,6 +235,21 @@ int main(int argc, char **argv)
         play_stop();
         for (int i = 0; i < 600 && play_active(); i++) ms(10);
     }
+    /* The control queue held up for 33 ms, as every 2 s until 1.1.13: the STATUS packets that waited say too little was played.
+     * The clock mustn't believe them: with a buffer of 2 to 4 ms it slowed the music down until the receiver ran dry. */
+    lseek(fileno(f), 0, SEEK_SET); r.n = 1; r.fd[0] = dup(fileno(f));
+    assert(!play_start(&r, &err));
+    ms(400); slow = true;
+    double lo = 1e9, hi = 0;
+    for (uint64_t end = etad_now_ns() + 2200000000ull; etad_now_ns() < end; ms(10)) {   /* longer than the 2 s between two looks */
+        char *js = control_status_json(), *lv = js ? strstr(js, "\"level_ms\":") : NULL;
+        double level = lv ? atof(lv + 11) : -1;
+        lo = fmin(lo, level); hi = fmax(hi, level); free(js);
+    }
+    slow = false; play_stop();
+    for (int i = 0; i < 600 && play_active(); i++) ms(10);
+    if (lo < 1 || hi - lo > 1) { bad++; printf("FAULT with the queue held up the clock sees %.1f to %.1f ms\n", lo, hi); }
+    else printf("ok   with the queue held up the clock still sees %.1f to %.1f ms\n", lo, hi);
     int stray = 0; for (int i = 0; i < ne && i < 4000; i++) stray += E[i].what[0] == 'A';
     printf("RESULT %u faults; %u packets, %d after CLOSE; late cycles %llu, underruns %llu, gaps %llu, receiver dry %d (%d times with music still to come); sent ahead of time in the first 5 ms: at most %.1f ms\n", bad, nk, stray, (unsigned long long)W.late_cycles, (unsigned long long)W.underruns, (unsigned long long)W.gaps, rx.dry, late, most_lead);
     char rm[64]; const char *left[] = { "cycle_us", "peer", "caps", "clock", "known", "device_id" }; for (int i = 0; i < 6; i++) { snprintf(rm, sizeof rm, "%s/%s", dir, left[i]); unlink(rm); } rmdir(dir);
