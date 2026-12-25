@@ -37,8 +37,10 @@ static void note(const char *w, uint16_t g) { int i = atomic_fetch_add(&ne, 1); 
 /* the receiver */
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static struct { bool open; uint16_t gen; uint64_t hi, t_run; bool run; int idle, dry; } rx;
+static bool deaf;   /* a dropout: nothing it says arrives */
 static void say(int type, uint16_t v)
 {
+    if (deaf) return;
     uint8_t b[600], p[2], ver = ETA_VERSION, st, id[ETA_DEVID_LEN];
     memset(id, 0xa1, sizeof id);
     eta_put16(p, v);
@@ -203,6 +205,17 @@ int main(int argc, char **argv)
         from = report(from, n, !mode);
     }
     if (!mode) for (int i = 0; i < ne && i < 4000; i++) printf("%9.1f ms %s %u\n", (E[i].t - t0) / 1e6, E[i].what, E[i].gen);
+    /* A dropout just after the music began: the receiver still holds our stream, so a new one opens at once,
+     * not after the 1.5 s that protect another sender's music. */
+    lseek(fileno(f), 0, SEEK_SET); r.n = 1; r.fd[0] = dup(fileno(f));
+    assert(!play_start(&r, &err));
+    ms(300);
+    pthread_mutex_lock(&mu); deaf = true; pthread_mutex_unlock(&mu);
+    ms(650);
+    pthread_mutex_lock(&mu); deaf = false; bool held = rx.open; uint16_t was = rx.gen; pthread_mutex_unlock(&mu);
+    int back = 0; while (back < 1500 && rx.gen == was) { ms(5); back += 5; }
+    if (!held || back > 200) { bad++; printf("FAULT after a dropout: a new stream after %d ms (held %d)\n", back, held); }
+    else printf("ok   after a dropout: a new stream after %d ms\n", back);
     int stray = 0; for (int i = 0; i < ne && i < 4000; i++) stray += E[i].what[0] == 'A';
     printf("RESULT %u faults; %u packets, %d after CLOSE; late cycles %llu, underruns %llu, gaps %llu, receiver dry %d (%d times with music still to come); sent ahead of time in the first 5 ms: at most %.1f ms\n", bad, nk, stray, (unsigned long long)W.late_cycles, (unsigned long long)W.underruns, (unsigned long long)W.gaps, rx.dry, late, most_lead);
     char rm[64]; const char *left[] = { "cycle_us", "peer", "caps", "clock", "known", "device_id" }; for (int i = 0; i < 6; i++) { snprintf(rm, sizeof rm, "%s/%s", dir, left[i]); unlink(rm); } rmdir(dir);

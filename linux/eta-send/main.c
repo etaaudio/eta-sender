@@ -117,6 +117,7 @@ typedef struct {
     uint64_t join_at;            /* when it got OPEN_OK */
     /* the receiver's view, from STATUS */
     uint8_t rstate;
+    uint16_t rgen;               /* the stream it says it plays */
     uint32_t counters[6], underruns_seen;
     bool rx_running;
     bool have_lag;               /* revision 1.9: STATUS SYNC_LAG (SPEC 10.3) */
@@ -872,6 +873,7 @@ static void on_status(member *m, const tlvs *t, uint16_t epoch, uint64_t now)
     bool streaming = m->rstate == ETA_ST_STREAMING;
     if (streaming && !(has(t, ETA_TAG_GENERATION, 2) && has(t, ETA_TAG_PLAYED_POS, 8) && has(t, ETA_TAG_COUNTERS, 24) &&
                        has(t, ETA_TAG_OUTPUT_DELAY, 4) && has(t, ETA_TAG_RING_LEVEL, 4))) { s.dropped++; return; }
+    if (streaming) m->rgen = eta_get16(t->v[ETA_TAG_GENERATION]);
     m->status_armed = true;
     m->last_status = now;
     if (new_epoch(m, epoch) && m->st != CLOSING && m->st != DISCOVERING) {
@@ -1640,9 +1642,10 @@ static bool want_audio(uint64_t now)
         listen_source(now);
         if (!s.last_sound || now - s.last_sound > QUIET_ANEW_NS) unyield_all();   /* quiet, then new audio */
         if (!s.last_sound || now - s.last_sound > 200 * MS) return false;
-        /* a receiver plays from another sender: a short sound (a notification) mustn't cut it off */
+        /* a receiver plays from another sender: a short sound (a notification) mustn't cut it off.
+         * Our own last stream, still open there after a dropout, is no reason to wait. */
         for (int i = 0; i < ng; i++)
-            if (g[i].st != STREAMING && g[i].rstate == ETA_ST_STREAMING && now - s.sound_since < TAKEOVER_SOUND_NS) return false;
+            if (g[i].st != STREAMING && g[i].rstate == ETA_ST_STREAMING && g[i].rgen != g[i].gen && now - s.sound_since < TAKEOVER_SOUND_NS) return false;
     }
 #endif
     return true;

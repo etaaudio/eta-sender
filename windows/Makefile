@@ -9,7 +9,7 @@ SRC     := ../linux/eta-send/main.c net_tx_win.c source_wasapi.c source_drv.c ..
            $(COMMON)/eta_decode.c $(COMMON)/eta_flac.c
 LIBS    := -lws2_32 -liphlpapi -lole32 -luuid -lavrt -lwinmm -lbcrypt -lsetupapi -static
 
-all: eta-send.exe drv-check.exe eta-driver.exe eta-proppage.dll eta-direct.dll direct-check.exe
+all: eta-send.exe drv-check.exe eta-driver.exe eta-proppage.dll eta-direct.dll direct-check.exe timer-check.exe
 
 eta-send.exe: $(SRC) $(wildcard *.h) $(wildcard ../linux/eta-send/*.h) driver/Source/Inc/eta_drv.h $(wildcard $(COMMON)/*.h)
 	$(CC) $(CFLAGS) $(SRC) -o $@ $(LIBS)
@@ -36,7 +36,11 @@ eta-direct.dll: eta_direct.c eta_direct.h win_plat.h driver/Source/Inc/eta_drv.h
 direct-check.exe: direct_check.c eta_direct.c eta_direct.h source_drv.c source_drv.h drv_point.h win_plat.h $(COMMON)/eta_format.c $(COMMON)/eta_proto.c $(COMMON)/eta_testsignal.c
 	$(CC) $(CFLAGS) direct_check.c source_drv.c $(COMMON)/eta_format.c $(COMMON)/eta_proto.c $(COMMON)/eta_testsignal.c -o $@ -lole32 -luuid -lavrt -lwinmm -lbcrypt -lsetupapi -static
 
+# How early the timer wakes and how much of a core the spin costs on this PC.
+timer-check.exe: timer_check.c win_plat.h
+	$(CC) $(CFLAGS) timer_check.c -o $@ -lavrt -lwinmm -lbcrypt -static
+
 clean:
-	rm -f eta-send.exe drv-check.exe eta-driver.exe eta-proppage.dll eta-direct.dll direct-check.exe
+	rm -f eta-send.exe drv-check.exe eta-driver.exe eta-proppage.dll eta-direct.dll direct-check.exe timer-check.exe
 
 .PHONY: all clean
