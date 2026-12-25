@@ -7,7 +7,7 @@ import SwiftUI
 /// eta-tui's sender view and settings: a simple card, and the rest for experts folded away.
 struct EtaPanel: View {
     @ObservedObject var p: Player
-    var underReceiver: AnyView?   // the app's own row under the paired receiver (ETA Player: Check for update)
+    var pairedRow: ((_ name: String, _ caption: String, _ toggle: AnyView) -> AnyView)?   // the app's own row for the paired receiver (ETA Player: with its update)
     @State private var confirmUnpair = false
     @State private var otherDacs = false   // the receiver's unused DACs, folded away
     @State private var details = false     // for experts, folded away
@@ -171,16 +171,22 @@ struct EtaPanel: View {
         let st: String = receiverStatus(r.id)
         let caption: String = receiverCaption(r.id, st)
         let on: Bool = chosen.contains { $0.key == r.id }
+        let name: String = r.name.isEmpty ? r.id : r.name
+        let shown: Bool = r.id == pairedId || r.name == p.status["receiver"] as? String
         let label = VStack(alignment: .leading) {
-            Text(r.name.isEmpty ? r.id : r.name)
+            Text(name)
             if !caption.isEmpty { Text(caption).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
         }
         Group {
             if st == "discovered" || st == "refused" {
                 HStack { label; Spacer(); Button("Pair") { p.run("pair " + r.id) }.disabled(st == "refused") }
             } else {
-                Toggle(isOn: Binding(get: { on }, set: { setReceiver(r, $0) })) { label }
-                    .disabled(on && chosen.count == 1)   // keep one receiver playing
+                let isOn: Binding<Bool> = Binding(get: { on }, set: { setReceiver(r, $0) }), only: Bool = on && chosen.count == 1   // keep one receiver playing
+                if shown, let pairedRow {
+                    pairedRow(name, caption, AnyView(Toggle(name, isOn: isOn).labelsHidden().toggleStyle(.switch).controlSize(.mini).disabled(only)))
+                } else {
+                    Toggle(isOn: isOn) { label }.disabled(only)
+                }
             }
         }
         .contextMenu { if r.id == pairedId { Button("Unpair…") { confirmUnpair = true } } }
@@ -196,13 +202,9 @@ struct EtaPanel: View {
         Section("Receivers") {
             ForEach(rows, id: \.id) { r in
                 receiverRow(r, paired: pairedId)
-                if r.id == pairedId || r.name == shownName { outputs.padding(.leading, 16); underReceiver }
+                if r.id == pairedId || r.name == shownName { outputs.padding(.leading, 16) }
             }
             if rows.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
-            else if rows.count < 2 {
-                Text("Others show here once they are switched on")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
             Toggle(isOn: Binding(get: { p.status["auto_switch"] as? Bool ?? true }, set: { p.run("autoswitch \($0 ? "on" : "off")") })) {
                 Text("Move to another receiver by itself")
                 Text("When yours is gone. The other amp may be louder.").font(.caption).foregroundStyle(.secondary)
