@@ -4,7 +4,7 @@
         func ck(_ ok: Bool, line: Int = #line) { if !ok { fatalError("line \(line)") } }
         ck(EtaPanel.samples(20_000, 44_100) == 882 && EtaPanel.samples(20_000, 192_000) == 3840 && EtaPanel.samples(500_000, 768_000) == 384_000)
         // modes
-        ck(PlayMode.of(buffer: 5_000, cycle: 500, min: 500) == .quick && PlayMode.of(buffer: 20_000, cycle: 500, min: 500) == .everyday && PlayMode.of(buffer: 500_000, cycle: 1_000, min: 500) == .safest)
+        ck(PlayMode.of(buffer: 5_000, cycle: 500, min: 500) == .quick && PlayMode.of(buffer: 20_000, cycle: 500, min: 500) == .everyday && PlayMode.of(buffer: 500_000, cycle: 1_000, min: 500) == .smooth)
         ck(PlayMode.of(buffer: 20_000, cycle: 1_000, min: 500) == nil && PlayMode.of(buffer: 300_000, cycle: 4_000, min: 500) == nil)
         ck(PlayMode.quick.buffer(min: 10_000) == 10_000 && PlayMode.quick.buffer(min: 5_100) == 5_500 && PlayMode.of(buffer: 10_000, cycle: 500, min: 10_000) == .quick)
         ck(PlayMode.of(buffer: 20_000, cycle: 500, min: 20_000) == .everyday)
@@ -22,7 +22,7 @@
         }
         // blocks
         func b(_ us: Int, _ cycle: Int, _ m: PlayMode? = nil) -> [Int] { let b = Blocks(us: us, cycle: cycle, mode: m); return [b.count, b.per] }
-        ck(b(5_000, 500, .quick) == [10, 1] && b(20_000, 500, .everyday) == [20, 2] && b(500_000, 1_000, .safest) == [50, 10])
+        ck(b(5_000, 500, .quick) == [10, 1] && b(20_000, 500, .everyday) == [20, 2] && b(500_000, 1_000, .smooth) == [50, 10])
         ck(b(300_000, 4_000) == [25, 3] && b(101_000, 1_000) == [34, 3] && b(1_000, 500) == [2, 1] && b(400, 500) == [1, 1])
         ck(!Blocks(us: 5_000, cycle: 3_000, mode: nil).even && b(5_000, 3_000) == [2, 1])
         for us in stride(from: 350, through: 500_000, by: 350) { for c in EtaPanel.cycles.map(\.0) { let n = b(us, c)[0]; ck(n >= 1 && n <= 51) } }
@@ -79,7 +79,7 @@
         ck(usb(0, false, buffer: 20).isEmpty && panel([:]).usbRows.isEmpty)
         // the picture of network, memory and USB
         // the slider: dropped past the middle, the knob goes to the next name, and never past the ends
-        ck([-50, 0, 49, 51, 149, 151, 900].map { ModeSlider.at($0, 100) } == [.quick, .quick, .quick, .everyday, .everyday, .safest, .safest])
+        ck([-50, 0, 49, 51, 149, 151, 900].map { ModeSlider.at($0, 100) } == [.quick, .quick, .quick, .everyday, .everyday, .smooth, .smooth])
         // the picture: the whole buffer up to 64 pieces
         ck(Fit(buffer: 20_000, cycle: 500, usb: 1000).window == 20_000 && Fit(buffer: 50_000, cycle: 500, usb: 1000).window == 32_000)
         func clash(_ b: Int, _ c: Int, _ u: Int) -> String { (Fit(buffer: b, cycle: c, usb: u).problem ?? "fits").components(separatedBy: ".")[0] }
@@ -99,14 +99,14 @@
         d.update(key: "b", playing: true, count: 10, now: 48); ck(d.recent(48) == true)
         d.update(key: "b", playing: false, count: 0, now: 49); ck(d.recent(49) == nil)
         // the coloured line
-        func t(_ st: [String: Any], _ recent: Bool? = nil, wifi: Bool? = true, safest: Bool = false) -> String {
-            let x = Tell.of(["ok": true, "paired": true].merging(st) { $1 }, recent: recent, wifi: wifi, safest: safest); return "\(x.kind) \(x.title): \(x.text)"
+        func t(_ st: [String: Any], _ recent: Bool? = nil, wifi: Bool? = true, smooth: Bool = false) -> String {
+            let x = Tell.of(["ok": true, "paired": true].merging(st) { $1 }, recent: recent, wifi: wifi, smooth: smooth); return "\(x.kind) \(x.title): \(x.text)"
         }
         let play: [String: Any] = ["state": "STREAMING", "rx": ["output_running": true]]
         ck(t(play) == "good Playing well: No dropouts" && t(play, false) == "good Playing well: No new dropouts")
-        ck(t(play, true) == "bad The sound dropped out: Try Safest, or plug in the cable")
-        ck(t(play, true, wifi: false) == "bad The sound dropped out: Try Safest" && t(play, true, safest: true) == "bad The sound dropped out: Plug in the cable")
-        ck(t(play, true, wifi: false, safest: true) == "bad The sound dropped out: The network may be busy" && t(play, true, wifi: nil, safest: true).hasSuffix("busy"))
+        ck(t(play, true) == "bad The sound dropped out: Try Smooth, or plug in the cable")
+        ck(t(play, true, wifi: false) == "bad The sound dropped out: Try Smooth" && t(play, true, smooth: true) == "bad The sound dropped out: Plug in the cable")
+        ck(t(play, true, wifi: false, smooth: true) == "bad The sound dropped out: The network may be busy" && t(play, true, wifi: nil, smooth: true).hasSuffix("busy"))
         ck(t(["state": "READY"]) == "ready Ready: Press play" && t(["state": "FAULT"]).hasPrefix("bad The receiver is gone") && t(["paired": false]).hasPrefix("ready No receiver"))
         ck(t(["state": "FAULT", "update": ["state": "restarting"]]).hasPrefix("ready Updating") && t(["state": "READY", "update": ["state": "done"]]).hasPrefix("ready Ready"))
         ck(t(["state": "STREAMING"]).hasPrefix("ready Starting") && t(["ok": false, "error": "x"]) == "bad ETA isn't running: x" && t(["sender_mode": "standby"]).hasPrefix("ready Standby"))
