@@ -205,17 +205,35 @@ int main(int argc, char **argv)
         from = report(from, n, !mode);
     }
     if (!mode) for (int i = 0; i < ne && i < 4000; i++) printf("%9.1f ms %s %u\n", (E[i].t - t0) / 1e6, E[i].what, E[i].gen);
-    /* A dropout just after the music began: the receiver still holds our stream, so a new one opens at once,
-     * not after the 1.5 s that protect another sender's music. */
-    lseek(fileno(f), 0, SEEK_SET); r.n = 1; r.fd[0] = dup(fileno(f));
-    assert(!play_start(&r, &err));
-    ms(300);
-    pthread_mutex_lock(&mu); deaf = true; pthread_mutex_unlock(&mu);
-    ms(650);
-    pthread_mutex_lock(&mu); deaf = false; bool held = rx.open; uint16_t was = rx.gen; pthread_mutex_unlock(&mu);
-    int back = 0; while (back < 1500 && rx.gen == was) { ms(5); back += 5; }
-    if (!held || back > 200) { bad++; printf("FAULT after a dropout: a new stream after %d ms (held %d)\n", back, held); }
-    else printf("ok   after a dropout: a new stream after %d ms\n", back);
+    /* A dropout in a song: the receiver still holds our stream, so a new one opens at once, not after the 1.5 s that protect
+     * another sender's music. It begins at position 0 and keeps the time: a receiver drops what is far ahead, and stays silent.
+     * The second time the ring is shorter than what has played, as after 5 s of a 192 kHz song: the start is no longer in it. */
+    for (int t = 0; t < 2; t++) {
+        W.shm->ring_bytes = t ? RATE * 6 / 2 : ETA_SHM_RING_BYTES;
+        lseek(fileno(f), 0, SEEK_SET); r.n = 1; r.fd[0] = dup(fileno(f));
+        assert(!play_start(&r, &err));
+        ms(300);
+        pthread_mutex_lock(&mu); deaf = true; pthread_mutex_unlock(&mu);
+        ms(650);
+        pthread_mutex_lock(&mu); deaf = false; bool held = rx.open; uint16_t was = rx.gen; pthread_mutex_unlock(&mu);
+        int back = 0; while (back < 1500 && rx.gen == was) { ms(5); back += 5; }
+        if (!held || back > 200) { bad++; printf("FAULT after a dropout: a new stream after %d ms (held %d)\n", back, held); }
+        else printf("ok   after a dropout: a new stream after %d ms\n", back);
+        ms(400);
+        uint32_t end = atomic_load(&nk), a = end;
+        while (a && K[a - 1].gen == rx.gen) a--;
+        double ahead = 0;
+        for (uint32_t k = a; k < end; k++) ahead = fmax(ahead, (K[k].pos + K[k].n) * 1000.0 / RATE - (K[k].t - K[a].t) / 1e6);
+        if (a == end || rx.gen == was || K[a].pos || ahead > 60) { bad++; printf("FAULT the new stream begins at %.1f ms and gets %.1f ms ahead of the time\n", a < end ? K[a].pos * 1000.0 / RATE : -1, ahead); }
+        else printf("ok   the new stream begins at 0 and keeps the time: at most %.1f ms ahead\n", ahead);
+        char *js = control_status_json(), *lv = js ? strstr(js, "\"level_ms\":") : NULL;   /* what the clock follows: wrong, it drives the speed to its limit */
+        double level = lv ? atof(lv + 11) : -1;
+        if (level < 1 || level > 60) { bad++; printf("FAULT the clock takes the receiver's level for %.1f ms\n", level); }
+        else printf("ok   the clock sees the receiver's level: %.1f ms\n", level);
+        free(js);
+        play_stop();
+        for (int i = 0; i < 600 && play_active(); i++) ms(10);
+    }
     int stray = 0; for (int i = 0; i < ne && i < 4000; i++) stray += E[i].what[0] == 'A';
     printf("RESULT %u faults; %u packets, %d after CLOSE; late cycles %llu, underruns %llu, gaps %llu, receiver dry %d (%d times with music still to come); sent ahead of time in the first 5 ms: at most %.1f ms\n", bad, nk, stray, (unsigned long long)W.late_cycles, (unsigned long long)W.underruns, (unsigned long long)W.gaps, rx.dry, late, most_lead);
     char rm[64]; const char *left[] = { "cycle_us", "peer", "caps", "clock", "known", "device_id" }; for (int i = 0; i < 6; i++) { snprintf(rm, sizeof rm, "%s/%s", dir, left[i]); unlink(rm); } rmdir(dir);
