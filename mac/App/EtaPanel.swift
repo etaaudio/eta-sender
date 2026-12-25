@@ -500,6 +500,7 @@ enum Tone {   // dark enough for white text on them
 struct Tell: Equatable {
     enum Kind { case good, bad, ready }
     var kind: Kind, title: String, text: String
+    var quiet = false   // nothing to do: the colour of the lines says enough
 
     static func of(_ st: [String: Any], recent: Bool?, wifi: Bool?, smooth: Bool) -> Tell {
         if st["ok"] as? Bool == false { return Tell(kind: .bad, title: "ETA isn't running", text: st["error"] as? String ?? "") }
@@ -512,11 +513,11 @@ struct Tell: Equatable {
                 let tips = [smooth ? nil : "try Smooth", wifi == true ? "plug in the cable" : nil].compactMap { $0 }.joined(separator: ", or ")
                 return Tell(kind: .bad, title: "The sound dropped out", text: tips.isEmpty ? "The network may be busy" : tips.prefix(1).uppercased() + tips.dropFirst())
             }
-            return Tell(kind: .good, title: "Playing well", text: recent == nil ? "No dropouts" : "No new dropouts")
-        case "STREAMING", "PROBING", "OPENING": return Tell(kind: .ready, title: "Starting", text: "The music is on its way")
+            return Tell(kind: .good, title: "Playing well", text: recent == nil ? "No dropouts" : "No new dropouts", quiet: true)
+        case "STREAMING", "PROBING", "OPENING": return Tell(kind: .ready, title: "Starting", text: "The music is on its way", quiet: true)
         case "DISCOVERING": return Tell(kind: .bad, title: "Looking for the receiver", text: "Is it switched on?")
         case "FAULT": return Tell(kind: .bad, title: "The receiver is gone", text: "Check its power and network")
-        default: return Tell(kind: .ready, title: "Ready", text: "Press play")
+        default: return Tell(kind: .ready, title: "Ready", text: "Press play", quiet: true)
         }
     }
 }
@@ -729,19 +730,21 @@ struct ReceiverCard: View {
 
     @Environment(\.colorScheme) private var scheme
     var tone: Color { switch tell.kind { case .good: .green; case .bad: .orange; case .ready: .blue } }
-    var icon: String { switch tell.kind { case .good: "checkmark.circle"; case .bad: "exclamationmark.triangle"; case .ready: "play.circle" } }
+    var icon: String { switch tell.kind { case .good: "checkmark.circle"; case .bad: "exclamationmark.triangle"; case .ready: "info.circle" } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 12) {
-                Image(systemName: icon).symbolVariant(.fill).font(.system(size: 28)).symbolRenderingMode(.palette).foregroundStyle(.white, tone.gradient)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(tell.title).font(.title3.weight(.semibold))
-                    Text(tell.text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !tell.quiet {
+                HStack(spacing: 12) {
+                    Image(systemName: icon).symbolVariant(.fill).font(.system(size: 28)).symbolRenderingMode(.palette).foregroundStyle(.white, tone.gradient)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(tell.title).font(.title3.weight(.semibold))
+                        Text(tell.text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
+                .accessibilityElement(children: .combine)
             }
-            .accessibilityElement(children: .combine)
 
             HStack(alignment: .top, spacing: 0) {
                 stop("laptopcomputer", Tone.blue, "Your Mac", Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "")
@@ -749,7 +752,7 @@ struct ReceiverCard: View {
                 chooser("receiver", receivers, stop("cpu", Tone.purple, name + more(receivers), path, menu: !receivers.isEmpty))
                 line
                 chooser("DAC", dacs, stop("speaker.wave.2", Tone.green, (dac.isEmpty ? "DAC" : dac) + more(dacs), rate, menu: !dacs.isEmpty))
-            }
+            }.help(tell.title + ": " + tell.text).accessibilityElement(children: .contain).accessibilityLabel(tell.title + ". " + tell.text)
 
             VStack(alignment: .leading, spacing: 12) {
                 if sidebar { Text("Play Mode").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, -4) }
