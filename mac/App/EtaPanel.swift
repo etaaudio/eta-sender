@@ -20,7 +20,7 @@ struct EtaPanel: View {
 
     static let cycles: [(Int, String)] = [(125, "125 µs: for buffers under 1 ms"), (250, "250 µs: steadiest wired"), (500, "500 µs: default"), (1000, "1 ms"),
                                           (2000, "2 ms: lighter load"), (3000, "3 ms"), (4000, "4 ms: Wi-Fi")]
-    /// us; those the receiver can't do are left out, and the line below the picture says so: under 10 ms they show only when the receiver offers them (eta-tui's BUFFERS)
+    /// us; those the receiver can't do are left out: under 10 ms they show only when the receiver offers them (eta-tui's BUFFERS)
     static let buffers: [(Int, String)] = [(350, "0.35 ms: may click"), (400, "0.4 ms: may click"), (500, "0.5 ms: may click"), (750, "0.75 ms: may click"), (1_000, "1 ms: may click"),
                                            (1_500, "1.5 ms: may click"), (2_000, "2 ms: may click"),
                                            (3_000, "3 ms: may click"), (5_000, "5 ms: may click"), (6_000, "6 ms: may click"),
@@ -285,14 +285,13 @@ struct EtaPanel: View {
     /// The picture is shown, and its rows are the menus of the buffer, the send cycle and the USB cycle.
     var pictured: Bool { readings && (usbUs > 0 || minUs < 10_000) }
     @ViewBuilder var readingRows: some View {
-        Toggle(isOn: $readings) { SettingLabel(name: "Readings and USB cycle", icon: "gauge.with.needle", color: .gray, about: "The receiver's own counts, and the sizes to try") }
+        Toggle(isOn: $readings) { SettingLabel(name: "Readings and USB cycle", icon: "gauge.with.needle", color: .gray) }
         if readings {
             if pictured {
                 PathPicture(fit: Fit(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, usb: usbUs), level: n("level_ms").map { $0 * 1000 } ?? 0,
                             cycles: Values(rows: cycleRows, now: cycleUs, set: setCycle),
                             buffers: Values(rows: bufferRows, now: bufferUs, set: setBuffer),
                             usbs: Values(rows: usbRows.map { ($0.us, $0.name) }, now: usbAuto ? 0 : usbUs) { p.run(usbCommand($0)) })
-                Text("Sizes that don't fit the others are left out. A change stops the music for a moment." + (usbUs > 0 ? " USB is automatic again when the receiver restarts." : "")).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
             if counts.isEmpty && !pictured { Text("This receiver has none. Lyte OS and βETA OS do.").font(.caption).foregroundStyle(.secondary) }
         }
@@ -306,7 +305,7 @@ struct EtaPanel: View {
             Reading(icon: "waveform.path.ecg", name: "Dropouts", value: gaps + dry == 0 ? "None" : "\(gaps + dry)", note: "\(gaps) gap\(gaps == 1 ? "" : "s"), \(dry) dry, \(late) late", kind: gaps + dry == 0 ? .good : .bad),
             Reading(icon: "metronome", name: "Clock", value: ppm.map { String(format: "%+.1f ppm", $0) } ?? "—", note: ppm == nil ? "" : off ? "Far off the DAC's" : "In step with the DAC", kind: ppm == nil ? .ready : off ? .bad : .good),
             Reading(icon: "drop.halffull", name: "Buffer", value: level > 0 ? String(format: "%.1f ms", level) : "—", note: level > 0 ? String(format: "of %g ms", Double(bufferUs) / 1000) + (rate.map { ", \(Self.samples(bufferUs, $0)) samples" } ?? "") : "Nothing is playing", kind: .ready)]
-        if readings { all += counts.map { Reading(icon: $0.name == "Interrupts" ? "bolt" : "cpu", name: $0.name, value: $0.value, note: "on the receiver", kind: .ready) } }
+        if readings { all += counts.map { Reading(icon: $0.name == "Interrupts" ? "bolt" : "cpu", name: $0.name, value: $0.value, note: "", kind: .ready) } }
         return all
     }
 
@@ -324,8 +323,8 @@ struct EtaPanel: View {
     }
 
     /// One setting: a coloured icon, what it is and does now, and its menu.
-    func setting(_ name: String, _ icon: String, _ color: Color, _ about: String, _ now: Binding<String>, _ all: [(String, String)]) -> some View {
-        let label = SettingLabel(name: name, icon: icon, color: color, about: about)
+    func setting(_ name: String, _ icon: String, _ color: Color, _ now: Binding<String>, _ all: [(String, String)]) -> some View {
+        let label = SettingLabel(name: name, icon: icon, color: color)
         return apart(Picker(selection: now) { ForEach(all, id: \.0) { Text($0.1).tag($0.0) } } label: { label }, all.first { $0.0 == now.wrappedValue }?.1 ?? now.wrappedValue, label)
     }
 
@@ -338,20 +337,16 @@ struct EtaPanel: View {
                 ForEach(cycleRows, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
             }, cycleRows.first { $0.0 == cycleUs }.map { size($0.0, $0.1) } ?? "—", Text("Send cycle"))
         }
-        let block = Blocks(us: bufferUs, cycle: cycleUs, mode: mode)
-        if block.per > 1 { Text("Each block above is \(block.name).").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 8, alignment: .top)], spacing: 8) { ForEach(tiles) { ReadingTile(r: $0) } }.padding(.vertical, 4)
-        setting("DSD", "waveform", Tone.purple, ["native": "Always native", "dop": "Always packed as PCM"][s("dsd")] ?? "Native if the DAC takes it",
-                Binding(get: { p.status["dsd"] as? String ?? "auto" }, set: { p.run("dsd \($0)") }), [("auto", "Auto"), ("native", "Native"), ("dop", "DoP")])
+        setting("DSD", "waveform", Tone.purple,  Binding(get: { p.status["dsd"] as? String ?? "auto" }, set: { p.run("dsd \($0)") }), [("auto", "Auto"), ("native", "Native"), ("dop", "DoP")])
         let ifs = p.interfaces["interfaces"] as? [[String: Any]] ?? []
         let path = p.interfaces["mode"] as? String ?? "auto"
-        setting("Network", "network", Tone.blue, path == "auto" ? "Cable first" : "Only this one", Binding(get: { path }, set: { p.run("interface \($0)") }),
+        setting("Network", "network", Tone.blue, Binding(get: { path }, set: { p.run("interface \($0)") }),
                 [("auto", "Auto")] + ifs.map { f in
                     let name = f["name"] as? String ?? "?"
                     return (name, "\(f["label"] as? String ?? name) (\(name))\(f["link"] as? Bool == true ? "" : ", no link")")
                 })
-        setting("Sender", "paperplane.fill", Tone.green, ["priority": "Starts at once, more CPU", "standby": "Sends nothing until you press play"][s("sender_mode")] ?? "Rests when silent",
-                Binding(get: { p.status["sender_mode"] as? String ?? "normal" }, set: { p.run("sender \($0)") }), [("priority", "Priority"), ("normal", "Normal"), ("standby", "Standby")])
+        setting("Sender", "paperplane.fill", Tone.green,  Binding(get: { p.status["sender_mode"] as? String ?? "normal" }, set: { p.run("sender \($0)") }), [("priority", "Priority"), ("normal", "Normal"), ("standby", "Standby")])
         readingRows
     }
 
@@ -370,7 +365,7 @@ struct EtaPanel: View {
     @ViewBuilder func expertRows(_ paired: Bool) -> some View {
         expert(paired)
         Toggle(isOn: Binding(get: { p.status["auto_switch"] as? Bool ?? true }, set: { p.run("autoswitch \($0 ? "on" : "off")") })) {
-            SettingLabel(name: "Move to another receiver", icon: "arrow.triangle.swap", color: .gray, about: "By itself, when yours is gone. The other amp may be louder.")
+            SettingLabel(name: "Move to another receiver", icon: "arrow.triangle.swap", color: .gray, about: "The other amp may be louder")
         }
     }
 
@@ -538,7 +533,7 @@ struct ReadingTile: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) { Image(systemName: r.icon); Text(r.name) }.font(.caption).lineLimit(1).foregroundStyle(color)
             Text(r.value).font(.title3.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-            Text(r.note).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true).fixedSize(horizontal: false, vertical: true)
+            if !r.note.isEmpty { Text(r.note).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true).fixedSize(horizontal: false, vertical: true) }
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(8)
         .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 10)).accessibilityElement(children: .combine)
@@ -546,11 +541,12 @@ struct ReadingTile: View {
 }
 
 struct SettingLabel: View {
-    let name: String, icon: String, color: Color, about: String
+    let name: String, icon: String, color: Color
+    var about = ""
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: icon).font(.system(size: 13)).foregroundStyle(.white).frame(width: 26, height: 26).background(color, in: RoundedRectangle(cornerRadius: 7))
-            VStack(alignment: .leading, spacing: 1) { Text(name); Text(about).font(.caption).foregroundStyle(.secondary).lineLimit(nil).fixedSize(horizontal: false, vertical: true) }
+            VStack(alignment: .leading, spacing: 1) { Text(name); if !about.isEmpty { Text(about).font(.caption).foregroundStyle(.secondary).lineLimit(nil).fixedSize(horizontal: false, vertical: true) } }
         }
     }
 }
@@ -578,11 +574,6 @@ struct Fit: Equatable {
     var memoryBad: Bool { buffer <= 3_000 }
     /// The time every row shows: the whole buffer, or its start where more than 64 pieces would turn into stripes.
     var window: Int { min(buffer, max(64 * min(cycle, usb > 0 ? usb : cycle), 2 * max(cycle, usb))) }
-    /// How the sizes compare: "40 sends fill the memory, and 20 USB pieces."
-    var ratio: String {
-        func n(_ us: Int) -> String { String(format: "%g", (Double(buffer) / Double(us) * 10).rounded() / 10) }
-        return "\(n(cycle)) sends fill the memory" + (usb > 0 ? ", or \(n(usb)) USB pieces." : ".")
-    }
     /// What clashes, the worst first; nil: nothing does. 3 ms: measured on a Pi 4 over the cable, 2 gaps in 20 s, and 35 with 2 ms.
     var problem: String? {
         if networkBad { return "Each send is over half the memory buffer. Pick a shorter send cycle or a bigger buffer." }
@@ -616,7 +607,7 @@ struct PathPicture: View {
             }
             if let p = fit.problem { Label(p, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             else { Label("These settings fit together", systemImage: "checkmark.circle").foregroundStyle(.green) }
-            Text(fit.ratio + (fit.window < fit.buffer ? " Each row shows the first \(ms(fit.window))." : " Each row is \(ms(fit.buffer)) long.") + " Memory shows how full it is now.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if fit.window < fit.buffer { Text("First \(ms(fit.window)) of \(ms(fit.buffer))").foregroundStyle(.secondary) }   // else the bars show all of it
         }.font(.caption).padding(.vertical, 4)
     }
 
