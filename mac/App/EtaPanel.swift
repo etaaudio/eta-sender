@@ -257,7 +257,7 @@ struct EtaPanel: View {
         }
         var rows: [(name: String, value: String)] = []
         if let n = v["interrupts/s"].flatMap({ Int($0) }) { rows.append(("Interrupts", "\(n) a second")) }
-        if let n = v["programs"].flatMap({ Int($0) }) { rows.append(("Programs running", "\(n)")) }
+        if let n = v["programs"].flatMap({ Int($0) }) { rows.append(("Programs", "\(n)")) }
         return rows
     }
     /// The USB cycle: how much sound the receiver hands to USB at a time, for those that can change it (revision 1.13). 0: automatic.
@@ -292,7 +292,7 @@ struct EtaPanel: View {
                             cycles: Values(rows: cycleRows, now: cycleUs, set: setCycle),
                             buffers: Values(rows: bufferRows, now: bufferUs, set: setBuffer),
                             usbs: Values(rows: usbRows.map { ($0.us, $0.name) }, now: usbAuto ? 0 : usbUs) { p.run(usbCommand($0)) })
-                Text("Click a value to change it. Sizes that don't fit the others are left out. A change stops the music for a moment." + (usbUs > 0 ? " USB is automatic again when the receiver restarts." : "")).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                Text("Sizes that don't fit the others are left out. A change stops the music for a moment." + (usbUs > 0 ? " USB is automatic again when the receiver restarts." : "")).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
             if counts.isEmpty && !pictured { Text("This receiver has none. Lyte OS and βETA OS do.").font(.caption).foregroundStyle(.secondary) }
         }
@@ -303,37 +303,44 @@ struct EtaPanel: View {
         let gaps = rx["gaps"] as? Int ?? 0, dry = rx["underruns"] as? Int ?? 0, late = p.status["late_cycles"] as? Int ?? 0, ppm = n("ppm"), level = n("level_ms") ?? 0
         let off = abs(ppm ?? 0) > 200   // no real DAC clock is further off
         var all = [
-            Reading(icon: "waveform.path.ecg", name: "Dropouts", value: gaps + dry == 0 ? "None" : "\(gaps + dry)", note: "\(gaps) gap\(gaps == 1 ? "" : "s"), \(dry) dry, \(late) sent late", kind: gaps + dry == 0 ? .good : .bad),
+            Reading(icon: "waveform.path.ecg", name: "Dropouts", value: gaps + dry == 0 ? "None" : "\(gaps + dry)", note: "\(gaps) gap\(gaps == 1 ? "" : "s"), \(dry) dry, \(late) late", kind: gaps + dry == 0 ? .good : .bad),
             Reading(icon: "metronome", name: "Clock", value: ppm.map { String(format: "%+.1f ppm", $0) } ?? "—", note: ppm == nil ? "" : off ? "Far off the DAC's" : "In step with the DAC", kind: ppm == nil ? .ready : off ? .bad : .good),
-            Reading(icon: "drop.halffull", name: "In the buffer", value: level > 0 ? String(format: "%.1f ms", level) : "—", note: level > 0 ? String(format: "of %g ms", Double(bufferUs) / 1000) : "Nothing is playing", kind: .ready)]
-        if let rate { all.append(Reading(icon: "square.stack.3d.up", name: "Buffer size", value: "\(Self.samples(bufferUs, rate)) samples", note: "at \(rateName)", kind: .ready)) }
+            Reading(icon: "drop.halffull", name: "Buffer", value: level > 0 ? String(format: "%.1f ms", level) : "—", note: level > 0 ? String(format: "of %g ms", Double(bufferUs) / 1000) + (rate.map { ", \(Self.samples(bufferUs, $0)) samples" } ?? "") : "Nothing is playing", kind: .ready)]
         if readings { all += counts.map { Reading(icon: $0.name == "Interrupts" ? "bolt" : "cpu", name: $0.name, value: $0.value, note: "on the receiver", kind: .ready) } }
         return all
     }
 
-    /// A form puts a picker's menu at the right edge by itself, a sidebar doesn't.
-    @ViewBuilder func apart(_ picker: some View, _ label: some View) -> some View {
-        if sidebar { HStack { label.layoutPriority(1); Spacer(minLength: 8); picker.labelsHidden().buttonStyle(.borderless) } } else { picker }
+    /// A form puts a picker's menu at the right edge by itself, a sidebar doesn't, and greys its value: there it is a menu with the value and arrows of our own.
+    @ViewBuilder func apart(_ picker: some View, _ now: String, _ label: some View) -> some View {
+        if sidebar {
+            HStack {
+                label.layoutPriority(1)
+                Spacer(minLength: 8)
+                Menu { picker.pickerStyle(.inline).labelsHidden() } label: {
+                    Value(text: now)
+                }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel(now)
+            }
+        } else { picker }
     }
 
     /// One setting: a coloured icon, what it is and does now, and its menu.
     func setting(_ name: String, _ icon: String, _ color: Color, _ about: String, _ now: Binding<String>, _ all: [(String, String)]) -> some View {
         let label = SettingLabel(name: name, icon: icon, color: color, about: about)
-        return apart(Picker(selection: now) { ForEach(all, id: \.0) { Text($0.1).tag($0.0) } } label: { label }, label)
+        return apart(Picker(selection: now) { ForEach(all, id: \.0) { Text($0.1).tag($0.0) } } label: { label }, all.first { $0.0 == now.wrappedValue }?.1 ?? now.wrappedValue, label)
     }
 
     @ViewBuilder func expert(_ paired: Bool) -> some View {
         if !pictured {
             apart(Picker("Receiver buffer", selection: Binding(get: { bufferUs }, set: setBuffer)) {
                 ForEach(bufferRows, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
-            }, Text("Receiver buffer")).disabled(!paired)
+            }, bufferRows.first { $0.0 == bufferUs }.map { size($0.0, $0.1) } ?? "—", Text("Receiver buffer")).disabled(!paired)
             apart(Picker("Send cycle", selection: Binding(get: { cycleUs }, set: setCycle)) {
                 ForEach(cycleRows, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
-            }, Text("Send cycle"))
+            }, cycleRows.first { $0.0 == cycleUs }.map { size($0.0, $0.1) } ?? "—", Text("Send cycle"))
         }
         let block = Blocks(us: bufferUs, cycle: cycleUs, mode: mode)
         if block.per > 1 { Text("Each block above is \(block.name).").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible())], spacing: 8) { ForEach(tiles) { ReadingTile(r: $0) } }.padding(.vertical, 4)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 8, alignment: .top)], spacing: 8) { ForEach(tiles) { ReadingTile(r: $0) } }.padding(.vertical, 4)
         setting("DSD", "waveform", Tone.purple, ["native": "Always native", "dop": "Always packed as PCM"][s("dsd")] ?? "Native if the DAC takes it",
                 Binding(get: { p.status["dsd"] as? String ?? "auto" }, set: { p.run("dsd \($0)") }), [("auto", "Auto"), ("native", "Native"), ("dop", "DoP")])
         let ifs = p.interfaces["interfaces"] as? [[String: Any]] ?? []
@@ -371,7 +378,7 @@ struct EtaPanel: View {
         Group {
             if sidebar {
                 VStack(spacing: 0) {
-                    List { sections }.listStyle(.sidebar).toggleStyle(Apart()).environment(\.defaultMinListRowHeight, 34)
+                    List { sections.lineLimit(nil) }.listStyle(.sidebar).toggleStyle(Apart()).environment(\.defaultMinListRowHeight, 34)
                         .environment(\.controlActiveState, .key)   // it plays on behind other windows, and must stay readable there
                     detailsButton
                 }
@@ -529,11 +536,11 @@ struct ReadingTile: View {
     var color: Color { switch r.kind { case .good: .green; case .bad: .orange; case .ready: .blue } }
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Label(r.name, systemImage: r.icon).font(.caption).foregroundStyle(color)
+            HStack(spacing: 4) { Image(systemName: r.icon); Text(r.name) }.font(.caption).lineLimit(1).foregroundStyle(color)
             Text(r.value).font(.title3.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-            Text(r.note).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+            Text(r.note).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true).fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading).padding(8)
         .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 10)).accessibilityElement(children: .combine)
     }
 }
@@ -543,7 +550,7 @@ struct SettingLabel: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: icon).font(.system(size: 13)).foregroundStyle(.white).frame(width: 26, height: 26).background(color, in: RoundedRectangle(cornerRadius: 7))
-            VStack(alignment: .leading, spacing: 1) { Text(name); Text(about).font(.caption).foregroundStyle(.secondary) }
+            VStack(alignment: .leading, spacing: 1) { Text(name); Text(about).font(.caption).foregroundStyle(.secondary).lineLimit(nil).fixedSize(horizontal: false, vertical: true) }
         }
     }
 }
@@ -569,8 +576,13 @@ struct Fit: Equatable {
     var networkBad: Bool { 2 * cycle > buffer }
     var usbBad: Bool { 2 * usb > buffer }
     var memoryBad: Bool { buffer <= 3_000 }
-    /// The time the two rows of pieces both show: enough to tell them apart, never more than the buffer.
-    var window: Int { min(buffer, max(40 * min(cycle, usb > 0 ? usb : cycle), 2 * max(cycle, usb))) }
+    /// The time every row shows: the whole buffer, or its start where more than 64 pieces would turn into stripes.
+    var window: Int { min(buffer, max(64 * min(cycle, usb > 0 ? usb : cycle), 2 * max(cycle, usb))) }
+    /// How the sizes compare: "40 sends fill the memory, and 20 USB pieces."
+    var ratio: String {
+        func n(_ us: Int) -> String { String(format: "%g", (Double(buffer) / Double(us) * 10).rounded() / 10) }
+        return "\(n(cycle)) sends fill the memory" + (usb > 0 ? ", or \(n(usb)) USB pieces." : ".")
+    }
     /// What clashes, the worst first; nil: nothing does. 3 ms: measured on a Pi 4 over the cable, 2 gaps in 20 s, and 35 with 2 ms.
     var problem: String? {
         if networkBad { return "Each send is over half the memory buffer. Pick a shorter send cycle or a bigger buffer." }
@@ -582,6 +594,12 @@ struct Fit: Equatable {
     }
 }
 
+/// A menu's value, with the arrows that say it can be changed.
+struct Value: View {
+    let text: String
+    var body: some View { HStack(spacing: 4) { Text(text).lineLimit(1).minimumScaleFactor(0.85); Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)) }.contentShape(Rectangle()) }
+}
+
 /// What a row of the picture can be set to, in us.
 struct Values { let rows: [(Int, String)], now: Int, set: (Int) -> Void }
 
@@ -591,14 +609,14 @@ struct PathPicture: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Grid(horizontalSpacing: 8, verticalSpacing: 8) {   // the sizes' column is as wide as the longest: "0.125 ms a piece" ran over the bars
+            VStack(spacing: 12) {   // each bar has the full width: beside the menus its pieces ran together
                 row("Network", "arrow.down.circle.fill", ms(fit.cycle) + " a send", fit.cycle, .blue, cycles, fit.networkBad || fit.buffer % fit.cycle != 0)
                 row("Memory", "memorychip", "\(ms(fit.buffer)) buffer", 0, .purple, buffers, fit.memoryBad)
                 if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb) + " a piece", fit.usb, .green, usbs, fit.usbBad || fit.buffer % fit.usb != 0) }
             }
             if let p = fit.problem { Label(p, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             else { Label("These settings fit together", systemImage: "checkmark.circle").foregroundStyle(.green) }
-            Text("Pieces are drawn over the same \(ms(fit.window)). Memory shows how full it is now.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(fit.ratio + (fit.window < fit.buffer ? " Each row shows the first \(ms(fit.window))." : " Each row is \(ms(fit.buffer)) long.") + " Memory shows how full it is now.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.font(.caption).padding(.vertical, 4)
     }
 
@@ -606,24 +624,27 @@ struct PathPicture: View {
 
     /// piece 0: one bar, as full as the memory is.
     func row(_ name: String, _ icon: String, _ size: String, _ piece: Int, _ color: Color, _ values: Values, _ bad: Bool) -> some View {
-        GridRow {
-            Label(name, systemImage: icon).frame(width: 82, alignment: .leading)
+        VStack(spacing: 5) {
+            HStack {
+                Label(name, systemImage: icon)
+                Spacer(minLength: 8)
+                Menu {
+                    Picker(name, selection: Binding(get: { values.now }, set: values.set)) { ForEach(values.rows, id: \.0) { Text($0.1).tag($0.0) } }.pickerStyle(.inline).labelsHidden()
+                } label: { Value(text: size) }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("\(name), \(size)")
+            }.font(.body)
             Canvas { g, s in
                 let c = bad ? Color.orange : color
                 func bar(_ x: CGFloat, _ w: CGFloat, _ c: Color) { g.fill(Path(roundedRect: CGRect(x: x, y: 0, width: Swift.max(1, w), height: s.height), cornerRadius: 2.5), with: .color(c)) }
                 if piece == 0 {
                     bar(0, s.width, c.opacity(0.25))
-                    if level > 0 { bar(0, s.width * Swift.min(1, level / Double(fit.buffer)), c) }
+                    if level > 0 { bar(0, s.width * Swift.min(1, level / Double(fit.window)), c) }
                 } else {
                     let w = s.width * CGFloat(piece) / CGFloat(fit.window), gap = Swift.min(2, w / 3)
                     var x: CGFloat = 0
                     while x < s.width - 0.5 { bar(x, Swift.min(w, s.width - x) - gap, c); x += w }
                 }
-            }.frame(height: 18).accessibilityHidden(true)
-            Menu {
-                Picker(name, selection: Binding(get: { values.now }, set: values.set)) { ForEach(values.rows, id: \.0) { Text($0.1).tag($0.0) } }.pickerStyle(.inline).labelsHidden()
-            } label: { Text(size).monospacedDigit() }
-                .fixedSize().gridColumnAlignment(.trailing).accessibilityLabel("\(name), \(size)")
+            }.frame(height: 22).accessibilityHidden(true)
         }
     }
 }
