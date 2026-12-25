@@ -130,6 +130,20 @@ static uint32_t report(uint32_t from, uint32_t total, bool print)   /* streams f
     return end;
 }
 static void ms(int n) { usleep((useconds_t)n * 1000); }
+/* wait, and watch the position shown: it goes on with the time or stands still, and never jumps */
+static double shown; static uint64_t shown_at; static int jumps, shown_song;
+static void watch(int msec)
+{
+    for (uint64_t end = etad_now_ns() + (uint64_t)msec * 1000000; etad_now_ns() < end; ms(5)) {
+        play_status z; play_info(&z);
+        uint64_t now = etad_now_ns();
+        if (!z.active) return;
+        double d = z.position_s - shown;
+        if (shown_at && z.index == shown_song && (d < -0.1 || d > (double)(now - shown_at) / 1e9 + 0.1)) { if (jumps++ < 5) printf("FAIL the position jumps from %.3f to %.3f s\n", shown, z.position_s); }
+        shown = z.position_s; shown_at = now; shown_song = z.index;
+    }
+}
+
 int main(int argc, char **argv)
 {
     static char *def[] = { "", "/tmp/eta-test-notes.log", "500", "2" };
@@ -174,14 +188,14 @@ int main(int argc, char **argv)
         if (mode == 2) { r.n = 2; strcpy(r.name[1], "notes 2"); for (int t = 0; t < 2; t++) { lseek(fileno(two[t]), 0, SEEK_SET); r.fd[t] = dup(fileno(two[t])); } }
         else r.fd[0] = dup(fileno(f));
         assert(!play_start(&r, &err));
-        int k = 0;
+        int k = 0; shown_at = 0;
         if (!mode) printf("--- a pause after each note, %d ms long, cycle %s us\n", gap, argv[2]);
         while (play_active() && k < 60) {
             if (mode) { play_status z; play_info(&z); double left = z.duration_s - z.position_s;   /* every third pause falls in a song's last 50 ms */
-                if (k % 3 == 2 && left > 0.06 && left < 1) ms((int)(left * 1000) - (int)(random() % 45)); else ms(20 + (int)(random() % 400)); } else ms(600);
+                if (k % 3 == 2 && left > 0.06 && left < 1) watch((int)(left * 1000) - (int)(random() % 45)); else watch(20 + (int)(random() % 400)); } else watch(600);
             if (!play_active()) break;
             play_pause(); note("pause", 0);
-            ms(mode ? (int)(random() % 3 ? random() % 60 : random() % 600) : gap);
+            watch(mode ? (int)(random() % 3 ? random() % 60 : random() % 600) : gap);
             play_resume(); note("resume", 0); k++;
         }
         for (int i = 0; i < 600 && play_active(); i++) ms(10);
@@ -192,6 +206,6 @@ int main(int argc, char **argv)
     int stray = 0; for (int i = 0; i < ne && i < 4000; i++) stray += E[i].what[0] == 'A';
     printf("RESULT %u faults; %u packets, %d after CLOSE; late cycles %llu, underruns %llu, gaps %llu, receiver dry %d (%d times with music still to come); sent ahead of time in the first 5 ms: at most %.1f ms\n", bad, nk, stray, (unsigned long long)W.late_cycles, (unsigned long long)W.underruns, (unsigned long long)W.gaps, rx.dry, late, most_lead);
     char rm[64]; const char *left[] = { "cycle_us", "peer", "caps", "clock", "known", "device_id" }; for (int i = 0; i < 6; i++) { snprintf(rm, sizeof rm, "%s/%s", dir, left[i]); unlink(rm); } rmdir(dir);
-    if (!bad) puts("ok   ETA Player's pauses, resumes and song changes: every frame of the music is sent");
-    return bad != 0;
+    if (!bad && !jumps) puts("ok   ETA Player's pauses, resumes and song changes: every frame of the music is sent");
+    return bad || jumps;
 }

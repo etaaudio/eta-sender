@@ -38,7 +38,7 @@ static struct {
     eta_ts ts;
     eta_format fill_fmt;
     uint64_t total, limit;         /* frames written in all; --seconds (0 = none) */
-    uint64_t seg_pos0;             /* stream position where the current track began (for its position) */
+    uint64_t seg_pos0;             /* stream position where the current track began (for its position); UINT64_MAX until its stream starts */
     uint64_t pos_base;             /* the track frame at seg_pos0 (non-zero after a seek or a pause) */
     pthread_mutex_t mu;            /* name, index, lengths for status */
     char name[128];
@@ -145,6 +145,7 @@ static bool open_track(int i)
     P.tframes = frames;
     P.tpos = 0;
     P.pos_base = 0;
+    P.seg_pos0 = UINT64_MAX;       /* the stream before counts for nothing here */
     snprintf(P.name, sizeof P.name, "%s", P.r.name[i]);
     pthread_mutex_unlock(&P.mu);
     fprintf(stderr, "etad: play %d/%d: %s (format %u, %u Hz, %.1f s)\n", i + 1, P.r.n, P.r.name[i], phys, rate,
@@ -260,6 +261,7 @@ static int segment(bool reopen)
     }
     uint32_t rf = s->ring_frames, rate = s->rate, ahead = rate * ETA_TARGET_MS / 1000;
     pthread_mutex_lock(&P.mu);
+    atomic_store_explicit(&s->read_pos, 0, memory_order_release);   /* the last stream's, or the position shown would jump */
     P.seg_pos0 = 0;
     pthread_mutex_unlock(&P.mu);
     uint64_t wp = fill(0, ahead), end = wp < ahead ? wp : 0;   /* write ahead before the first anchor */
@@ -319,7 +321,7 @@ static int segment(bool reopen)
             unsent -= in;
         }
         uint64_t back = unsent <= P.tpos ? P.tpos - unsent : 0;
-        if (P.d && !dec_seek(P.d, back)) { P.tpos = back; pthread_mutex_lock(&P.mu); P.pos_base = back; pthread_mutex_unlock(&P.mu); }
+        if (P.d && !dec_seek(P.d, back)) { P.tpos = back; pthread_mutex_lock(&P.mu); P.pos_base = back; P.seg_pos0 = UINT64_MAX; pthread_mutex_unlock(&P.mu); }
     }
     return why;
 }
@@ -337,7 +339,7 @@ static void *thread_main(void *arg)
         if (ms >= 0 && P.d) {   /* go there in this track: a new stream starts at that frame */
             uint64_t f = (uint64_t)ms * P.trate / 1000;
             if (P.tframes && f >= P.tframes) f = P.tframes - 1;
-            if (!dec_seek(P.d, f)) { P.tpos = f; pthread_mutex_lock(&P.mu); P.pos_base = f; pthread_mutex_unlock(&P.mu); }
+            if (!dec_seek(P.d, f)) { P.tpos = f; pthread_mutex_lock(&P.mu); P.pos_base = f; P.seg_pos0 = UINT64_MAX; pthread_mutex_unlock(&P.mu); }
         }
         P.phys = P.r.file ? P.tphys : P.r.phys;
         P.rate = P.r.file ? P.trate : P.r.rate;
@@ -394,6 +396,8 @@ int play_start(const play_req *r, const char **err)
     P.d = NULL;
     P.total = 0;
     P.last_pos = 0;
+    P.pos_base = 0;
+    P.seg_pos0 = UINT64_MAX;
     P.limit = 0;
     *err = NULL;
     if (!r->file) {
