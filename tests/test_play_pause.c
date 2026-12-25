@@ -88,7 +88,7 @@ int main(void)
         while (quiet < got && heard[got - 1 - quiet] == 0) quiet++;
         for (uint32_t i = 1; i < got; i++) most = fmaxf(most, fabsf(heard[i] - heard[i - 1]));
         assert(got > RATE_ / 5 && fabsf(heard[got - 1]) < 0.005f && most < 0.02f);   /* the wave's own steps: 0.014; a dead stop: up to 0.49 */
-        from += (uint32_t)atomic_load(&W.shm->stream_base);   /* the track frame the stream began at */
+        assert(atomic_load(&W.shm->stream_base) == 0);   /* it began at the first frame, 5 ms after it was asked: nothing is cut off */
         assert(fabsf(heard[0] - value(from)) < 1e-4f && fabsf(heard[100] - value(from + 100)) < 1e-4f);
         assert(P.pos_base >= from + got - quiet && P.pos_base <= from + got);   /* it goes on right after the fade */
         from = (uint32_t)P.pos_base;

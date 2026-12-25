@@ -32,6 +32,8 @@ static struct {
     uint32_t tdsd;                 /* a DSD track: its DSD rate; 0 for PCM */
     bool tdop;                     /* that DSD track goes as DoP */
     uint64_t tframes, tpos;        /* its length; frames read from it so far */
+    int last;                      /* the track read before it, to its end: last_pos frames */
+    uint64_t last_pos;
     uint32_t phys, rate;           /* the stream's format (a segment: tracks in one format, gapless) */
     eta_ts ts;
     eta_format fill_fmt;
@@ -181,6 +183,8 @@ static uint32_t fill(uint64_t pos, uint32_t n)
             done += got;
             if (got < k) {   /* end of this track: on to the next, in this stream if the format matches */
                 int next = P.idx + 1;
+                P.last = P.idx;
+                P.last_pos = P.tpos;
                 if (!open_from(next, 1)) { dec_close(P.d); P.d = NULL; P.idx = P.r.n; break; }
                 if (P.tphys != P.phys || P.trate != P.rate) break;   /* a new stream for it */
                 pthread_mutex_lock(&P.mu);
@@ -221,7 +225,7 @@ static void publish_format(void)
 }
 
 /* A pause, a stop or a skip cuts the music: fade what the sender hasn't taken yet and wait until that is sent.
- * Returns the position after the fade, or wp unchanged where nothing is faded (DSD, the test signal, the last moments). */
+ * Returns the position after the fade (or as far as it was sent), or wp unchanged where nothing is faded (DSD, the test signal, the last moments). */
 static uint64_t fade_out(uint64_t wp, uint32_t rate)
 {
     eta_shm *s = W.shm;
@@ -235,7 +239,8 @@ static uint64_t fade_out(uint64_t wp, uint32_t rate)
         fade_frame(P.phys, f, f, i < n ? n - 1 - (uint32_t)i : 0, n);
     }
     for (int i = 0; i < 200 && link_streaming() && atomic_load_explicit(&s->read_pos, memory_order_acquire) < at + n; i++) nanosleep(&(struct timespec){ 0, 500000 }, NULL);
-    return at + n;
+    uint64_t sent = atomic_load_explicit(&s->read_pos, memory_order_acquire);
+    return sent < at + n ? sent : at + n;   /* the stream ended before the fade: what wasn't sent wasn't heard */
 }
 
 enum { SEG_END, SEG_STOP, SEG_PAUSE, SEG_SKIP, SEG_SEEK };
@@ -259,6 +264,11 @@ static int segment(bool reopen)
     pthread_mutex_unlock(&P.mu);
     uint64_t wp = fill(0, ahead), end = wp < ahead ? wp : 0;   /* write ahead before the first anchor */
     atomic_store_explicit(&s->write_pos, wp, memory_order_release);
+    atomic_store_explicit(&s->read_pos, 0, memory_order_release);   /* the last stream's: a short rest would look sent. The sender waits for the anchor */
+    /* The sending thread naps up to 20 ms between streams. The timeline starts once it is awake (its next cycle), or the
+     * start of every song and resume would be over before the first packet. */
+    uint64_t beat = atomic_load(&s->daemon_heartbeat);
+    for (int i = 0; i < 200 && atomic_load(&s->daemon_heartbeat) == beat; i++) nanosleep(&(struct timespec){ 0, 200000 }, NULL);
     eta_lap cur, next;
     int64_t ppb = atomic_load(&s->rate_offset_ppb);
     /* Laps of 250 ms (design: Timeline), not the ring length: the offset takes effect once per lap. */
@@ -299,19 +309,25 @@ static int segment(bool reopen)
         nanosleep(&t, NULL);
     }
     uint64_t heard = why == SEG_END ? wp : fade_out(wp, rate);
-    if (why == SEG_PAUSE && P.d) {   /* resume where the DAC stopped, not where decoding had got to */
-        uint64_t rp = heard < wp ? heard : atomic_load_explicit(&s->read_pos, memory_order_acquire), unsent = wp > rp ? wp - rp : 0;
-        uint64_t back = unsent <= P.tpos ? P.tpos - unsent : 0;
-        if (!dec_seek(P.d, back)) { P.tpos = back; pthread_mutex_lock(&P.mu); P.pos_base = back; pthread_mutex_unlock(&P.mu); }
-    }
     eta_lap none = { 0 };
-    eta_anchor_publish(&s->anchor, &none, 0);
+    eta_anchor_publish(&s->anchor, &none, 0);   /* before the file is looked up below: that can take a while on a busy Mac */
+    if (why == SEG_PAUSE && P.r.file) {   /* resume where the DAC stopped, not where decoding had got to */
+        uint64_t rp = heard < wp ? heard : atomic_load_explicit(&s->read_pos, memory_order_acquire), unsent = wp > rp ? wp - rp : 0;
+        uint64_t in = P.d ? P.tpos : 0;
+        if (unsent > in && P.last_pos && open_track(P.last)) {   /* that is in the track before, or decoding is past the last one */
+            P.tpos = P.last_pos;
+            unsent -= in;
+        }
+        uint64_t back = unsent <= P.tpos ? P.tpos - unsent : 0;
+        if (P.d && !dec_seek(P.d, back)) { P.tpos = back; pthread_mutex_lock(&P.mu); P.pos_base = back; pthread_mutex_unlock(&P.mu); }
+    }
     return why;
 }
 
 static void *thread_main(void *arg)
 {
     (void)arg;
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);   /* it writes 50 ms ahead; on a busy Mac a normal thread waited its turn longer than that */
     eta_shm *s = W.shm;
     bool reopen = false;
     if (P.r.file && !open_from(P.r.start, 1)) goto done;
@@ -377,6 +393,7 @@ int play_start(const play_req *r, const char **err)
     P.idx = 0;
     P.d = NULL;
     P.total = 0;
+    P.last_pos = 0;
     P.limit = 0;
     *err = NULL;
     if (!r->file) {

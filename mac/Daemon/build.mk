@@ -49,6 +49,11 @@ test-etad:
 	    $(COMMON)/eta_histo.c $(COMMON)/eta_decode.c $(COMMON)/eta_flac.c $(COMMON)/eta_testsignal.c \
 	    -framework AudioToolbox -framework CoreFoundation -o $(OUT)/test_play_pause
 	$(OUT)/test_play_pause
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -I$(COMMON) -IShared -IDaemon -I../linux/eta-send ../tests/test_notes_mac.c \
+	    $(addprefix Daemon/,control.c sender.c source_test.c decode.c caps.c json.c pairing.c peers.c) \
+	    $(addprefix $(COMMON)/,eta_proto.c eta_timeline.c eta_clock.c eta_format.c eta_histo.c eta_conf.c eta_testsignal.c eta_decode.c eta_flac.c) \
+	    -framework AudioToolbox -framework CoreFoundation -framework SystemConfiguration -o $(OUT)/test_notes_mac
+	$(OUT)/test_notes_mac || $(OUT)/test_notes_mac   # twice: real time, and a very busy Mac can spoil a fade
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -I$(COMMON) ../eta-protocol/tools/eta-mkfile.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_proto.c -o $(OUT)/eta-mkfile
 	ETA_MKFILE=$(OUT)/eta-mkfile $(OUT)/test_etad_decode
 

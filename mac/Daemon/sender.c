@@ -124,7 +124,8 @@ void sender_cycle(uint64_t now)
     int64_t target = eta_target_pos(&a, now, p.rate, &shm->timebase);
     if (target < 0) target = 0;
     if (!st.started) {   /* design: at stream open, read_pos = target_pos, stream_base = read_pos */
-        st.read_pos = (uint64_t)target;
+        /* ETA Player's timeline starts a moment before this cycle: from its first frame, so nothing is cut off a song */
+        st.read_pos = atomic_load_explicit(&shm->source_override, memory_order_relaxed) ? 0 : (uint64_t)target;
         atomic_store_explicit(&shm->stream_base, st.read_pos, memory_order_relaxed);
         atomic_store_explicit(&W.sent_wire_pos, 0, memory_order_relaxed);
         atomic_store_explicit(&W.started_epoch, p.epoch, memory_order_release);
