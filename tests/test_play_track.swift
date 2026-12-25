@@ -49,13 +49,14 @@
         ck(panel(["paired": false, "rx_outputs": [eitr, out("usb2", "Bifrost", false)]]).dacChoices.isEmpty)
         // the Pi's own counts
         func read(_ id: String) -> [String] { panel(["rx_outputs": [out(id, "Eitr 2", true)] + counts]).counts.map { "\($0.name): \($0.value)" } }
-        ck(read("interrupts/s:9,memory:87.1MB,programs:2,cores:5+1+0+1") == ["Interrupts: 9 a second", "Programs running: 2"])
+        ck(read("interrupts/s:9,memory:87.1MB,programs:2,cores:5+1+0+1") == ["Interrupts: 9 a second", "Programs: 2"])
         ck(read("hw:1,0").isEmpty && panel([:]).counts.isEmpty)
         // the experts' tiles
         func tile(_ st: [String: Any], _ i: Int) -> String { let r = panel(st).tiles[i]; return "\(r.value)|\(r.note)|\(r.kind)" }
-        ck(tile(["rx": ["gaps": 1, "underruns": 0]], 0) == "1|1 gap, 0 dry, 0 sent late|bad" && tile([:], 0) == "None|0 gaps, 0 dry, 0 sent late|good")
+        ck(tile(["rx": ["gaps": 1, "underruns": 0]], 0) == "1|1 gap, 0 dry, 0 late|bad" && tile([:], 0) == "None|0 gaps, 0 dry, 0 late|good")
         ck(tile(["ppm": -500.0], 1) == "-500.0 ppm|Far off the DAC's|bad" && tile(["ppm": -23.4], 1) == "-23.4 ppm|In step with the DAC|good" && tile([:], 1).hasSuffix("ready"))
         ck(tile(["level_ms": 19.8, "buffer_ms": 20], 2) == "19.8 ms|of 20 ms|ready" && tile([:], 2).hasPrefix("—"))
+        ck(tile(["level_ms": 19.8, "buffer_ms": 20, "rate": 44_100], 2) == "19.8 ms|of 20 ms, 882 samples|ready")
         // the USB cycle's menu: up to half the buffer, and none where the receiver offers none
         func usb(_ ms: Double, _ auto: Bool, buffer: Double) -> [String] {
             let x = panel(["usb_block_ms": ms, "usb_block_auto": auto, "buffer_ms": buffer]); return x.usbRows.map { "\($0.name): \(x.usbCommand($0.us))" }
@@ -77,6 +78,9 @@
         ck(most(10, buffer: 20) == "10 ms" && most(10, buffer: 15) == "5 ms" && most(5, buffer: 20) == "5 ms" && most(5, buffer: 10) == "5 ms" && most(5, buffer: 8) == "2 ms" && most(2, buffer: 20) == "2 ms")
         ck(usb(0, false, buffer: 20).isEmpty && panel([:]).usbRows.isEmpty)
         // the picture of network, memory and USB
+        // the picture: the whole buffer up to 64 pieces, and the ratio in words
+        ck(Fit(buffer: 20_000, cycle: 500, usb: 1000).ratio == "40 sends fill the memory, or 20 USB pieces." && Fit(buffer: 5000, cycle: 2000, usb: 0).ratio == "2.5 sends fill the memory.")
+        ck(Fit(buffer: 20_000, cycle: 500, usb: 1000).window == 20_000 && Fit(buffer: 50_000, cycle: 500, usb: 1000).window == 32_000)
         func clash(_ b: Int, _ c: Int, _ u: Int) -> String { (Fit(buffer: b, cycle: c, usb: u).problem ?? "fits").components(separatedBy: ".")[0] }
         ck(clash(20_000, 500, 2_000) == "fits" && clash(5_000, 500, 125) == "fits" && clash(500_000, 1_000, 0) == "fits")
         ck(clash(6_000, 4_000, 125).hasPrefix("Each send") && clash(3_000, 500, 2_000).hasPrefix("Each USB piece") && clash(3_000, 500, 125).hasPrefix("The memory"))
