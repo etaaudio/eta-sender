@@ -16,7 +16,9 @@ typedef struct {
     bool other;   /* another sender on this computer plays to it (ETA beside BAE Sender) */
     int taken;    /* times we took it from that one */
     uint16_t err;
+    uint8_t epoch;   /* 0: its id */
 } fake_rx;
+static int hellos;
 static bool music;   /* the computer plays something */
 static fake_rx R[4];
 static uint64_t T = 1000000000000ull;
@@ -45,6 +47,7 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
 {
     if (b[2] != ETA_VERSION || b[3] == 0) return;
     uint8_t type = b[3];
+    hellos += type == ETA_T_HELLO;
     for (int i = 0; i < 4; i++) {
         uint8_t mac[6] = { 2, 0, 0, 0, 0, R[i].mac };
         if (!R[i].on || R[i].ifi != ifi || (dst[0] != 0xff && memcmp(dst, mac, 6)) || nreply == 64) continue;
@@ -85,7 +88,7 @@ static void rx_says(int i, int type)
     memset(id, R[i].id, sizeof id);
     eta_put32(f + 1, 48000);
     eta_put32(f + 6, 44100);
-    eta_ctrl_begin(b, sizeof b, (uint8_t)type, R[i].id);
+    eta_ctrl_begin(b, sizeof b, (uint8_t)type, R[i].epoch ? R[i].epoch : R[i].id);
     if (type == ETA_T_CAPS) {
         eta_put16(p, 1500);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_VERSIONS, &v, 1);
@@ -178,6 +181,11 @@ static void cases(void)
 
     begin("the same card set up again: followed, nothing to tell", "");
     off(OLD); R[NEW].on = true; R[NEW].name = "Beta-OS"; run(3); ON("Beta-OS"); assert(!says_switched()[0]);
+
+    begin("two receiver programs at one address: no endless restarts, the one that came last plays; it stops: the other plays", "");
+    R[NEW].id = R[OLD].id; R[NEW].name = "Beta-OS"; R[NEW].epoch = 0x77; R[NEW].on = R[NEW].knows = true; run(5);
+    { int n = hellos; music = true; run(30); ON("Beta-OS"); assert(hellos - n < 5 && R[NEW].opens == 1 && R[NEW].playing); }
+    off(NEW); R[OLD].playing = false; run(8); ON("Beta-OS"); assert(R[OLD].playing);
 
     begin("the old one restarts within 45 s, another is there: stays with the old one", "");
     R[C].on = true; off(OLD); run(45); ON(""); R[OLD].on = true; run(3); ON("Beta-OS"); run(120); ON("Beta-OS"); assert(!says_switched()[0]);

@@ -34,6 +34,7 @@ static struct {
     _Atomic int pinned;               /* interface the peer answered on; -1 until then */
     uint16_t epoch, next_gen;
     bool have_peer_epoch;
+    epoch_watch ew;
     pair_rec pr;                      /* the paired receiver (SPEC 11.1): its DEVICE_ID, last MAC and interface */
     uint8_t devid[ETA_DEVID_LEN];     /* ours, sent in every HELLO */
     uint16_t peer_epoch;
@@ -102,6 +103,7 @@ typedef struct {
     /* members 1..: the session (member 0's is in c) */
     enum st st;
     bool paired, has_id, have_peer_epoch, status_armed, yielded;
+    epoch_watch ew;
     uint8_t mac[6], id[ETA_DEVID_LEN];
     int ifi;
     uint16_t peer_epoch, gen;
@@ -915,10 +917,12 @@ static void begin_streaming(uint64_t now)
 static bool new_epoch(uint16_t epoch)
 {
     bool changed = c.have_peer_epoch && epoch != c.peer_epoch;
+    uint16_t was = c.peer_epoch;
     c.have_peer_epoch = true;
     c.peer_epoch = epoch;
     if (changed) {
         fprintf(stderr, "etad: receiver restarted (new epoch)\n");
+        epoch_changed(&c.ew, was);
         c.max_packet = 0;
     }
     return changed;
@@ -1367,10 +1371,12 @@ static void move_member(member *m, int ifi, const uint8_t src[6], uint64_t now)
 static bool mnew_epoch(member *m, uint16_t epoch)
 {
     bool changed = m->have_peer_epoch && epoch != m->peer_epoch;
+    uint16_t was = m->peer_epoch;
     m->have_peer_epoch = true;
     m->peer_epoch = epoch;
     if (changed) {
         fprintf(stderr, "etad [%s]: receiver restarted (new epoch)\n", mname(m));
+        epoch_changed(&m->ew, was);
         m->max_packet = 0;
     }
     return changed;
@@ -1550,6 +1556,7 @@ static int member_of(int ifi, const eta_ctrl_hdr *h, const eta_tlv_index *t, con
 
 static void member_packet(member *m, const uint8_t *b, int len, const eta_ctrl_hdr *h, const eta_tlv_index *t, uint64_t now)
 {
+    if (epoch_stray(&m->ew, m->have_peer_epoch, m->peer_epoch, h->epoch, now, "etad")) return;
     switch (h->type) {
     case ETA_T_CAPS:
         if (t->v[ETA_TAG_VERSIONS] && t->v[ETA_TAG_NAME] && t->v[ETA_TAG_FORMATS] && t->v[ETA_TAG_MAX_PACKET] &&
@@ -1613,6 +1620,7 @@ static void on_packet(int ifi, const uint8_t *b, int len, const uint8_t src[6], 
         }
     }
     if (eta_ctrl_hdr_read(b, (size_t)len, &h) || eta_tlv_index_build(b, (size_t)len, &t) < 0) { c.dropped++; return; }
+    if (epoch_stray(&c.ew, c.have_peer_epoch, c.peer_epoch, h.epoch, now, "etad")) return;
     switch (h.type) {
     case ETA_T_CAPS:
         if (t.v[ETA_TAG_VERSIONS] && t.v[ETA_TAG_NAME] && t.v[ETA_TAG_FORMATS] && t.v[ETA_TAG_MAX_PACKET] &&
@@ -1890,7 +1898,7 @@ static void member_tick(member *m, uint64_t now, bool open)
     }
     bool live = m->st == READY || m->st == PROBING || m->st == OPENING || m->st == STREAMING || m->st == CLOSING;
     if (live && m->status_armed && now - m->last_status > ETA_STATUS_TIMEOUT_NS) {
-        fprintf(stderr, "etad [%s]: no STATUS for 500 ms\n", mname(m));
+        fprintf(stderr, "etad [%s]: no STATUS for 500 ms; last packet %llu ms ago\n", mname(m), (now - m->ew.heard) / MS);
         mleave(m, now, FAULT);
         m->next_hello = now;
     }
@@ -2070,7 +2078,7 @@ static void tick(void)
     }
     bool live = c.st == READY || c.st == PROBING || c.st == OPENING || c.st == STREAMING || c.st == CLOSING;
     if (live && c.status_armed && now - c.last_status > ETA_STATUS_TIMEOUT_NS) {
-        fprintf(stderr, "etad: no STATUS for 500 ms\n");
+        fprintf(stderr, "etad: no STATUS for 500 ms; last packet %llu ms ago\n", (now - c.ew.heard) / MS);
         if (ng == 1 && c.st == OPENING) try_failed(&c.trial);
         if (c.st == STREAMING) leave(now);
         go(FAULT);

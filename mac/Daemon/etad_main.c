@@ -5,6 +5,7 @@
 #include "etad.h"
 #include "eta_conf.h"
 #include "eta_xpc.h"
+#include "etad_log.h"
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <getopt.h>
@@ -181,6 +182,7 @@ static void drop_privileges(void)
 
 int main(int argc, char **argv)
 {
+    log_start();
     static const struct option o[] = {
         { "config", 1, 0, 'c' }, { "state-dir", 1, 0, 's' }, { "interface", 1, 0, 'i' }, { "foreground", 0, 0, 'f' }, { 0, 0, 0, 0 },
     };
