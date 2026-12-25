@@ -1,21 +1,52 @@
-// The settings panel's playback colours and sample counts: make -C mac test-panel
+// The panel's card: its modes, its coloured line, its blocks and its sample counts: make -C mac test-panel
 @main struct TestPlayTrack {
     static func main() {
         func ck(_ ok: Bool, line: Int = #line) { if !ok { fatalError("line \(line)") } }
-        ck(PlayTrack.forecast(20_000, 500) == 0 && PlayTrack.forecast(2_000, 500) == 3 && PlayTrack.forecast(2_000, 250) == 2)
-        ck(PlayTrack.forecast(500_000, 4000) == 0 && PlayTrack.forecast(350, 125) == 3 && PlayTrack.forecast(1_000, 1000) == 3)
-        ck(PlayTrack.forecast(12_000, 3000) == 1)   // between measured ones: 10 ms with 2 ms sends
-        var t = PlayTrack()
-        for s in 0...10 { t.update(key: "a", playing: true, count: 7, now: Double(s)) }
-        ck(t.level(2_000, 250) == 2)                // the start isn't counted; not 20 s yet: the forecast
-        for s in 11...23 { t.update(key: "a", playing: true, count: 7, now: Double(s)) }
-        ck(t.level(2_000, 250) == 0)                // 20 s clean: the receiver knows better
-        t.update(key: "a", playing: true, count: 8, now: 24); ck(t.level(2_000, 250) == 1)   // a gap shows at once
-        t.update(key: "a", playing: true, count: 300, now: 25); ck(t.level(2_000, 250) == 3)
-        t.update(key: "a", playing: false, count: 0, now: 26); ck(t.level(2_000, 250) == 0)  // stopped
-        t.update(key: "b", playing: true, count: 0, now: 27); ck(t.level(5_000, 125) == 2)   // another setting: its forecast
-        ck(t.level(1_000, 1000) == 3)               // can't hold two sends, whatever was counted
         ck(EtaPanel.samples(20_000, 44_100) == 882 && EtaPanel.samples(20_000, 192_000) == 3840 && EtaPanel.samples(500_000, 768_000) == 384_000)
-        print("ok   playback colours and sample counts")
+        // modes
+        ck(PlayMode.of(buffer: 5_000, cycle: 500, min: 500) == .quick && PlayMode.of(buffer: 20_000, cycle: 500, min: 500) == .everyday && PlayMode.of(buffer: 500_000, cycle: 1_000, min: 500) == .safest)
+        ck(PlayMode.of(buffer: 20_000, cycle: 1_000, min: 500) == nil && PlayMode.of(buffer: 300_000, cycle: 4_000, min: 500) == nil)
+        ck(PlayMode.quick.buffer(min: 10_000) == 10_000 && PlayMode.quick.buffer(min: 5_100) == 5_500 && PlayMode.of(buffer: 10_000, cycle: 500, min: 10_000) == .quick)
+        ck(PlayMode.of(buffer: 20_000, cycle: 500, min: 20_000) == .everyday)
+        // from any setting to any mode, and etad never refuses: a buffer holds two sends
+        for from in [(500_000, 1_000), (20_000, 500), (5_000, 500), (300_000, 4_000), (500, 250), (1_000, 125), (8_000, 4_000)] {
+            for m in PlayMode.allCases {
+                var (buf, cyc) = from, w = Want(buffer: m.buffer(min: 500), cycle: m.cycle, until: 0), sent = 0
+                while let c = w.next(buf, cyc) {
+                    sent += 1
+                    if c.hasPrefix("cycle ") { cyc = Int(c.dropFirst(6))! } else { buf = Int(Double(c.dropFirst(10))! * 1000) }
+                    ck(buf >= 2 * cyc && sent <= 2)
+                }
+                ck(PlayMode.of(buffer: buf, cycle: cyc, min: 500) == m)
+            }
+        }
+        // blocks
+        func b(_ us: Int, _ cycle: Int, _ m: PlayMode? = nil) -> [Int] { let b = Blocks(us: us, cycle: cycle, mode: m); return [b.count, b.per] }
+        ck(b(5_000, 500, .quick) == [10, 1] && b(20_000, 500, .everyday) == [20, 2] && b(500_000, 1_000, .safest) == [50, 10])
+        ck(b(300_000, 4_000) == [25, 3] && b(101_000, 1_000) == [34, 3] && b(1_000, 500) == [2, 1] && b(400, 500) == [1, 1])
+        ck(!Blocks(us: 5_000, cycle: 3_000, mode: nil).even && b(5_000, 3_000) == [2, 1])
+        for us in stride(from: 350, through: 500_000, by: 350) { for c in EtaPanel.cycles.map(\.0) { let n = b(us, c)[0]; ck(n >= 1 && n <= 51) } }
+        // dropouts: not the start; amber for 30 s; a new setting starts afresh
+        var d = Dropouts()
+        for s in 0...10 { d.update(key: "a", playing: true, count: 7, now: Double(s)) }
+        ck(d.recent(10) == nil)
+        d.update(key: "a", playing: true, count: 8, now: 11); ck(d.recent(11) == true && d.recent(40) == true && d.recent(42) == false)
+        d.update(key: "b", playing: true, count: 8, now: 43); ck(d.recent(43) == nil)
+        d.update(key: "b", playing: true, count: 9, now: 44); d.update(key: "b", playing: true, count: 9, now: 47); ck(d.recent(47) == nil)
+        d.update(key: "b", playing: true, count: 10, now: 48); ck(d.recent(48) == true)
+        d.update(key: "b", playing: false, count: 0, now: 49); ck(d.recent(49) == nil)
+        // the coloured line
+        func t(_ st: [String: Any], _ recent: Bool? = nil, wifi: Bool? = true, safest: Bool = false) -> String {
+            let x = Tell.of(["ok": true, "paired": true].merging(st) { $1 }, recent: recent, wifi: wifi, safest: safest); return "\(x.kind) \(x.title): \(x.text)"
+        }
+        let play: [String: Any] = ["state": "STREAMING", "rx": ["output_running": true]]
+        ck(t(play) == "good Playing well: No dropouts" && t(play, false) == "good Playing well: No new dropouts")
+        ck(t(play, true) == "bad The sound dropped out: Try Safest, or plug in the cable")
+        ck(t(play, true, wifi: false) == "bad The sound dropped out: Try Safest" && t(play, true, safest: true) == "bad The sound dropped out: Plug in the cable")
+        ck(t(play, true, wifi: false, safest: true) == "bad The sound dropped out: The network may be busy" && t(play, true, wifi: nil, safest: true).hasSuffix("busy"))
+        ck(t(["state": "READY"]) == "ready Ready: Press play" && t(["state": "FAULT"]).hasPrefix("bad The receiver is gone") && t(["paired": false]).hasPrefix("ready No receiver"))
+        ck(t(["state": "FAULT", "update": ["state": "restarting"]]).hasPrefix("ready Updating") && t(["state": "READY", "update": ["state": "done"]]).hasPrefix("ready Ready"))
+        ck(t(["state": "STREAMING"]).hasPrefix("ready Starting") && t(["ok": false, "error": "x"]) == "bad ETA isn't running: x" && t(["sender_mode": "standby"]).hasPrefix("ready Standby"))
+        print("ok   the receiver card: modes, blocks, dropouts, what it says")
     }
 }
