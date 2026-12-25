@@ -264,6 +264,9 @@ struct EtaPanel: View {
     @ViewBuilder var readingRows: some View {
         Toggle("Show readings and USB cycle", isOn: $readings)
         if readings {
+            if usbUs > 0 || minUs < 10_000 {
+                PathPicture(fit: Fit(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, usb: usbUs), level: n("level_ms").map { $0 * 1000 } ?? 0)
+            }
             let rows = counts
             ForEach(rows, id: \.name) { LabeledContent($0.name, value: $0.value) }
             let usb = usbRows
@@ -453,6 +456,63 @@ struct Blocks: Equatable {
         count = (us + cycle * per - 1) / (cycle * per)
     }
     var name: String { per == 1 ? "1 send" : "\(per) sends" }
+}
+
+/// How the network's, the memory's and USB's pieces go together, in us; usb 0: the receiver doesn't say.
+struct Fit: Equatable {
+    let buffer: Int, cycle: Int, usb: Int
+    var networkBad: Bool { 2 * cycle > buffer }
+    var usbBad: Bool { 2 * usb > buffer }
+    var memoryBad: Bool { buffer <= 3_000 }
+    /// The time the two rows of pieces both show: enough to tell them apart, never more than the buffer.
+    var window: Int { min(buffer, max(40 * min(cycle, usb > 0 ? usb : cycle), 2 * max(cycle, usb))) }
+    /// What clashes, the worst first; nil: nothing does. 3 ms: measured on a Pi 4 over the cable, 2 gaps in 20 s, and 35 with 2 ms.
+    var problem: String? {
+        if networkBad { return "Each send is over half the memory buffer. Pick a shorter send cycle or a bigger buffer." }
+        if usbBad { return "Each USB piece is over half the memory buffer. Pick a shorter USB cycle or a bigger buffer." }
+        if memoryBad { return "The memory buffer is very small. 3 ms and less gave gaps in our tests." }
+        if buffer % cycle != 0 { return "The sends don't fill the buffer evenly. It can still play." }
+        if usb > 0 && buffer % usb != 0 { return "The USB pieces don't fill the buffer evenly. It can still play." }
+        return nil
+    }
+}
+
+/// The way of the sound inside the receiver: from the network, through its memory, to USB.
+struct PathPicture: View {
+    let fit: Fit, level: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            row("Network", "arrow.down.circle.fill", ms(fit.cycle) + " a send", fit.cycle, .blue, fit.networkBad || fit.buffer % fit.cycle != 0)
+            row("Memory", "memorychip", "\(ms(fit.buffer)) buffer", 0, .purple, fit.memoryBad)
+            if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb) + " a piece", fit.usb, .green, fit.usbBad || fit.buffer % fit.usb != 0) }
+            if let p = fit.problem { Label(p, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+            else { Label("These settings fit together", systemImage: "checkmark.circle").foregroundStyle(.green) }
+            Text("Pieces are drawn over the same \(ms(fit.window)). Memory shows how full it is now.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.font(.caption).padding(.vertical, 4).accessibilityElement(children: .combine)
+    }
+
+    func ms(_ us: Int) -> String { String(format: "%g ms", Double(us) / 1000) }
+
+    /// piece 0: one bar, as full as the memory is.
+    func row(_ name: String, _ icon: String, _ size: String, _ piece: Int, _ color: Color, _ bad: Bool) -> some View {
+        HStack(spacing: 8) {
+            Label(name, systemImage: icon).frame(width: 82, alignment: .leading)
+            Canvas { g, s in
+                let c = bad ? Color.orange : color
+                func bar(_ x: CGFloat, _ w: CGFloat, _ c: Color) { g.fill(Path(roundedRect: CGRect(x: x, y: 0, width: Swift.max(1, w), height: s.height), cornerRadius: 2.5), with: .color(c)) }
+                if piece == 0 {
+                    bar(0, s.width, c.opacity(0.25))
+                    if level > 0 { bar(0, s.width * Swift.min(1, level / Double(fit.buffer)), c) }
+                } else {
+                    let w = s.width * CGFloat(piece) / CGFloat(fit.window), gap = Swift.min(2, w / 3)
+                    var x: CGFloat = 0
+                    while x < s.width - 0.5 { bar(x, Swift.min(w, s.width - x) - gap, c); x += w }
+                }
+            }.frame(height: 18).accessibilityHidden(true)
+            Text(size).monospacedDigit().foregroundStyle(.secondary).frame(width: 88, alignment: .trailing)
+        }
+    }
 }
 
 /// A receiver or DAC in a menu of the card.
