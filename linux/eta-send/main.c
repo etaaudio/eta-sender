@@ -124,6 +124,8 @@ typedef struct {
     uint32_t slips;
     uint64_t lag_at;
     eta_caps caps;               /* its last CAPS formats */
+    uint32_t block_us;   /* its USB block, CAPS BLOCK_US (SPEC 1.13); 0 = it doesn't say */
+    bool block_auto;
     uint32_t buffer_us, buffer_min_us;   /* CAPS BUFFER_MS or BUFFER_US (SPEC 1.4, 1.12), and the smallest it can do; 0 = 50 ms */
     char rx_name[64], dac_name[64], last_error[96];
     struct { char id[65], name[41]; uint8_t flags; } rx_out[8];   /* CAPS OUTPUTS (SPEC 1.5): bit 0 in use, bit 1 leader (1.10) */
@@ -817,6 +819,9 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
     bool restarted = new_epoch(m, epoch);
     m->caps_max_packet = eta_get16(t->v[ETA_TAG_MAX_PACKET]);
     m->buffer_us = eta_buffer_caps(t->v[ETA_TAG_BUFFER_MS], t->n[ETA_TAG_BUFFER_MS], t->v[ETA_TAG_BUFFER_US], t->n[ETA_TAG_BUFFER_US], &m->buffer_min_us);
+    const uint8_t *bl = t->n[ETA_TAG_BLOCK_US] == 8 ? t->v[ETA_TAG_BLOCK_US] : NULL;   /* revision 1.13 */
+    m->block_us = bl ? eta_get32(bl) : 0;
+    m->block_auto = bl && !eta_get32(bl + 4);
     eta_clock_set_target_us(&s.clk, group_buffer_us());   /* SPEC 10.2, 11.4: aim for the largest level asked */
     m->n_rx_wait = 0;   /* revision 1.8: senders waiting to pair, for ETA Player's Allow (`rx pair <id>`) */
     for (size_t i = 0; i + ETA_DEVID_LEN + 1 <= t->nlist[2] && m->n_rx_wait < 4;) {
@@ -1253,10 +1258,10 @@ static void publish_status(uint64_t now)
         s.playing || (cfg.driver && df.known && df.phys != ETA_PHYS_F32) ? "true" : "false",
         s.playing ? "ETA player" : cfg.driver ? (df.running ? HOST " (ETA driver)" : "idle (ETA driver)") : cfg.loopback ? "loopback capture" : cfg.file ? "file" : "test signal");
     n += snprintf(st + n, sizeof st - (size_t)n,
-        "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"dsd\":\"%s\",\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,"
+        "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"dsd\":\"%s\",\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"usb_block_ms\":%g,\"usb_block_auto\":%s,"
         "\"gaps\":%u,\"late_cycles\":%llu,\"underruns\":%u,\"packets\":%llu,\"overwrites\":0,\"late_io\":0,\"dropped\":%llu,",
         cfg.cycle_us, cfg.cycle_set, dsd_names[cfg.dsd], streaming ? jstr(fmt_name((uint8_t)cfg.fmt), a, sizeof a) : "null", m->max_packet, streaming ? m->ppc : 0, m->gen,
-        s.clk.ppb / 1000.0, streaming ? eta_clock_level_ms(&s.clk) : 0.0, group_buffer_us() / 1000.0, group_min_us() / 1000.0, m->counters[0], (unsigned long long)s.late_cycles,
+        s.clk.ppb / 1000.0, streaming ? eta_clock_level_ms(&s.clk) : 0.0, group_buffer_us() / 1000.0, group_min_us() / 1000.0, g[0].block_us / 1000.0, g[0].block_auto ? "true" : "false", m->counters[0], (unsigned long long)s.late_cycles,
         m->counters[3], (unsigned long long)s.packets, (unsigned long long)s.dropped);
     const char *err = s.last_error[0] ? s.last_error : m->last_error;
     if (err[0]) n += snprintf(st + n, sizeof st - (size_t)n, "\"last_error\":%s,", jstr(err, a, sizeof a));
@@ -1555,6 +1560,22 @@ static void rx_set_output(const char *ids)
     fprintf(stderr, "eta-send: asked %s for output %s\n", m->rx_name[0] ? m->rx_name : "the receiver", ids);
 }
 
+/* `rx usb <ms|auto>`, for tests: the first receiver's USB block (SET BLOCK_US, revision 1.13); us, 0 = automatic. */
+static void rx_set_block(uint32_t us)
+{
+    const member *m = &g[0];
+    const char *e = !m->paired ? "no receiver connected" : !m->block_us ? "this receiver can't change its USB blocks" :
+                    2 * us > (m->buffer_us ? m->buffer_us : 50000) ? "a USB block can be half the buffer at most" : NULL;
+    s.last_error[0] = 0;
+    if (e) { snprintf(s.last_error, sizeof s.last_error, "rx usb: %s", e); return; }
+    uint8_t v[4];
+    eta_put32(v, us);
+    eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, s.epoch);
+    ADD(ETA_TAG_BLOCK_US, v, 4);
+    send_ctrl(&m->peer);
+    fprintf(stderr, "eta-send: asked for USB blocks of %u us (0 = automatic)\n", us);
+}
+
 /* `rx pair <id>`: let a sender in rx_waiting pair with our first receiver (SET PAIR_ID, revision 1.8); CAPS or ERROR BAD_SETTING follows. */
 static void rx_pair(const char *hex)
 {
@@ -1827,6 +1848,8 @@ static void timers(uint64_t now)
     uint32_t us = status_take_cycle(), bus = status_take_rx_buffer();
     if (us) set_cycle(now, us);
     if (bus) rx_set_buffer(bus);
+    int block = status_take_rx_block();
+    if (block >= 0) rx_set_block((uint32_t)block);
     int dsd = status_take_dsd();
     if (dsd >= 0) set_dsd(dsd);
     int sm = status_take_mode();

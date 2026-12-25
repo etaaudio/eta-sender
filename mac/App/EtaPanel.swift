@@ -238,7 +238,7 @@ struct EtaPanel: View {
         return rate.map { String(format: "%g kHz", Double($0) / 1000) } ?? ""
     }
 
-    /// The Pi's own counts, which Lyte OS and βETA OS send as the id of their DAC: "interrupts/s:7,memory:87.1MB,programs:2,usb:125us".
+    /// The Pi's own counts, which Lyte OS and βETA OS send as the id of their DAC: "interrupts/s:7,memory:87.1MB,programs:2".
     /// Those it doesn't send are left out.
     var counts: [(name: String, value: String)] {
         guard let id = (p.status["rx_outputs"] as? [[String: Any]] ?? []).lazy.compactMap({ $0["id"] as? String }).first(where: { $0.hasPrefix("interrupts/s:") }) else { return [] }
@@ -250,17 +250,33 @@ struct EtaPanel: View {
         var rows: [(name: String, value: String)] = []
         if let n = v["interrupts/s"].flatMap({ Int($0) }) { rows.append(("Interrupts", "\(n) a second")) }
         if let n = v["programs"].flatMap({ Int($0) }) { rows.append(("Programs running", "\(n)")) }
-        if let u = v["usb"], u.hasSuffix("us"), let us = Int(u.dropLast(2)), us > 0 {
-            rows.append(("USB cycle", String(format: "%g ms, %d a second", Double(us) / 1000, 1_000_000 / us)))
-        }
         return rows
     }
+    /// The USB cycle: how much sound the receiver hands to USB at a time, for those that can change it (revision 1.13). 0: automatic.
+    /// At most half the buffer: etad refuses more.
+    var usbUs: Int { Int(((n("usb_block_ms") ?? 0) * 1000).rounded()) }
+    var usbAuto: Bool { p.status["usb_block_auto"] as? Bool ?? true }
+    var usbRows: [(us: Int, name: String)] {
+        usbUs == 0 ? [] : [(0, usbAuto ? String(format: "Automatic (now %g ms)", Double(usbUs) / 1000) : "Automatic")]
+            + [125, 250, 500, 1_000, 2_000].filter { 2 * $0 <= bufferUs || (!usbAuto && $0 == usbUs) }.map { ($0, String(format: "%g ms", Double($0) / 1000)) }
+    }
+    func usbCommand(_ us: Int) -> String { us == 0 ? "rx usb auto" : String(format: "rx usb %g", Double(us) / 1000) }
     @ViewBuilder var readingRows: some View {
-        Toggle("Show the receiver's readings", isOn: $readings)
+        Toggle("Show readings and USB cycle", isOn: $readings)
         if readings {
+            if usbUs > 0 || minUs < 10_000 {
+                PathPicture(fit: Fit(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, usb: usbUs), level: n("level_ms").map { $0 * 1000 } ?? 0)
+            }
             let rows = counts
             ForEach(rows, id: \.name) { LabeledContent($0.name, value: $0.value) }
-            if rows.isEmpty { Text("This receiver sends none. Lyte OS and βETA OS do.").font(.caption).foregroundStyle(.secondary) }
+            let usb = usbRows
+            if !usb.isEmpty {
+                Picker("USB cycle", selection: Binding(get: { usbAuto ? 0 : usbUs }, set: { p.run(usbCommand($0)) })) {
+                    ForEach(usb, id: \.us) { Text($0.name).tag($0.us) }
+                }
+                Text("For trying things out: a change stops the music for a moment. Automatic again when the receiver restarts.").font(.caption).foregroundStyle(.secondary)
+            }
+            if rows.isEmpty && usb.isEmpty { Text("This receiver has none. Lyte OS and βETA OS do.").font(.caption).foregroundStyle(.secondary) }
         }
     }
 
@@ -440,6 +456,63 @@ struct Blocks: Equatable {
         count = (us + cycle * per - 1) / (cycle * per)
     }
     var name: String { per == 1 ? "1 send" : "\(per) sends" }
+}
+
+/// How the network's, the memory's and USB's pieces go together, in us; usb 0: the receiver doesn't say.
+struct Fit: Equatable {
+    let buffer: Int, cycle: Int, usb: Int
+    var networkBad: Bool { 2 * cycle > buffer }
+    var usbBad: Bool { 2 * usb > buffer }
+    var memoryBad: Bool { buffer <= 3_000 }
+    /// The time the two rows of pieces both show: enough to tell them apart, never more than the buffer.
+    var window: Int { min(buffer, max(40 * min(cycle, usb > 0 ? usb : cycle), 2 * max(cycle, usb))) }
+    /// What clashes, the worst first; nil: nothing does. 3 ms: measured on a Pi 4 over the cable, 2 gaps in 20 s, and 35 with 2 ms.
+    var problem: String? {
+        if networkBad { return "Each send is over half the memory buffer. Pick a shorter send cycle or a bigger buffer." }
+        if usbBad { return "Each USB piece is over half the memory buffer. Pick a shorter USB cycle or a bigger buffer." }
+        if memoryBad { return "The memory buffer is very small. 3 ms and less gave gaps in our tests." }
+        if buffer % cycle != 0 { return "The sends don't fill the buffer evenly. It can still play." }
+        if usb > 0 && buffer % usb != 0 { return "The USB pieces don't fill the buffer evenly. It can still play." }
+        return nil
+    }
+}
+
+/// The way of the sound inside the receiver: from the network, through its memory, to USB.
+struct PathPicture: View {
+    let fit: Fit, level: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            row("Network", "arrow.down.circle.fill", ms(fit.cycle) + " a send", fit.cycle, .blue, fit.networkBad || fit.buffer % fit.cycle != 0)
+            row("Memory", "memorychip", "\(ms(fit.buffer)) buffer", 0, .purple, fit.memoryBad)
+            if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb) + " a piece", fit.usb, .green, fit.usbBad || fit.buffer % fit.usb != 0) }
+            if let p = fit.problem { Label(p, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+            else { Label("These settings fit together", systemImage: "checkmark.circle").foregroundStyle(.green) }
+            Text("Pieces are drawn over the same \(ms(fit.window)). Memory shows how full it is now.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.font(.caption).padding(.vertical, 4).accessibilityElement(children: .combine)
+    }
+
+    func ms(_ us: Int) -> String { String(format: "%g ms", Double(us) / 1000) }
+
+    /// piece 0: one bar, as full as the memory is.
+    func row(_ name: String, _ icon: String, _ size: String, _ piece: Int, _ color: Color, _ bad: Bool) -> some View {
+        HStack(spacing: 8) {
+            Label(name, systemImage: icon).frame(width: 82, alignment: .leading)
+            Canvas { g, s in
+                let c = bad ? Color.orange : color
+                func bar(_ x: CGFloat, _ w: CGFloat, _ c: Color) { g.fill(Path(roundedRect: CGRect(x: x, y: 0, width: Swift.max(1, w), height: s.height), cornerRadius: 2.5), with: .color(c)) }
+                if piece == 0 {
+                    bar(0, s.width, c.opacity(0.25))
+                    if level > 0 { bar(0, s.width * Swift.min(1, level / Double(fit.buffer)), c) }
+                } else {
+                    let w = s.width * CGFloat(piece) / CGFloat(fit.window), gap = Swift.min(2, w / 3)
+                    var x: CGFloat = 0
+                    while x < s.width - 0.5 { bar(x, Swift.min(w, s.width - x) - gap, c); x += w }
+                }
+            }.frame(height: 18).accessibilityHidden(true)
+            Text(size).monospacedDigit().foregroundStyle(.secondary).frame(width: 88, alignment: .trailing)
+        }
+    }
 }
 
 /// A receiver or DAC in a menu of the card.

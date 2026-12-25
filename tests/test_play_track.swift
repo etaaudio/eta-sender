@@ -49,9 +49,23 @@
         ck(panel(["paired": false, "rx_outputs": [eitr, out("usb2", "Bifrost", false)]]).dacChoices.isEmpty)
         // the Pi's own counts
         func read(_ id: String) -> [String] { panel(["rx_outputs": [out(id, "Eitr 2", true)] + counts]).counts.map { "\($0.name): \($0.value)" } }
-        ck(read("interrupts/s:9,memory:87.1MB,programs:2,usb:125us,cores:5+1+0+1") == ["Interrupts: 9 a second", "Programs running: 2", "USB cycle: 0.125 ms, 8000 a second"])
-        ck(read("interrupts/s:9,memory:87.1MB,programs:2") == ["Interrupts: 9 a second", "Programs running: 2"])   // an older system: no USB cycle
+        ck(read("interrupts/s:9,memory:87.1MB,programs:2,cores:5+1+0+1") == ["Interrupts: 9 a second", "Programs running: 2"])
         ck(read("hw:1,0").isEmpty && panel([:]).counts.isEmpty)
+        // the USB cycle's menu: up to half the buffer, and none where the receiver offers none
+        func usb(_ ms: Double, _ auto: Bool, buffer: Double) -> [String] {
+            let x = panel(["usb_block_ms": ms, "usb_block_auto": auto, "buffer_ms": buffer]); return x.usbRows.map { "\($0.name): \(x.usbCommand($0.us))" }
+        }
+        ck(usb(2, true, buffer: 20) == ["Automatic (now 2 ms): rx usb auto", "0.125 ms: rx usb 0.125", "0.25 ms: rx usb 0.25", "0.5 ms: rx usb 0.5", "1 ms: rx usb 1", "2 ms: rx usb 2"])
+        ck(usb(0.125, false, buffer: 0.5) == ["Automatic: rx usb auto", "0.125 ms: rx usb 0.125", "0.25 ms: rx usb 0.25"])
+        ck(usb(0, false, buffer: 20).isEmpty && panel([:]).usbRows.isEmpty)
+        // the picture of network, memory and USB
+        func clash(_ b: Int, _ c: Int, _ u: Int) -> String { (Fit(buffer: b, cycle: c, usb: u).problem ?? "fits").components(separatedBy: ".")[0] }
+        ck(clash(20_000, 500, 2_000) == "fits" && clash(5_000, 500, 125) == "fits" && clash(500_000, 1_000, 0) == "fits")
+        ck(clash(6_000, 4_000, 125).hasPrefix("Each send") && clash(3_000, 500, 2_000).hasPrefix("Each USB piece") && clash(3_000, 500, 125).hasPrefix("The memory"))
+        ck(clash(5_000, 2_000, 125).hasPrefix("The sends") && clash(5_000, 500, 2_000).hasPrefix("The USB pieces"))
+        for b in EtaPanel.buffers.map(\.0) { for c in EtaPanel.cycles.map(\.0) { for u in [0, 125, 250, 500, 1_000, 2_000] {
+            let f = Fit(buffer: b, cycle: c, usb: u); ck(f.window > 0 && f.window <= b && f.window / min(c, u > 0 ? u : c) <= 64)
+        } } }
         // dropouts: not the start; amber for 30 s; a new setting starts afresh
         var d = Dropouts()
         for s in 0...10 { d.update(key: "a", playing: true, count: 7, now: Double(s)) }

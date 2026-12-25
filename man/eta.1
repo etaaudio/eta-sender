@@ -67,6 +67,11 @@ the leader.
 .BI "rx output" " id " \fR[\fIid\fR...]
 Play on these DACs, up to 4, in sync; the first leads.
 .TP
+.BR "rx usb" " [" auto "|\fIms\fR]"
+For tests: how much sound the receiver hands to its USB controller at a time, 0.125, 0.25, 0.5, 1 or 2 ms,
+or chosen from its buffer (auto). The music breaks for a moment. Alone: what it is now.
+Only for receivers that offer it.
+.TP
 .BI "rx update" " file.update"
 Give the receiver a new system from this file, on receivers that take one over the network.
 Music stops and the receiver restarts; if the new version doesn't work, the old one comes back by itself.
