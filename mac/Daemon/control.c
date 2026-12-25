@@ -228,6 +228,8 @@ static void clock_path(char *out, size_t cap)
     path(out, cap, n);
 }
 
+#define CLOCK_REAL_PPB 200000   /* no real DAC clock is further off */
+
 static void clock_load(void)
 {
     char p[512];
@@ -236,7 +238,7 @@ static void clock_load(void)
     /* ponytail: real DAC clocks sit within about ±100 ppm; a saved offset past ±200 ppm was measured
      * over a bad link, and starting from it drains or floods the receiver's buffer until it gives up. */
     if (eta_state_load(p, &f, sizeof f) == (ssize_t)sizeof f) {
-        if (llabs(f.ppb) > 200000) {
+        if (llabs(f.ppb) > CLOCK_REAL_PPB) {
             fprintf(stderr, "etad: ignored saved clock offset %+.1f ppm for this DAC: out of range\n", f.ppb / 1000.0);
         } else {
             c.saved_ppb = f.ppb;
@@ -250,6 +252,11 @@ static void clock_load(void)
 static void clock_save(bool to_disk)
 {
     eta_clock_save(&c.clk, &c.saved_ppb, &c.saved_integral);
+    if (llabs(c.saved_ppb) > CLOCK_REAL_PPB) {   /* the next stream would start from it and empty a small buffer */
+        c.saved_ppb = 0;
+        c.saved_integral = 0;
+        return;
+    }
     if (!to_disk) return;
     char p[512];
     clock_file f = { c.saved_ppb, c.saved_integral };
@@ -1199,11 +1206,9 @@ static void on_status(const eta_tlv_index *t, uint16_t epoch, uint64_t now)
         g[0].slips = eta_get32(t->v[ETA_TAG_SYNC_LAG] + 4);
         g[0].lag_at = now;
     }
-    uint64_t base = 0;   /* a group: the clock follows the leader's DAC only, at its own positions (SPEC 11.4) */
-    if (ng > 1) {
-        if (!c.sp.live || grp.leader != 0 || atomic_load_explicit(&W.joined[0], memory_order_acquire) != c.sp.gen + 1u) return;
-        base = atomic_load_explicit(&W.base[0], memory_order_relaxed);
-    }
+    if (ng > 1 && (!c.sp.live || grp.leader != 0)) return;   /* a group: the clock follows the leader's DAC only (SPEC 11.4) */
+    if (atomic_load_explicit(&W.joined[0], memory_order_acquire) != c.sp.gen + 1u) return;
+    uint64_t base = atomic_load_explicit(&W.base[0], memory_order_relaxed);   /* where its position 0 is: also alone, a stream can begin after a skip */
     if (c.rx.counters[3] != c.rx_underruns_seen) {   /* receiver underrun: pause integration */
         c.rx_underruns_seen = c.rx.counters[3];
         eta_clock_underrun(&c.clk);

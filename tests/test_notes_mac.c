@@ -226,6 +226,11 @@ int main(int argc, char **argv)
         for (uint32_t k = a; k < end; k++) ahead = fmax(ahead, (K[k].pos + K[k].n) * 1000.0 / RATE - (K[k].t - K[a].t) / 1e6);
         if (a == end || rx.gen == was || K[a].pos || ahead > 60) { bad++; printf("FAULT the new stream begins at %.1f ms and gets %.1f ms ahead of the time\n", a < end ? K[a].pos * 1000.0 / RATE : -1, ahead); }
         else printf("ok   the new stream begins at 0 and keeps the time: at most %.1f ms ahead\n", ahead);
+        char *js = control_status_json(), *lv = js ? strstr(js, "\"level_ms\":") : NULL;   /* what the clock follows: wrong, it drives the speed to its limit */
+        double level = lv ? atof(lv + 11) : -1;
+        if (level < 1 || level > 60) { bad++; printf("FAULT the clock takes the receiver's level for %.1f ms\n", level); }
+        else printf("ok   the clock sees the receiver's level: %.1f ms\n", level);
+        free(js);
         play_stop();
         for (int i = 0; i < 600 && play_active(); i++) ms(10);
     }
