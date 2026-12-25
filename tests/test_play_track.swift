@@ -110,6 +110,8 @@
         ck(q(play, nil) && q(play, false) && q([:], nil) && !q(play, true) && !q(["paired": false], nil) && !q(["state": "FAULT"], nil))
         ck(t(play, true, wifi: false) == "bad The sound dropped out: Try Smooth" && t(play, true, smooth: true) == "bad The sound dropped out: Plug in the cable")
         ck(t(play, true, wifi: false, smooth: true) == "bad The sound dropped out: The network may be busy" && t(play, true, wifi: nil, smooth: true).hasSuffix("busy"))
+        let lost = { (st: [String: Any]) in Tell.of(["ok": true, "paired": true].merging(st) { $1 }, recent: nil, wifi: true, smooth: false).lost }   // what comes after the receiver is grey
+        ck(lost(["state": "FAULT"]) && lost(["state": "DISCOVERING"]) && lost(["paired": false]) && !lost(play) && !lost(["state": "READY"]))
         ck(t(["state": "READY"]) == "ready Ready: Press play" && t(["state": "FAULT"]).hasPrefix("bad The receiver is gone") && t(["paired": false]).hasPrefix("ready No receiver"))
         ck(t(["state": "FAULT", "update": ["state": "restarting"]]).hasPrefix("ready Updating") && t(["state": "READY", "update": ["state": "done"]]).hasPrefix("ready Ready"))
         ck(t(["state": "STREAMING"]).hasPrefix("ready Starting") && t(["ok": false, "error": "x"]) == "bad ETA isn't running: x" && t(["sender_mode": "standby"]).hasPrefix("ready Standby"))
