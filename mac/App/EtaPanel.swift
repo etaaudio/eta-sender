@@ -8,6 +8,7 @@ import SwiftUI
 struct EtaPanel: View {
     @ObservedObject var p: Player
     var pairedRow: ((_ name: String, _ caption: String, _ toggle: AnyView) -> AnyView)?   // the app's own row for the paired receiver (ETA Player: with its update)
+    var sidebar = false   // laid out like the sidebar of Apple's own apps: no boxes, small headings, rows with an icon, the details at the bottom
     @State private var confirmUnpair = false
     @State private var otherDacs = false   // the receiver's unused DACs, folded away
     @State private var details = false     // for experts, folded away
@@ -177,7 +178,8 @@ struct EtaPanel: View {
             Text(name)
             if !caption.isEmpty { Text(caption).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
         }
-        Group {
+        HStack(spacing: 10) {
+            if sidebar { Image(systemName: "hifispeaker").font(.system(size: 15)).foregroundStyle(.tint).frame(width: 22) }
             if st == "discovered" || st == "refused" {
                 HStack { label; Spacer(); Button("Pair") { p.run("pair " + r.id) }.disabled(st == "refused") }
             } else {
@@ -192,6 +194,10 @@ struct EtaPanel: View {
         .contextMenu { if r.id == pairedId { Button("Unpair…") { confirmUnpair = true } } }
     }
 
+    @ViewBuilder func heading(_ t: String) -> some View {
+        if sidebar { Text(t).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 6) } else { Text(t) }
+    }
+
     /// One list of receivers (SPEC 11.4): the toggle beside each name plays to it; turn on more to play
     /// to them together (multi-receiver, beta), the first turned on leading the clock. Right-click the paired one to unpair.
     /// ponytail: split into small typed pieces; CI's older Swift timed out type-checking it as one body.
@@ -199,13 +205,13 @@ struct EtaPanel: View {
         let pairedId: String? = (p.peers["paired"] as? [String: Any])?["id"] as? String
         let shownName: String? = p.status["receiver"] as? String
         let rows: [Rx] = receiverRows
-        Section("Receivers") {
+        Section {
             ForEach(rows, id: \.id) { r in
                 receiverRow(r, paired: pairedId)
                 if r.id == pairedId || r.name == shownName { outputs.padding(.leading, 16) }
             }
             if rows.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
-        }
+        } header: { heading("Receivers") }
     }
 
     /// The paired receiver's outputs (revision 1.10), under its name: the ones playing, leader first,
@@ -305,19 +311,25 @@ struct EtaPanel: View {
         return all
     }
 
+    /// A form puts a picker's menu at the right edge by itself, a sidebar doesn't.
+    @ViewBuilder func apart(_ picker: some View, _ label: some View) -> some View {
+        if sidebar { HStack { label.layoutPriority(1); Spacer(minLength: 8); picker.labelsHidden().buttonStyle(.borderless) } } else { picker }
+    }
+
     /// One setting: a coloured icon, what it is and does now, and its menu.
     func setting(_ name: String, _ icon: String, _ color: Color, _ about: String, _ now: Binding<String>, _ all: [(String, String)]) -> some View {
-        Picker(selection: now) { ForEach(all, id: \.0) { Text($0.1).tag($0.0) } } label: { SettingLabel(name: name, icon: icon, color: color, about: about) }
+        let label = SettingLabel(name: name, icon: icon, color: color, about: about)
+        return apart(Picker(selection: now) { ForEach(all, id: \.0) { Text($0.1).tag($0.0) } } label: { label }, label)
     }
 
     @ViewBuilder func expert(_ paired: Bool) -> some View {
         if !pictured {
-            Picker("Receiver buffer", selection: Binding(get: { bufferUs }, set: setBuffer)) {
+            apart(Picker("Receiver buffer", selection: Binding(get: { bufferUs }, set: setBuffer)) {
                 ForEach(bufferRows, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
-            }.disabled(!paired)
-            Picker("Send cycle", selection: Binding(get: { cycleUs }, set: setCycle)) {
+            }, Text("Receiver buffer")).disabled(!paired)
+            apart(Picker("Send cycle", selection: Binding(get: { cycleUs }, set: setCycle)) {
                 ForEach(cycleRows, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
-            }
+            }, Text("Send cycle"))
         }
         let block = Blocks(us: bufferUs, cycle: cycleUs, mode: mode)
         if block.per > 1 { Text("Each block above is \(block.name).").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
@@ -336,9 +348,52 @@ struct EtaPanel: View {
         readingRows
     }
 
+    /// The switch for everything experts want, at the bottom of a sidebar.
+    var detailsButton: some View {
+        Button { details.toggle() } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "slider.horizontal.3").font(.system(size: 15)).foregroundStyle(.tint).frame(width: 22)
+                Text("Details for Experts")
+                Spacer()
+                Image(systemName: "chevron.up").font(.caption.weight(.semibold)).foregroundStyle(.secondary).rotationEffect(.degrees(details ? 180 : 0))
+            }.padding(.horizontal, 20).frame(height: 48).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityValue(details ? "Shown" : "Hidden").overlay(alignment: .top) { Divider() }
+    }
+
+    @ViewBuilder func expertRows(_ paired: Bool) -> some View {
+        expert(paired)
+        Toggle(isOn: Binding(get: { p.status["auto_switch"] as? Bool ?? true }, set: { p.run("autoswitch \($0 ? "on" : "off")") })) {
+            SettingLabel(name: "Move to another receiver", icon: "arrow.triangle.swap", color: .gray, about: "By itself, when yours is gone. The other amp may be louder.")
+        }
+    }
+
     var body: some View {
+        Group {
+            if sidebar {
+                VStack(spacing: 0) {
+                    List { sections }.listStyle(.sidebar).toggleStyle(Apart()).environment(\.defaultMinListRowHeight, 34)
+                        .environment(\.controlActiveState, .key)   // it plays on behind other windows, and must stay readable there
+                    detailsButton
+                }
+            } else {
+                Form { sections }.formStyle(.grouped)
+            }
+        }
+        .onReceive(p.$status) { st in
+            let ms = st["buffer_ms"] as? Double ?? Double(st["buffer_ms"] as? Int ?? 50)   // from `st`: p.status is still the one before
+            pursue(Int((ms * 1000).rounded()), st["cycle_setting_us"] as? Int ?? 500)
+            let rx = st["rx"] as? [String: Any] ?? [:]
+            drops.update(key: "\(st["peer_id"] ?? "") \(st["buffer_ms"] ?? "") \(st["cycle_setting_us"] ?? "")",
+                         playing: st["state"] as? String == "STREAMING" && rx["output_running"] as? Bool == true,
+                         count: ["gaps", "underruns"].compactMap { rx[$0] as? Int }.reduce(0, +), now: ProcessInfo.processInfo.systemUptime)
+        }
+        .confirmationDialog("Unpair this Mac from the receiver?", isPresented: $confirmUnpair) {
+            Button("Unpair", role: .destructive) { p.run("unpair") }
+        } message: { Text("Pair again from the list here once the receiver shows as available.") }
+    }
+
+    @ViewBuilder var sections: some View {
         let paired = p.status["paired"] as? Bool == true
-        Form {
             let waiting = p.status["rx_waiting"] as? [[String: Any]] ?? []
             if paired && !waiting.isEmpty {   // revision 1.8: other computers asking the receiver to pair
                 Section("Waiting to Pair with \(s("receiver"))") {
@@ -355,33 +410,24 @@ struct EtaPanel: View {
             Section {
                 ReceiverCard(tell: tell, name: paired ? s("receiver") : "No receiver", path: wifi.map { $0 ? "Wi-Fi" : "Cable" } ?? "",
                              dac: p.status["dac"] as? String ?? "", rate: rateName, mode: mode, buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs,
-                             min: minUs, enabled: paired, receivers: receiverChoices, dacs: dacChoices, run: p.run, pick: pick)
+                             min: minUs, enabled: paired, receivers: receiverChoices, dacs: dacChoices, run: p.run, pick: pick, sidebar: sidebar)
                 if let e = p.status["last_error"] as? String, !e.isEmpty { Text(e).foregroundStyle(.red).font(.caption) }
                 if let old = p.status["switched_from"] as? String { Text("Switched to \(s("receiver")): \(old) is gone").foregroundStyle(.orange).font(.caption) }
                 if let t = p.status["notice"] as? String { Text(t).foregroundStyle(.orange).font(.caption) }
             }
             receiversSection
-            Section {
-                DisclosureGroup("Details for Experts", isExpanded: $details) {
-                    expert(paired)
-                    Toggle(isOn: Binding(get: { p.status["auto_switch"] as? Bool ?? true }, set: { p.run("autoswitch \($0 ? "on" : "off")") })) {
-                        SettingLabel(name: "Move to another receiver", icon: "arrow.triangle.swap", color: .gray, about: "By itself, when yours is gone. The other amp may be louder.")
-                    }
-                }
+            if !sidebar {
+                Section { DisclosureGroup("Details for Experts", isExpanded: $details) { expertRows(paired) } }
+            } else if details {
+                Section { expertRows(paired) } header: { heading("Details for Experts") }
             }
-        }
-        .formStyle(.grouped)
-        .onReceive(p.$status) { st in
-            let ms = st["buffer_ms"] as? Double ?? Double(st["buffer_ms"] as? Int ?? 50)   // from `st`: p.status is still the one before
-            pursue(Int((ms * 1000).rounded()), st["cycle_setting_us"] as? Int ?? 500)
-            let rx = st["rx"] as? [String: Any] ?? [:]
-            drops.update(key: "\(st["peer_id"] ?? "") \(st["buffer_ms"] ?? "") \(st["cycle_setting_us"] ?? "")",
-                         playing: st["state"] as? String == "STREAMING" && rx["output_running"] as? Bool == true,
-                         count: ["gaps", "underruns"].compactMap { rx[$0] as? Int }.reduce(0, +), now: ProcessInfo.processInfo.systemUptime)
-        }
-        .confirmationDialog("Unpair this Mac from the receiver?", isPresented: $confirmUnpair) {
-            Button("Unpair", role: .destructive) { p.run("unpair") }
-        } message: { Text("Pair again from the list here once the receiver shows as available.") }
+    }
+}
+
+/// A switch at the right edge, its label at the left: as a form does it by itself.
+struct Apart: ToggleStyle {
+    func makeBody(configuration c: Configuration) -> some View {
+        HStack { c.label; Spacer(minLength: 8); Toggle(isOn: c.$isOn) { c.label }.labelsHidden().toggleStyle(.switch).controlSize(.mini) }
     }
 }
 
@@ -595,6 +641,7 @@ struct ReceiverCard: View {
     let mode: PlayMode?, buffer: Int, cycle: Int, min: Int, enabled: Bool
     var receivers: [Choice] = [], dacs: [Choice] = []
     let run: (String) -> Void, pick: (PlayMode) -> Void
+    var sidebar = false
 
     @Environment(\.colorScheme) private var scheme
     var tone: Color { switch tell.kind { case .good: .green; case .bad: .orange; case .ready: .blue } }
@@ -623,9 +670,16 @@ struct ReceiverCard: View {
             }
 
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 2) { ForEach(PlayMode.allCases, id: \.self) { choice($0) } }
-                    .padding(3).background(.primary.opacity(0.09), in: Capsule())
-                    .accessibilityElement(children: .contain).accessibilityLabel("How should it play?")
+                Group {
+                    if sidebar {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Play Mode").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, 4)
+                            ForEach(PlayMode.allCases, id: \.self) { row($0) }
+                        }
+                    } else {
+                        HStack(spacing: 2) { ForEach(PlayMode.allCases, id: \.self) { choice($0) } }.padding(3).background(.primary.opacity(0.09), in: Capsule())
+                    }
+                }.accessibilityElement(children: .contain).accessibilityLabel("How should it play?")
                 blocks
                 Text(mode?.about ?? "Your own: the values in the details.").font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
@@ -662,6 +716,18 @@ struct ReceiverCard: View {
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 .help("Choose another \(what)").accessibilityHint("Choose another \(what)")
         }
+    }
+
+    /// A mode as a row of a sidebar: the chosen one is highlighted.
+    func row(_ m: PlayMode) -> some View {
+        Button { pick(m) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: m.icon).font(.system(size: 15)).foregroundStyle(.tint).frame(width: 22)
+                Text(m.name).fontWeight(m == mode ? .semibold : .regular)
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 8).frame(height: 34)
+                .background(.primary.opacity(m == mode ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
+        }.buttonStyle(.plain).padding(.horizontal, -8).accessibilityAddTraits(m == mode ? .isSelected : [])
     }
 
     func choice(_ m: PlayMode) -> some View {
