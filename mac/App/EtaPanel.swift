@@ -238,7 +238,7 @@ struct EtaPanel: View {
         return rate.map { String(format: "%g kHz", Double($0) / 1000) } ?? ""
     }
 
-    /// The Pi's own counts, which Lyte OS and βETA OS send as the id of their DAC: "interrupts/s:7,memory:87.1MB,programs:2,usb:125us".
+    /// The Pi's own counts, which Lyte OS and βETA OS send as the id of their DAC: "interrupts/s:7,memory:87.1MB,programs:2".
     /// Those it doesn't send are left out.
     var counts: [(name: String, value: String)] {
         guard let id = (p.status["rx_outputs"] as? [[String: Any]] ?? []).lazy.compactMap({ $0["id"] as? String }).first(where: { $0.hasPrefix("interrupts/s:") }) else { return [] }
@@ -250,17 +250,30 @@ struct EtaPanel: View {
         var rows: [(name: String, value: String)] = []
         if let n = v["interrupts/s"].flatMap({ Int($0) }) { rows.append(("Interrupts", "\(n) a second")) }
         if let n = v["programs"].flatMap({ Int($0) }) { rows.append(("Programs running", "\(n)")) }
-        if let u = v["usb"], u.hasSuffix("us"), let us = Int(u.dropLast(2)), us > 0 {
-            rows.append(("USB cycle", String(format: "%g ms, %d a second", Double(us) / 1000, 1_000_000 / us)))
-        }
         return rows
     }
+    /// The USB cycle: how much sound the receiver hands to USB at a time, for those that can change it (revision 1.13). 0: automatic.
+    /// At most half the buffer: etad refuses more.
+    var usbUs: Int { Int(((n("usb_block_ms") ?? 0) * 1000).rounded()) }
+    var usbAuto: Bool { p.status["usb_block_auto"] as? Bool ?? true }
+    var usbRows: [(us: Int, name: String)] {
+        usbUs == 0 ? [] : [(0, usbAuto ? String(format: "Automatic (now %g ms)", Double(usbUs) / 1000) : "Automatic")]
+            + [125, 250, 500, 1_000, 2_000].filter { 2 * $0 <= bufferUs || (!usbAuto && $0 == usbUs) }.map { ($0, String(format: "%g ms", Double($0) / 1000)) }
+    }
+    func usbCommand(_ us: Int) -> String { us == 0 ? "rx usb auto" : String(format: "rx usb %g", Double(us) / 1000) }
     @ViewBuilder var readingRows: some View {
-        Toggle("Show the receiver's readings", isOn: $readings)
+        Toggle("Show readings and USB cycle", isOn: $readings)
         if readings {
             let rows = counts
             ForEach(rows, id: \.name) { LabeledContent($0.name, value: $0.value) }
-            if rows.isEmpty { Text("This receiver sends none. Lyte OS and βETA OS do.").font(.caption).foregroundStyle(.secondary) }
+            let usb = usbRows
+            if !usb.isEmpty {
+                Picker("USB cycle", selection: Binding(get: { usbAuto ? 0 : usbUs }, set: { p.run(usbCommand($0)) })) {
+                    ForEach(usb, id: \.us) { Text($0.name).tag($0.us) }
+                }
+                Text("For trying things out: a change stops the music for a moment. Automatic again when the receiver restarts.").font(.caption).foregroundStyle(.secondary)
+            }
+            if rows.isEmpty && usb.isEmpty { Text("This receiver has none. Lyte OS and βETA OS do.").font(.caption).foregroundStyle(.secondary) }
         }
     }
 
