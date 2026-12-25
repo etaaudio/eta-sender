@@ -12,6 +12,7 @@ struct EtaPanel: View {
     @State private var otherDacs = false   // the receiver's unused DACs, folded away
     @State private var details = false     // for experts, folded away
     @State private var drops = Dropouts()
+    @AppStorage("receiverReadings") private var readings = false   // off until asked for: the Pi's own counts
 
     /// The mode picked, until the receiver holds it: etad refuses a buffer under two sends, so what makes room goes first. Given up after 8 s.
     @State private var want: Want?
@@ -237,6 +238,32 @@ struct EtaPanel: View {
         return rate.map { String(format: "%g kHz", Double($0) / 1000) } ?? ""
     }
 
+    /// The Pi's own counts, which Lyte OS and βETA OS send as the id of their DAC: "interrupts/s:7,memory:87.1MB,programs:2,usb:125us".
+    /// Those it doesn't send are left out.
+    var counts: [(name: String, value: String)] {
+        guard let id = (p.status["rx_outputs"] as? [[String: Any]] ?? []).lazy.compactMap({ $0["id"] as? String }).first(where: { $0.hasPrefix("interrupts/s:") }) else { return [] }
+        var v: [String: String] = [:]
+        for part in id.split(separator: ",") {
+            let kv = part.split(separator: ":", maxSplits: 1)
+            if kv.count == 2 { v[String(kv[0])] = String(kv[1]) }
+        }
+        var rows: [(name: String, value: String)] = []
+        if let n = v["interrupts/s"].flatMap({ Int($0) }) { rows.append(("Interrupts", "\(n) a second")) }
+        if let n = v["programs"].flatMap({ Int($0) }) { rows.append(("Programs running", "\(n)")) }
+        if let u = v["usb"], u.hasSuffix("us"), let us = Int(u.dropLast(2)), us > 0 {
+            rows.append(("USB cycle", String(format: "%g ms, %d a second", Double(us) / 1000, 1_000_000 / us)))
+        }
+        return rows
+    }
+    @ViewBuilder var readingRows: some View {
+        Toggle("Show the receiver's readings", isOn: $readings)
+        if readings {
+            let rows = counts
+            ForEach(rows, id: \.name) { LabeledContent($0.name, value: $0.value) }
+            if rows.isEmpty { Text("This receiver sends none. Lyte OS and βETA OS do.").font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
     @ViewBuilder func expert(_ paired: Bool) -> some View {
         Picker("Receiver buffer", selection: Binding(get: { bufferUs }, set: { want = nil; p.run(String(format: "rx buffer %g", Double($0) / 1000)) })) {
             ForEach(bufferRows, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
@@ -268,6 +295,7 @@ struct EtaPanel: View {
             Text("Normal: idles when silent").tag("normal")
             Text("Standby: sends nothing").tag("standby")
         }
+        readingRows
     }
 
     var body: some View {
