@@ -120,6 +120,24 @@ struct EtaPanel: View {
         members.first { m in (m["id"] as? String ?? m["select"] as? String) == id }
     }
 
+    /// etad takes no commands while it updates the receiver.
+    var updating: Bool {
+        ((p.status["update"] as? [String: Any])?["state"] as? String).map { !["done", "failed"].contains($0) } ?? false
+    }
+    /// For the card's receiver circle: those that can play now. Empty when there is nothing else to choose.
+    var receiverChoices: [Choice] {
+        let on = Set(chosen.map(\.key))
+        return updating ? [] : Choice.useful(candidates.filter { on.contains($0.id) || ["paired", "available"].contains(receiverStatus($0.id)) }
+            .map { Choice(id: $0.id, name: $0.name.isEmpty ? $0.id : $0.name, on: on.contains($0.id), command: "group " + Self.sel($0.id, $0.name)) })
+    }
+    /// The receiver's DACs. Lyte OS and βETA OS send their counts as lines of this list too (eta rx output shows them): nothing to play on.
+    var dacs: [[String: Any]] { (p.status["rx_outputs"] as? [[String: Any]] ?? []).filter { !($0["name"] as? String ?? "").hasPrefix("interrupts/s") } }
+    var dacChoices: [Choice] {
+        updating || p.status["paired"] as? Bool != true ? [] : Choice.useful(dacs.compactMap { d in
+            (d["id"] as? String).map { Choice(id: $0, name: d["name"] as? String ?? "?", on: d["current"] as? Bool == true || d["leader"] as? Bool == true, command: "rx output " + $0) }
+        })
+    }
+
     /// Under the name: the DAC, the status unless paired, and while several play the role, sync and slips.
     func receiverCaption(_ id: String, _ st: String) -> String {
         let seen: [[String: Any]] = p.peers["seen"] as? [[String: Any]] ?? []
@@ -190,8 +208,7 @@ struct EtaPanel: View {
     /// The paired receiver's outputs (revision 1.10), under its name: the ones playing, leader first,
     /// then the rest folded away. Turn on several to play them in sync; the first on leads the clock.
     @ViewBuilder var outputs: some View {
-        // Lyte OS and βETA OS send their counts as a line of this list too (eta rx output shows it): nothing to play on
-        let outs = (p.status["rx_outputs"] as? [[String: Any]] ?? []).filter { !($0["name"] as? String ?? "").hasPrefix("interrupts/s") }
+        let outs = dacs
         let inUse = outs.filter { $0["leader"] as? Bool == true } + outs.filter { $0["current"] as? Bool == true && $0["leader"] as? Bool != true }
         let ids = inUse.compactMap { $0["id"] as? String }
         let unused = outs.filter { !ids.contains($0["id"] as? String ?? "") }
@@ -272,7 +289,7 @@ struct EtaPanel: View {
             Section("Receiver") {
                 ReceiverCard(tell: tell, name: paired ? s("receiver") : "No receiver", path: wifi.map { $0 ? "Wi-Fi" : "Cable" } ?? "",
                              dac: p.status["dac"] as? String ?? "", rate: rateName, mode: mode, buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs,
-                             min: minUs, enabled: paired, pick: pick)
+                             min: minUs, enabled: paired, receivers: receiverChoices, dacs: dacChoices, run: p.run, pick: pick)
                 if let e = p.status["last_error"] as? String, !e.isEmpty { Text(e).foregroundStyle(.red).font(.caption) }
                 if let old = p.status["switched_from"] as? String { Text("Switched to \(s("receiver")): \(old) is gone").foregroundStyle(.orange).font(.caption) }
                 if let t = p.status["notice"] as? String { Text(t).foregroundStyle(.orange).font(.caption) }
@@ -397,11 +414,19 @@ struct Blocks: Equatable {
     var name: String { per == 1 ? "1 send" : "\(per) sends" }
 }
 
+/// A receiver or DAC in a menu of the card.
+struct Choice: Identifiable, Equatable {
+    let id: String, name: String, on: Bool, command: String
+    /// Only worth a menu if something else can be chosen, or several play and one could play alone.
+    static func useful(_ all: [Choice]) -> [Choice] { all.contains { !$0.on } || all.count > 1 ? all : [] }
+}
+
 /// The receiver at a glance: how it plays, the way the music goes, and three ways to play.
 struct ReceiverCard: View {
     let tell: Tell, name: String, path: String, dac: String, rate: String
     let mode: PlayMode?, buffer: Int, cycle: Int, min: Int, enabled: Bool
-    let pick: (PlayMode) -> Void
+    var receivers: [Choice] = [], dacs: [Choice] = []
+    let run: (String) -> Void, pick: (PlayMode) -> Void
 
     var tone: Color { switch tell.kind { case .good: Tone.green; case .bad: Tone.amber; case .ready: Tone.blue } }
     var icon: String { switch tell.kind { case .good: "checkmark.circle"; case .bad: "exclamationmark.triangle"; case .ready: "play.circle" } }
@@ -424,9 +449,9 @@ struct ReceiverCard: View {
             HStack(alignment: .top, spacing: 0) {
                 stop("laptopcomputer", Tone.blue, "Your Mac", Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "")
                 line
-                stop("cpu", Tone.purple, name, path)
+                chooser("receiver", receivers, stop("cpu", Tone.purple, name + more(receivers), path, menu: !receivers.isEmpty))
                 line
-                stop("hifispeaker", Tone.green, dac.isEmpty ? "DAC" : dac, rate)
+                chooser("DAC", dacs, stop("hifispeaker", Tone.green, (dac.isEmpty ? "DAC" : dac) + more(dacs), rate, menu: !dacs.isEmpty))
             }
 
             VStack(alignment: .leading, spacing: 10) {
@@ -442,12 +467,33 @@ struct ReceiverCard: View {
 
     var line: some View { Capsule().fill(tone).frame(height: 5).frame(maxWidth: .infinity).padding(.top, 22) }
 
-    func stop(_ icon: String, _ color: Color, _ title: String, _ text: String) -> some View {
+    func stop(_ icon: String, _ color: Color, _ title: String, _ text: String, menu: Bool = false) -> some View {
         VStack(spacing: 2) {
-            Image(systemName: icon).font(.system(size: 20)).foregroundStyle(.white).frame(width: 48, height: 48).background(color, in: Circle()).padding(.bottom, 4)
+            Image(systemName: icon).font(.system(size: 20)).foregroundStyle(.white).frame(width: 48, height: 48).background(color, in: Circle())
+                .overlay(alignment: .bottomTrailing) {
+                    if menu { Image(systemName: "chevron.down.circle.fill").font(.system(size: 17)).symbolRenderingMode(.palette).foregroundStyle(.black, .white) }
+                }.padding(.bottom, 4)
             Text(title).font(.callout).lineLimit(2).multilineTextAlignment(.center)
             Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }.frame(width: 88).accessibilityElement(children: .combine)
+    }
+
+    /// " +1": others play along.
+    func more(_ c: [Choice]) -> String { let n = c.filter(\.on).count; return n > 1 ? " +\(n - 1)" : "" }
+
+    /// The circle, with a menu when there is something to choose. One choice plays alone: while several play, each line says so.
+    @ViewBuilder func chooser(_ what: String, _ all: [Choice], _ circle: some View) -> some View {
+        if all.isEmpty { circle } else {
+            let several = all.filter(\.on).count > 1
+            Menu {
+                if several { Text("\(all.filter(\.on).count) play together") }
+                ForEach(all) { c in
+                    Toggle((several ? "Only " : "") + c.name, isOn: Binding(get: { c.on }, set: { _ in if several || !c.on { run(c.command) } }))
+                }
+            } label: { circle.contentShape(Rectangle()) }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .help("Choose another \(what)").accessibilityHint("Choose another \(what)")
+        }
     }
 
     func choice(_ m: PlayMode) -> some View {
