@@ -217,7 +217,7 @@ struct EtaPanel: View {
         let unused = outs.filter { !ids.contains($0["id"] as? String ?? "") }
         if outs.count > 1 { ForEach(inUse.indices, id: \.self) { i in dacToggle(inUse[i], ids) } }   // the only one: under the receiver's name, its switch could do nothing
         if !unused.isEmpty {
-            DisclosureGroup("Other outputs (\(unused.count))", isExpanded: $otherDacs) {
+            DisclosureGroup("Other Outputs (\(unused.count))", isExpanded: $otherDacs) {
                 ForEach(unused.indices, id: \.self) { i in dacToggle(unused[i], ids) }
             }
         }
@@ -341,7 +341,7 @@ struct EtaPanel: View {
         Form {
             let waiting = p.status["rx_waiting"] as? [[String: Any]] ?? []
             if paired && !waiting.isEmpty {   // revision 1.8: other computers asking the receiver to pair
-                Section("Waiting to pair with \(s("receiver"))") {
+                Section("Waiting to Pair with \(s("receiver"))") {
                     ForEach(waiting.indices, id: \.self) { i in
                         let w = waiting[i], id = w["id"] as? String ?? ""
                         HStack {
