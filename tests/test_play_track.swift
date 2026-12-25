@@ -78,6 +78,8 @@
         ck(most(10, buffer: 20) == "10 ms" && most(10, buffer: 15) == "5 ms" && most(5, buffer: 20) == "5 ms" && most(5, buffer: 10) == "5 ms" && most(5, buffer: 8) == "2 ms" && most(2, buffer: 20) == "2 ms")
         ck(usb(0, false, buffer: 20).isEmpty && panel([:]).usbRows.isEmpty)
         // the picture of network, memory and USB
+        // the slider: dropped past the middle, the knob goes to the next name, and never past the ends
+        ck([-50, 0, 49, 51, 149, 151, 900].map { ModeSlider.at($0, 100) } == [.quick, .quick, .quick, .everyday, .everyday, .safest, .safest])
         // the picture: the whole buffer up to 64 pieces
         ck(Fit(buffer: 20_000, cycle: 500, usb: 1000).window == 20_000 && Fit(buffer: 50_000, cycle: 500, usb: 1000).window == 32_000)
         func clash(_ b: Int, _ c: Int, _ u: Int) -> String { (Fit(buffer: b, cycle: c, usb: u).problem ?? "fits").components(separatedBy: ".")[0] }
