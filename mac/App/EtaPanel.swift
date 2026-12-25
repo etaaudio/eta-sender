@@ -647,20 +647,18 @@ struct Choice: Identifiable, Equatable {
     static func useful(_ all: [Choice]) -> [Choice] { all.contains { !$0.on } || all.count > 1 ? all : [] }
 }
 
-/// Coloured or clear glass with light on its edge; without glass, the plain colour.
+/// Clear glass with light on its edge; without glass, a plain shape.
 struct Glass<S: InsettableShape>: ViewModifier {
     let shape: S
-    var color: Color?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var plain
 
     func body(content: Content) -> some View {
         Group {
             if #available(macOS 26, *), !plain {
-                if let color { content.background(color.opacity(0.7), in: shape).glassEffect(.regular.tint(color.opacity(0.5)).interactive(), in: shape) }
-                else { content.background(.white.opacity(scheme == .dark ? 0.1 : 0.35), in: shape).glassEffect(.clear.interactive(), in: shape) }
+                content.background(.white.opacity(scheme == .dark ? 0.1 : 0.35), in: shape).glassEffect(.clear.interactive(), in: shape)
             } else {
-                content.background(color ?? (scheme == .dark ? Color(white: 0.4) : .white), in: shape)
+                content.background(scheme == .dark ? Color(white: 0.4) : .white, in: shape)
             }
         }
         .overlay { shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.7), .white.opacity(0.1)], startPoint: .top, endPoint: .bottom), lineWidth: 1).allowsHitTesting(false) }
@@ -753,11 +751,11 @@ struct ReceiverCard: View {
         }.padding(.vertical, 6)
     }
 
-    var line: some View { Capsule().fill(tone.gradient).overlay { Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 0.5) }.frame(height: 5).frame(maxWidth: .infinity).padding(.horizontal, -12).padding(.top, 22) }
+    var line: some View { Capsule().fill(tone).frame(height: 5).frame(maxWidth: .infinity).padding(.horizontal, -12).padding(.top, 22) }
 
     func stop(_ icon: String, _ color: Color, _ title: String, _ text: String, menu: Bool = false) -> some View {
         VStack(spacing: 2) {
-            Image(systemName: icon).symbolVariant(.fill).font(.system(size: 20)).foregroundStyle(.white).frame(width: 48, height: 48).modifier(Glass(shape: Circle(), color: color))
+            Image(systemName: icon).symbolVariant(.fill).font(.system(size: 20)).foregroundStyle(.white).frame(width: 48, height: 48).background(color.gradient, in: Circle())
                 .overlay(alignment: .bottomTrailing) {
                     if menu { Image(systemName: "chevron.down.circle.fill").font(.system(size: 17)).symbolRenderingMode(.palette).foregroundStyle(.black, .white) }
                 }.padding(.bottom, 4)
