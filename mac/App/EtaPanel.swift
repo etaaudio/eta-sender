@@ -621,7 +621,7 @@ struct PathPicture: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            VStack(spacing: 12) {   // each bar has the full width: beside its name the pieces ran together
+            Grid(horizontalSpacing: 10, verticalSpacing: 12) {   // on one line each: icon, name, bar, size
                 row("Send", "arrow.down", ms(fit.cycle), fit.cycle, Tone.blue, fit.networkBad || fit.buffer % fit.cycle != 0)
                 row("Buffer", "memorychip", ms(fit.buffer), 0, Tone.purple, fit.memoryBad)
                 if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb), fit.usb, Tone.green, fit.usbBad || fit.buffer % fit.usb != 0) }
@@ -636,12 +636,9 @@ struct PathPicture: View {
 
     /// piece 0: one bar, as full as the memory is.
     func row(_ name: String, _ icon: String, _ size: String, _ piece: Int, _ color: Color, _ bad: Bool) -> some View {
-        VStack(spacing: 5) {
-            HStack {
-                HStack(spacing: 10) { Tile(icon: icon, color: bad ? .orange : color); Text(name) }
-                Spacer(minLength: 8)
-                Text(size).monospacedDigit().foregroundStyle(.secondary)
-            }.font(.body).accessibilityElement(children: .combine)
+        GridRow {
+            Tile(icon: icon, color: bad ? .orange : color)
+            Text(name).fixedSize().gridColumnAlignment(.leading)
             Canvas { g, s in
                 let c = bad ? Color.orange : color
                 func bar(_ x: CGFloat, _ w: CGFloat, _ c: Color) { g.fill(Path(roundedRect: CGRect(x: x, y: 0, width: Swift.max(1, w), height: s.height), cornerRadius: 2.5), with: .color(c)) }
@@ -653,8 +650,9 @@ struct PathPicture: View {
                     var x: CGFloat = 0
                     while x < s.width - 0.5 { bar(x, Swift.min(w, s.width - x) - gap, c); x += w }
                 }
-            }.frame(height: 22).accessibilityHidden(true)
-        }
+            }.frame(height: 18).accessibilityHidden(true)
+            Text(size).monospacedDigit().foregroundStyle(.secondary).fixedSize().gridColumnAlignment(.trailing)
+        }.font(.body).accessibilityElement(children: .combine)
     }
 }
 
