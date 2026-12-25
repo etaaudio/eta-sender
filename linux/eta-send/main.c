@@ -152,6 +152,7 @@ static struct {
     /* the group stream: one source, one cycle, one clock */
     bool streaming;              /* the cycle runs */
     int mode;                    /* `sender`: MODE_PRIORITY, MODE_NORMAL (the default) or MODE_STANDBY (no stream) */
+    bool song_on;                /* standby: the file player had a song going at the last look */
     uint64_t first_ok;           /* a member's OPEN_OK while the group waits for the others (0 = none yet) */
     uint32_t cycles;             /* turns the send order (SPEC 11.4) */
     uint16_t bpf;
@@ -1859,6 +1860,13 @@ static void timers(uint64_t now)
     int dsd = status_take_dsd();
     if (dsd >= 0) set_dsd(dsd);
     int sm = status_take_mode();
+    if (s.mode == MODE_STANDBY || sm == MODE_STANDBY) {   /* pressing play ends standby; a song that was going when it was chosen doesn't */
+        eta_phys ph;
+        uint32_t r;
+        bool on = player_want(&ph, &r), fresh = player_take_started();
+        if (sm < 0 && (fresh || (on && !s.song_on))) { sm = MODE_NORMAL; unyield_all(); }
+        s.song_on = on;
+    }
     if (sm >= 0 && sm != s.mode) {   /* saved: a restart keeps it */
         s.mode = sm;
         if (sm == MODE_STANDBY) stop_group(now, true);

@@ -324,7 +324,7 @@ struct EtaPanel: View {
         Picker("Sender", selection: Binding(get: { p.status["sender_mode"] as? String ?? "normal" }, set: { p.run("sender \($0)") })) {
             Text("Priority: starts at once, more CPU").tag("priority")
             Text("Normal: idles when silent").tag("normal")
-            Text("Standby: sends nothing").tag("standby")
+            Text("Standby: sends nothing until you press play").tag("standby")
         }
         readingRows
     }
@@ -442,7 +442,7 @@ struct Tell: Equatable {
         if st["ok"] as? Bool == false { return Tell(kind: .bad, title: "ETA isn't running", text: st["error"] as? String ?? "") }
         if let u = (st["update"] as? [String: Any])?["state"] as? String, !["done", "failed"].contains(u) { return Tell(kind: .ready, title: "Updating the receiver", text: "Leave it switched on") }
         if st["paired"] as? Bool != true { return Tell(kind: .ready, title: "No receiver yet", text: "Switch one on, then pair it below") }
-        if st["sender_mode"] as? String == "standby" { return Tell(kind: .ready, title: "Standby", text: "Nothing is sent. Change it in the details") }
+        if st["sender_mode"] as? String == "standby" { return Tell(kind: .ready, title: "Standby", text: "Nothing is sent until you press play") }
         switch st["state"] as? String ?? "" {
         case "STREAMING" where (st["rx"] as? [String: Any])?["output_running"] as? Bool == true:
             if recent == true {

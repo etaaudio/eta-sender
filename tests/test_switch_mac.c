@@ -131,6 +131,14 @@ int main(void)
     assert(R[OLD].opens == opens + 1);
     atomic_store(&shm->io_running, 0); run(5);
 
+    begin("standby: nothing is sent until play is pressed; any other mode stays", "");
+    const char *e;
+    assert(!control_set_sender_mode("standby", &e)); music = true; run(3); assert(!R[OLD].opens);
+    control_play(); assert(control_sender_mode() == SENDER_NORMAL); run(3); assert(R[OLD].playing);
+    assert(!control_set_sender_mode("priority", &e)); control_play(); assert(control_sender_mode() == SENDER_PRIORITY);
+    assert(!control_set_sender_mode("normal", &e));
+    { char p[512]; path(p, sizeof p, "sender_mode"); assert(!unlink(p)); }
+
     begin("unpaired by the user: nothing to tell any more", "");
     off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS"); assert(says_switched()[0]); unpair_now(T); assert(!says_switched()[0]);
     const char *left[] = { "auto_switch", "caps", "cycle_us", "group", "known", "peer" };
