@@ -8,6 +8,7 @@ import SwiftUI
 struct EtaPanel: View {
     @ObservedObject var p: Player
     var pairedRow: ((_ name: String, _ caption: String, _ toggle: AnyView) -> AnyView)?   // the app's own row for the paired receiver (ETA Player: with its update)
+    var pill: (() -> Void)?   // only the three icons, small, for a toolbar; a click calls this
     var sidebar = false   // laid out like the sidebar of Apple's own apps: no boxes, small headings, rows with an icon, the details at the bottom
     @State private var confirmUnpair = false
     @State private var otherDacs = false   // the receiver's unused DACs, folded away
@@ -179,7 +180,7 @@ struct EtaPanel: View {
             if !caption.isEmpty { Text(caption).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
         }
         HStack(spacing: 10) {
-            if sidebar { Tile(icon: "cpu", color: Tone.purple) }
+            if sidebar { Tile(icon: "cpu") }
             if st == "discovered" || st == "refused" {
                 HStack { label; Spacer(); Button("Pair") { p.run("pair " + r.id) }.disabled(st == "refused") }
             } else {
@@ -291,7 +292,7 @@ struct EtaPanel: View {
         if !tell.lost { PathPicture(fit: Fit(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, usb: usbUs), level: n("level_ms").map { $0 * 1000 } ?? 0) }
     }
     @ViewBuilder var readingRows: some View {
-        if !counts.isEmpty { Toggle(isOn: $readings) { SettingLabel(name: "Interrupts and programs", icon: "gauge.with.needle", color: Tone.gray) } }
+        if !counts.isEmpty { Toggle(isOn: $readings) { SettingLabel(name: "Interrupts and programs", icon: "gauge.with.needle") } }
     }
 
     /// What the experts' tiles show. Amber: worth a look.
@@ -320,23 +321,23 @@ struct EtaPanel: View {
     }
 
     /// One setting: a coloured icon, what it is and does now, and its menu.
-    func setting(_ name: String, _ icon: String, _ color: Color, _ now: Binding<String>, _ all: [(String, String)]) -> some View {
-        let label = SettingLabel(name: name, icon: icon, color: color)
+    func setting(_ name: String, _ icon: String, _ now: Binding<String>, _ all: [(String, String)]) -> some View {
+        let label = SettingLabel(name: name, icon: icon)
         return apart(Picker(selection: now) { ForEach(all, id: \.0) { Text($0.1).tag($0.0) } } label: { label }, all.first { $0.0 == now.wrappedValue }?.1 ?? now.wrappedValue, label)
     }
 
     @ViewBuilder func expert(_ paired: Bool) -> some View {
         steps
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 8, alignment: .top)], spacing: 8) { ForEach(tiles) { ReadingTile(r: $0) } }.padding(.vertical, 4)
-        setting("DSD", "waveform", Tone.purple,  Binding(get: { p.status["dsd"] as? String ?? "auto" }, set: { p.run("dsd \($0)") }), [("auto", "Auto"), ("native", "Native"), ("dop", "DoP")])
+        setting("DSD", "waveform", Binding(get: { p.status["dsd"] as? String ?? "auto" }, set: { p.run("dsd \($0)") }), [("auto", "Auto"), ("native", "Native"), ("dop", "DoP")])
         let ifs = p.interfaces["interfaces"] as? [[String: Any]] ?? []
         let path = p.interfaces["mode"] as? String ?? "auto"
-        setting("Network", "network", Tone.blue, Binding(get: { path }, set: { p.run("interface \($0)") }),
+        setting("Network", "network", Binding(get: { path }, set: { p.run("interface \($0)") }),
                 [("auto", "Auto")] + ifs.map { f in
                     let name = f["name"] as? String ?? "?"
                     return (name, "\(f["label"] as? String ?? name) (\(name))\(f["link"] as? Bool == true ? "" : ", no link")")
                 })
-        setting("Sender", "paperplane.fill", Tone.green,  Binding(get: { p.status["sender_mode"] as? String ?? "normal" }, set: { p.run("sender \($0)") }), [("priority", "Priority"), ("normal", "Normal"), ("standby", "Standby")])
+        setting("Sender", "paperplane.fill", Binding(get: { p.status["sender_mode"] as? String ?? "normal" }, set: { p.run("sender \($0)") }), [("priority", "Priority"), ("normal", "Normal"), ("standby", "Standby")])
         readingRows
     }
 
@@ -344,7 +345,7 @@ struct EtaPanel: View {
     var detailsButton: some View {
         Button { details.toggle() } label: {
             HStack(spacing: 10) {
-                Tile(icon: "slider.horizontal.3", color: Tone.gray)
+                Tile(icon: "slider.horizontal.3")
                 Text("Details for Experts")
                 Spacer()
                 Image(systemName: "chevron.up").font(.caption.weight(.semibold)).foregroundStyle(.secondary).rotationEffect(.degrees(details ? 180 : 0))
@@ -355,12 +356,15 @@ struct EtaPanel: View {
     @ViewBuilder func expertRows(_ paired: Bool) -> some View {
         expert(paired)
         Toggle(isOn: Binding(get: { p.status["auto_switch"] as? Bool ?? true }, set: { p.run("autoswitch \($0 ? "on" : "off")") })) {
-            SettingLabel(name: "Move to another receiver", icon: "arrow.triangle.swap", color: Tone.gray, about: "The other amp may be louder")
+            SettingLabel(name: "Move to another receiver", icon: "arrow.triangle.swap", about: "The other amp may be louder")
         }
     }
 
     var body: some View {
         Group {
+            if let pill {
+                Button(action: pill) { PathPill(tell: tell, name: s("receiver"), dac: p.status["dac"] as? String ?? "", rate: rateName) }.buttonStyle(.plain)
+            } else {
             if sidebar {
                 VStack(spacing: 0) {
                     List { sections.lineLimit(nil) }.listStyle(.sidebar).toggleStyle(Apart()).environment(\.defaultMinListRowHeight, 34)
@@ -370,6 +374,7 @@ struct EtaPanel: View {
                 }
             } else {
                 Form { sections }.formStyle(.grouped)
+            }
             }
         }
         .onReceive(p.$status) { st in
@@ -486,7 +491,6 @@ enum PlayMode: CaseIterable {
 enum Tone {   // dark enough for white text on them
     static let purple = Color(red: 0.486, green: 0.227, blue: 0.929), blue = Color(red: 0.145, green: 0.388, blue: 0.922)
     static let green = Color(red: 0.102, green: 0.478, blue: 0.263), amber = Color(red: 1, green: 0.725, blue: 0.22)
-    static let gray = Color(red: 0.46, green: 0.46, blue: 0.49)
 }
 
 /// The line at the top: how it plays, and what to do about it.
@@ -552,21 +556,21 @@ struct ReadingTile: View {
     }
 }
 
-/// A white, filled symbol on a softly shaded tile, all one size, as in System Settings.
+/// A filled symbol on a clear tile, all one size and one colour: colour is for the bars and the status.
 struct Tile: View {
-    let icon: String, color: Color
+    let icon: String
     var body: some View {
-        Image(systemName: icon).symbolVariant(.fill).font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
-            .frame(width: 26, height: 26).background(color.gradient, in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+        Image(systemName: icon).symbolVariant(.fill).font(.system(size: 13, weight: .medium))
+            .frame(width: 26, height: 26).background(.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
     }
 }
 
 struct SettingLabel: View {
-    let name: String, icon: String, color: Color
+    let name: String, icon: String
     var about = ""
     var body: some View {
         HStack(spacing: 10) {
-            Tile(icon: icon, color: color)
+            Tile(icon: icon)
             VStack(alignment: .leading, spacing: 1) { Text(name); if !about.isEmpty { Text(about).font(.caption).foregroundStyle(.secondary).lineLimit(nil).fixedSize(horizontal: false, vertical: true) } }
         }
     }
@@ -643,7 +647,7 @@ struct PathPicture: View {
     /// piece 0: one bar, as full as the memory is.
     func row(_ name: String, _ icon: String, _ size: String, _ piece: Int, _ color: Color, _ bad: Bool) -> some View {
         GridRow {
-            Tile(icon: icon, color: bad ? .orange : color)
+            Tile(icon: icon)
             Text(name).fixedSize().gridColumnAlignment(.leading)
             Canvas { g, s in
                 let c = bad ? Color.orange : color
@@ -797,12 +801,12 @@ struct ReceiverCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .top, spacing: 0) {
-                chooser("Mac", [], "Send cycle", cycles, stop("laptopcomputer", Tone.blue, "Your Mac", Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "", menu: cycles != nil))
+                chooser("Mac", [], "Send cycle", cycles, stop("laptopcomputer", "Your Mac", Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "", menu: cycles != nil))
                 line(tone)
-                chooser("receiver", receivers, "Receiver buffer", buffers, stop("cpu", Tone.purple, name + more(receivers), tell.lost ? "" : path, menu: !receivers.isEmpty || buffers != nil))
+                chooser("receiver", receivers, "Receiver buffer", buffers, stop("cpu", name + more(receivers), tell.lost ? "" : path, menu: !receivers.isEmpty || buffers != nil))
                 line(tell.lost ? .gray.opacity(0.4) : tone)
-                if tell.lost || dac.isEmpty { stop("speaker.wave.2", .gray, "DAC", "").opacity(0.4) } else {
-                    chooser("DAC", dacs, "USB cycle", usbs, stop("speaker.wave.2", Tone.green, dac + more(dacs), rate, menu: !dacs.isEmpty || usbs != nil))
+                if tell.lost || dac.isEmpty { stop("speaker.wave.2", "DAC", "").opacity(0.4) } else {
+                    chooser("DAC", dacs, "USB cycle", usbs, stop("speaker.wave.2", dac + more(dacs), rate, menu: !dacs.isEmpty || usbs != nil))
                 }
             }.contentShape(Rectangle()).help(tell.title + ": " + tell.text)   // the status, with the mouse over the lines
                 .accessibilityElement(children: .contain).accessibilityLabel(tell.title + ". " + tell.text)
@@ -819,11 +823,12 @@ struct ReceiverCard: View {
         Capsule().fill(color).frame(height: 5).frame(maxWidth: .infinity).padding(.horizontal, -12).frame(height: 48).contentShape(Rectangle()).help(tell.title + ": " + tell.text)
     }
 
-    func stop(_ icon: String, _ color: Color, _ title: String, _ text: String, menu: Bool = false) -> some View {
+    /// One colour, as Apple draws its toolbars: only the lines are coloured, they say how it plays.
+    func stop(_ icon: String, _ title: String, _ text: String, menu: Bool = false) -> some View {
         VStack(spacing: 2) {
-            Image(systemName: icon).symbolVariant(.fill).font(.system(size: 20)).foregroundStyle(.white).frame(width: 48, height: 48).background(color.gradient, in: Circle())
+            Image(systemName: icon).symbolVariant(.fill).font(.system(size: 20)).frame(width: 48, height: 48).background(.primary.opacity(0.1), in: Circle())
                 .overlay(alignment: .bottomTrailing) {
-                    if menu { Image(systemName: "chevron.down.circle.fill").font(.system(size: 17)).symbolRenderingMode(.palette).foregroundStyle(.black, .white) }
+                    if menu { Image(systemName: "chevron.down.circle.fill").font(.system(size: 17)).symbolRenderingMode(.palette).foregroundStyle(scheme == .dark ? Color.black : .white, scheme == .dark ? Color.white : .black) }
                 }.padding(.bottom, 4)
             Text(title).font(.callout).lineLimit(1).minimumScaleFactor(0.75)
             Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -866,4 +871,21 @@ struct ReceiverCard: View {
             if let wrong { Label(wrong, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
         }.accessibilityElement(children: .ignore).accessibilityLabel("\(String(format: b.even ? "%.0f" : "%.1f", b.sends)) sends per buffer. \(wrong ?? "Even")")
     }
+}
+
+/// The way of the sound with the panel closed: the three icons, small. The names are in the text under the mouse.
+struct PathPill: View {
+    let tell: Tell, name: String, dac: String, rate: String
+    var body: some View {
+        HStack(spacing: 6) {
+            disc("laptopcomputer")
+            line(tell.tone)
+            disc("cpu")
+            line(tell.lost ? .gray.opacity(0.4) : tell.tone)
+            disc("speaker.wave.2").opacity(tell.lost || dac.isEmpty ? 0.4 : 1)
+        }.padding(.horizontal, 6).contentShape(Rectangle()).help(about).accessibilityElement(children: .ignore).accessibilityLabel(about)
+    }
+    var about: String { (tell.lost ? [tell.title, tell.text] : [tell.title, name, dac, rate]).filter { !$0.isEmpty }.joined(separator: ", ") }
+    func line(_ c: Color) -> some View { Capsule().fill(c).frame(width: 14, height: 3) }
+    func disc(_ icon: String) -> some View { Image(systemName: icon).symbolVariant(.fill).font(.system(size: 14)).frame(width: 24, height: 24) }
 }
