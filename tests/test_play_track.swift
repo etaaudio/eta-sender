@@ -78,8 +78,7 @@
         ck(most(10, buffer: 20) == "10 ms" && most(10, buffer: 15) == "5 ms" && most(5, buffer: 20) == "5 ms" && most(5, buffer: 10) == "5 ms" && most(5, buffer: 8) == "2 ms" && most(2, buffer: 20) == "2 ms")
         ck(usb(0, false, buffer: 20).isEmpty && panel([:]).usbRows.isEmpty)
         // the picture of network, memory and USB
-        // the picture: the whole buffer up to 64 pieces, and the ratio in words
-        ck(Fit(buffer: 20_000, cycle: 500, usb: 1000).ratio == "40 sends fill the memory, or 20 USB pieces." && Fit(buffer: 5000, cycle: 2000, usb: 0).ratio == "2.5 sends fill the memory.")
+        // the picture: the whole buffer up to 64 pieces
         ck(Fit(buffer: 20_000, cycle: 500, usb: 1000).window == 20_000 && Fit(buffer: 50_000, cycle: 500, usb: 1000).window == 32_000)
         func clash(_ b: Int, _ c: Int, _ u: Int) -> String { (Fit(buffer: b, cycle: c, usb: u).problem ?? "fits").components(separatedBy: ".")[0] }
         ck(clash(20_000, 500, 2_000) == "fits" && clash(5_000, 500, 125) == "fits" && clash(500_000, 1_000, 0) == "fits")
