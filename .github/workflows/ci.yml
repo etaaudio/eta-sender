@@ -67,8 +67,6 @@ jobs:
       - run: make -C windows
       - name: Smoke test
         run: windows/eta-send.exe --list-interfaces
-      - name: How early the timer wakes, and what the spin costs
-        run: windows/timer-check.exe
 
   driver:
     name: Windows driver (Driver Kit)
