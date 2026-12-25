@@ -46,6 +46,7 @@ bool status_take_unpair(void) { return false; }
 uint32_t status_take_cycle(void) { return 0; }
 int status_take_dsd(void) { return -1; }
 uint32_t status_take_rx_buffer(void) { return 0; }
+int status_take_rx_block(void) { return -1; }
 int status_take_mode(void) { return -1; }
 static int as_asked = -1;
 int status_take_autoswitch(void) { int v = as_asked; as_asked = -1; return v; }
