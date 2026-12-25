@@ -82,7 +82,7 @@ static char *reply_for(char *cmd, const player_who *who)
         else req = &rxbuf_req;   /* us */
     } else if (!strncmp(cmd, "rx usb ", 7)) {   /* revision 1.13, for tests */
         int us = eta_block_parse(cmd + 7);
-        if (us < 0) bad = "rx usb takes auto, 0.125, 0.25, 0.5, 1 or 2 (ms)";
+        if (us < 0) bad = "rx usb takes auto, 0.125, 0.25, 0.5, 1, 2, 5 or 10 (ms)";
         else { req = &block_req; v = (uint32_t)us + 1; }
     } else if (!strncmp(cmd, "rx output ", 10)) {   /* SPEC 7.4; several DACs in sync: revision 1.10 */
         const char *l = cmd + 10;

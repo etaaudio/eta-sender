@@ -25,7 +25,7 @@ static void usage(void)
         "       eta autoswitch on|off             (play to another receiver when yours is gone; default on)\n"
         "       eta rx output                     (the receiver's DACs; * in use, L the leader)\n"
         "       eta rx output <id> [<id>...]      (play on these DACs, up to 4, in sync; the first leads)\n"
-        "       eta rx usb [auto|<ms>]            (for tests: the receiver's USB block, 0.125 to 2 ms; alone: what it is now)\n"
+        "       eta rx usb [auto|<ms>]            (for tests: the receiver's USB block, 0.125 to 10 ms; alone: what it is now)\n"
         "       eta rx update <file.update>       (give the receiver this system; music stops, and it restarts)\n"
         "       eta histo --dump <file.csv>\n"
         "       eta peers                         (receivers heard recently)\n"

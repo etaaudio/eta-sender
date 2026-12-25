@@ -255,10 +255,11 @@ struct EtaPanel: View {
     /// The USB cycle: how much sound the receiver hands to USB at a time, for those that can change it (revision 1.13). 0: automatic.
     /// At most half the buffer: etad refuses more.
     var usbUs: Int { Int(((n("usb_block_ms") ?? 0) * 1000).rounded()) }
+    var usbMost: Int { Int(((n("usb_block_max_ms") ?? 2) * 1000).rounded()) }   // 5 and 10 ms from revision 1.18
     var usbAuto: Bool { p.status["usb_block_auto"] as? Bool ?? true }
     var usbRows: [(us: Int, name: String)] {
         usbUs == 0 ? [] : [(0, usbAuto ? String(format: "Automatic (now %g ms)", Double(usbUs) / 1000) : "Automatic")]
-            + [125, 250, 500, 1_000, 2_000].filter { 2 * $0 <= bufferUs || (!usbAuto && $0 == usbUs) }.map { ($0, String(format: "%g ms", Double($0) / 1000)) }
+            + [125, 250, 500, 1_000, 2_000, 5_000, 10_000].filter { ($0 <= usbMost && 2 * $0 <= bufferUs) || (!usbAuto && $0 == usbUs) }.map { ($0, String(format: "%g ms", Double($0) / 1000)) }
     }
     func usbCommand(_ us: Int) -> String { us == 0 ? "rx usb auto" : String(format: "rx usb %g", Double(us) / 1000) }
     @ViewBuilder var readingRows: some View {
