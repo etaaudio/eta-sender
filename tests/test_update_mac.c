@@ -207,6 +207,7 @@ int main(void)
 
     begin("while music plays: it stops, the update goes, and music can play afterwards", GOOD);
     music = true; run(2); assert(R.playing); assert(!send_file(sizeof file)); assert(stopped);
+    run(.1); assert(R.playing && c.sp.hold); run(.3); assert(!R.playing);   /* it fades out, then the stream closes */
     music = true;   /* somebody presses play meanwhile */
     run(40); IS(UPD_DONE); run(2); assert(R.playing); music = false; run(1);
 

@@ -1977,7 +1977,8 @@ static void tick(void)
     bool want = wants_stream();
     /* The plug-in's IO stopped a moment ago (Chrome between videos): one receiver alone keeps its
      * stream, silent, for ETA_IO_HOLD_NS. Closing and reopening restarts the receiver's DAC: a glitch. */
-    bool held = !want && !update_active(&upd) && atomic_load(&smode) != SENDER_STANDBY && c.st == STREAMING && ng == 1 && !play_active() && now - c.want_at < ETA_IO_HOLD_NS;
+    bool held = !want && c.st == STREAMING && ng == 1 && (update_active(&upd) ? now < upd.rest :   /* what plays fades out before an update */
+                atomic_load(&smode) != SENDER_STANDBY && !play_active() && now - c.want_at < ETA_IO_HOLD_NS);
     if (want) { c.want_at = now; listen_ring(now); }
     else if (!held) { c.last_sound = 0; c.yielded = false; }   /* IO stopped: the next start is new audio */
     if (c.yielded && (!c.last_sound || now - c.last_sound > QUIET_ANEW_NS)) c.yielded = false;
@@ -2531,8 +2532,9 @@ int control_update(uint8_t *file, size_t size, eta_update *what, const char **er
         e = update_start(&upd, file, size, rx_system, rx_version, c.caps.n > 0, c.peer_epoch, room, now);
         if (e) return;
         play_stop();   /* its music would start again by itself after the update */
-        if (c.st == STREAMING) stop_stream(now, true);
+        if (c.st == STREAMING) upd.rest = now + 200 * MS + (c.buffer_us ? c.buffer_us : ETA_TARGET_MS * 1000) * 1000ull;   /* held: the fade, and the receiver's buffer, play out */
         update_pump(now);
+        atomic_store(&updating, true);
     });
     *err = e;
     return e ? -1 : 0;

@@ -35,8 +35,8 @@ test-etad:
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon \
 	    ../tests/test_etad_pairing.c Daemon/pairing.c -o $(OUT)/test_etad_pairing
 	$(OUT)/test_etad_pairing
-	$(CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon \
-	    ../tests/test_switch_mac.c Daemon/pairing.c Daemon/peers.c Daemon/json.c Daemon/caps.c $(COMMON)/eta_proto.c $(COMMON)/eta_timeline.c \
+	$(CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon $(UPDATE_INC) \
+	    ../tests/test_switch_mac.c Daemon/update.c $(UPDATE_SRC) Daemon/pairing.c Daemon/peers.c Daemon/json.c Daemon/caps.c $(COMMON)/eta_proto.c $(COMMON)/eta_timeline.c \
 	    $(COMMON)/eta_clock.c $(COMMON)/eta_format.c $(COMMON)/eta_histo.c $(COMMON)/eta_conf.c \
 	    -framework CoreFoundation -framework SystemConfiguration -o $(OUT)/test_switch_mac
 	$(OUT)/test_switch_mac
