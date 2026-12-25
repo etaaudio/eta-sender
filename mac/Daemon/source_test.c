@@ -81,9 +81,9 @@ bool play_ready(void) { return atomic_load(&P.published); }
 bool play_paused(void) { return atomic_load(&P.paused); }
 void play_stop(void) { atomic_store(&P.stop, true); }
 void play_pause(void) { if (atomic_load(&P.active)) atomic_store(&P.hold, 1); }
-void play_resume(void) { atomic_store(&P.hold, 0); }
-void play_toggle(void) { if (atomic_load(&P.active)) atomic_fetch_xor(&P.hold, 1); }
-void play_skip(int dir) { if (atomic_load(&P.active)) atomic_store(&P.skip, dir); }
+void play_resume(void) { atomic_store(&P.hold, 0); control_play(); }
+void play_toggle(void) { if (atomic_load(&P.active) && atomic_fetch_xor(&P.hold, 1)) control_play(); }
+void play_skip(int dir) { if (atomic_load(&P.active)) { atomic_store(&P.skip, dir); control_play(); } }
 void play_seek(double s) { if (atomic_load(&P.active) && s >= 0) atomic_store(&P.seek_ms, (int64_t)(s * 1000)); }
 
 const char *play_name(void) { return P.name; }
@@ -427,6 +427,7 @@ int play_start(const play_req *r, const char **err)
     pthread_t t;
     pthread_create(&t, NULL, thread_main, NULL);
     pthread_detach(t);
+    control_play();
     control_wake();
     return 0;
 }

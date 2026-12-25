@@ -11,6 +11,8 @@ static _Atomic uint32_t n_heard;
 static uint32_t epoch;
 bool control_dsd_use_dop(uint32_t r) { (void)r; return false; }
 void control_wake(void) {}
+static int woken;   /* times play was pressed: control.c ends standby then */
+void control_play(void) { woken++; }
 static int take(const uint8_t d[6], const void *b, size_t len)
 {
     (void)d;
@@ -72,7 +74,7 @@ int main(void)
     static play_req r = { .file = true, .n = 1, .name = { "sine" } };
     r.fd[0] = dup(fileno(f));
     const char *err;
-    assert(!play_start(&r, &err));
+    assert(!play_start(&r, &err) && woken == 1);
     while (!play_ready()) usleep(1000);
     open_stream();
     uint32_t from = 0;
@@ -123,6 +125,11 @@ int main(void)
         }
         if (!on) { play_resume(); with_control(120); }
     }
+    int w0 = woken;
+    play_pause(); assert(woken == w0);
+    play_toggle(); assert(woken == w0 + 1);
+    play_toggle(); assert(woken == w0 + 1);   /* pressed to pause */
+    play_resume(); assert(woken == w0 + 2);
     puts("ok   pause and play pressed quickly, or while it fades: the last press counts");
     play_stop();
     for (int i = 0; i < 500 && play_active(); i++) cycles(1);

@@ -2098,6 +2098,13 @@ static void tick(void)
 
 void control_wake(void) { dispatch_async(q, ^{ tick(); }); }
 
+/* Pressing play ends standby: the player would show a song as playing while nothing is sent. Not from q. */
+void control_play(void)
+{
+    const char *err;
+    if (atomic_load(&smode) == SENDER_STANDBY) control_set_sender_mode("normal", &err);
+}
+
 static int send_on(int ifi, const uint8_t dst[6], const void *buf, size_t len)
 {
     return ifi < 0 || ifi >= c.nifs ? -ENETDOWN : bpf_send(&c.ifs[ifi], dst, buf, len);

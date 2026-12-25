@@ -247,6 +247,7 @@ int  status_sock_open(void);                   /* as root, before dropping privi
 void status_sock_start(void);                  /* serve on a dispatch source */
 /* play: source_test.c asks control to stream; returns 0 or -1 with *err set */
 void control_wake(void);
+void control_play(void);   /* the user pressed play: that ends standby */
 
 /* ---- update.c: an update file to the receiver (SPEC 7.5) ---- */
 enum { UPD_NONE, UPD_BEGIN, UPD_SENDING, UPD_WRITING, UPD_RESTARTING, UPD_KEEPING, UPD_DONE, UPD_FAILED };
