@@ -30,6 +30,8 @@ uint32_t status_take_cycle(void);
 /* `dsd auto|native|dop`: 0, 1, 2; -1 when not asked. */
 int status_take_dsd(void);
 uint32_t status_take_rx_buffer(void);
+/* `rx usb <ms|auto>`: the USB block, us, 0 = automatic; -1 when not asked. */
+int status_take_rx_block(void);
 /* `sender normal|priority|standby`: 0, 1, 2; -1 when not asked. */
 int status_take_mode(void);
 /* `autoswitch off|on` (SPEC 11.5): 0, 1; -1 when not asked. */

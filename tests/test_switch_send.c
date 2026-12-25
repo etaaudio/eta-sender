@@ -25,12 +25,14 @@ int net_udp_send(net_tx *n, const net_addr *d, const void *b, size_t len) { (voi
 int net_udp_recv(net_tx *n, uint8_t *b, size_t c, net_addr *a) { (void)n; (void)b; (void)c; (void)a; return 0; }
 bool net_wifi(const char *i) { (void)i; return false; }
 int drv_open(void) { return 0; }
-drv_format drv_get_format(void) { return (drv_format){ .rate = 48000, .phys = ETA_PHYS_S16, .known = true, .running = music }; }
+static uint32_t device_rate = 48000;
+drv_format drv_get_format(void) { return (drv_format){ .rate = device_rate, .phys = ETA_PHYS_S16, .known = true, .running = music }; }
 void drv_read(eta_format w, uint8_t *o, uint32_t f, uint32_t owed) { (void)owed; memset(o, music, (size_t)f * eta_bytes_per_frame(w)); }
 void drv_set_ppb(int64_t p) { (void)p; }
 drv_stats drv_get_stats(void) { return (drv_stats){ 0 }; }
 void player_init(void) {}
-bool player_want(eta_phys *p, uint32_t *r) { (void)p; (void)r; return false; }
+static bool song;   /* the file player has one going */
+bool player_want(eta_phys *p, uint32_t *r) { *p = ETA_PHYS_S16; *r = 48000; return song; }
 void player_dop(void) {}
 void player_dsd_changed(void) {}
 void player_unplayable(const char *w) { (void)w; }
@@ -45,7 +47,9 @@ bool status_take_unpair(void) { return false; }
 uint32_t status_take_cycle(void) { return 0; }
 int status_take_dsd(void) { return -1; }
 uint32_t status_take_rx_buffer(void) { return 0; }
-int status_take_mode(void) { return -1; }
+int status_take_rx_block(void) { return -1; }
+static int mode_asked = -1;
+int status_take_mode(void) { int v = mode_asked; mode_asked = -1; return v; }
 static int as_asked = -1;
 int status_take_autoswitch(void) { int v = as_asked; as_asked = -1; return v; }
 bool status_take_rx_pair(char o[2 * ETA_DEVID_LEN + 1]) { (void)o; return false; }
@@ -139,6 +143,21 @@ int main(void)
     assert(f && fgets(v, sizeof v, f) && !strncmp(v, "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1", 32) && !strncmp(g[0].sel, v, 32));
     fclose(f);
     remove(state_path("group"));
+
+    begin("the music's rate changes while the receiver answers OPEN: opened again at the new one", "");
+    music = true;
+    for (int k = 0; k < 30 && !R[OLD].opens; k++) run(.1);
+    assert(R[OLD].opens == 1 && R[OLD].rate == 48000 && !s.streaming);
+    device_rate = 44100;
+    run(1); assert(s.streaming && cfg.rate == 44100 && R[OLD].rate == 44100 && R[OLD].opens == 2);
+    device_rate = 48000;
+
+    begin("standby: a song that was going stays silent; pressing play ends it", "");
+    song = true; run(3); assert(s.playing && R[OLD].playing);
+    mode_asked = MODE_STANDBY; run(3); assert(s.mode == MODE_STANDBY && !R[OLD].playing);
+    song = false; run(1); assert(s.mode == MODE_STANDBY);
+    song = true; run(3); assert(s.mode == MODE_NORMAL && R[OLD].playing);
+    song = false; run(1); remove(state_path("sender_mode"));
 
     begin("--receivers: never", "");
     cfg.receivers = "Beta-OS"; set_group("Beta-OS", T); run(3);

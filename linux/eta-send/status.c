@@ -32,7 +32,7 @@ typedef int sock_t;
 
 static eta_mutex mu;
 static char *snap[3];        /* status, peers, interfaces */
-static uint32_t unpair_req, cycle_req, rxbuf_req, dsd_req, mode_req, asw_req;   /* 0 = none; dsd_req, mode_req, asw_req: the choice + 1 */
+static uint32_t unpair_req, cycle_req, rxbuf_req, block_req, dsd_req, mode_req, asw_req;   /* 0 = none; block_req, dsd_req, mode_req, asw_req: the value + 1 */
 static char rxpair_req[2 * ETA_DEVID_LEN + 1];       /* "" = none */
 static char group_req[8 * 66];   /* revision 1.9: `group a,b`; valid while group_set */
 static bool group_set;
@@ -80,6 +80,10 @@ static char *reply_for(char *cmd, const player_who *who)
     } else if (!strncmp(cmd, "rx buffer ", 10)) {
         if (!(v = eta_buffer_parse(cmd + 10))) bad = "buffer must be 10..500 ms, or less if the receiver can (1.5)";
         else req = &rxbuf_req;   /* us */
+    } else if (!strncmp(cmd, "rx usb ", 7)) {   /* revision 1.13, for tests */
+        int us = eta_block_parse(cmd + 7);
+        if (us < 0) bad = "rx usb takes auto, 0.125, 0.25, 0.5, 1, 2, 5 or 10 (ms)";
+        else { req = &block_req; v = (uint32_t)us + 1; }
     } else if (!strncmp(cmd, "rx output ", 10)) {   /* SPEC 7.4; several DACs in sync: revision 1.10 */
         const char *l = cmd + 10;
         int n = 0;
@@ -260,6 +264,7 @@ static uint32_t take(uint32_t *req)
 bool status_take_unpair(void) { return lsock != BAD_SOCK && take(&unpair_req); }
 uint32_t status_take_cycle(void) { return lsock != BAD_SOCK ? take(&cycle_req) : 0; }
 uint32_t status_take_rx_buffer(void) { return lsock != BAD_SOCK ? take(&rxbuf_req) : 0; }
+int status_take_rx_block(void) { return lsock != BAD_SOCK ? (int)take(&block_req) - 1 : -1; }
 int status_take_mode(void) { return lsock != BAD_SOCK ? (int)take(&mode_req) - 1 : -1; }
 int status_take_autoswitch(void) { return lsock != BAD_SOCK ? (int)take(&asw_req) - 1 : -1; }
 

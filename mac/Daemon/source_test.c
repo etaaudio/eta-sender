@@ -19,7 +19,9 @@
 #include <unistd.h>
 
 static struct {
-    _Atomic bool active, stop, paused, want_pause, want_resume;
+    _Atomic bool active, stop;
+    _Atomic bool paused;           /* reached: the stream may close. Only the play thread sets it */
+    _Atomic int hold;              /* 1: the user wants it paused; pause, resume and toggle set it, the play thread follows */
     _Atomic bool published;        /* the current segment's format is in the shm: control may open a stream for it */
     _Atomic int skip;              /* +1 next, -1 previous; taken by the play thread */
     _Atomic int64_t seek_ms;       /* -1, or where to go in the current track */
@@ -30,11 +32,13 @@ static struct {
     uint32_t tdsd;                 /* a DSD track: its DSD rate; 0 for PCM */
     bool tdop;                     /* that DSD track goes as DoP */
     uint64_t tframes, tpos;        /* its length; frames read from it so far */
+    int last;                      /* the track read before it, to its end: last_pos frames */
+    uint64_t last_pos;
     uint32_t phys, rate;           /* the stream's format (a segment: tracks in one format, gapless) */
     eta_ts ts;
     eta_format fill_fmt;
     uint64_t total, limit;         /* frames written in all; --seconds (0 = none) */
-    uint64_t seg_pos0;             /* stream position where the current track began (for its position) */
+    uint64_t seg_pos0;             /* stream position where the current track began (for its position); UINT64_MAX until its stream starts */
     uint64_t pos_base;             /* the track frame at seg_pos0 (non-zero after a seek or a pause) */
     pthread_mutex_t mu;            /* name, index, lengths for status */
     char name[128];
@@ -76,9 +80,10 @@ bool play_active(void) { return atomic_load(&P.active); }
 bool play_ready(void) { return atomic_load(&P.published); }
 bool play_paused(void) { return atomic_load(&P.paused); }
 void play_stop(void) { atomic_store(&P.stop, true); }
-void play_pause(void) { if (atomic_load(&P.active)) atomic_store(&P.want_pause, true); }
-void play_resume(void) { atomic_store(&P.want_resume, true); }
-void play_skip(int dir) { if (atomic_load(&P.active)) atomic_store(&P.skip, dir); }
+void play_pause(void) { if (atomic_load(&P.active)) atomic_store(&P.hold, 1); }
+void play_resume(void) { atomic_store(&P.hold, 0); control_play(); }
+void play_toggle(void) { if (atomic_load(&P.active) && atomic_fetch_xor(&P.hold, 1)) control_play(); }
+void play_skip(int dir) { if (atomic_load(&P.active)) { atomic_store(&P.skip, dir); control_play(); } }
 void play_seek(double s) { if (atomic_load(&P.active) && s >= 0) atomic_store(&P.seek_ms, (int64_t)(s * 1000)); }
 
 const char *play_name(void) { return P.name; }
@@ -102,7 +107,7 @@ void play_info(play_status *o)
     o->position_s = P.rate ? (double)((rp > P.seg_pos0 ? rp - P.seg_pos0 : 0) + P.pos_base) / P.rate : 0;
     if (o->duration_s && o->position_s > o->duration_s) o->position_s = o->duration_s;
     pthread_mutex_unlock(&P.mu);
-    o->paused = atomic_load(&P.paused);
+    o->paused = atomic_load(&P.hold);
 }
 
 /* Open track i (closing the current one). False: unplayable, logged and skipped by the caller. */
@@ -140,6 +145,7 @@ static bool open_track(int i)
     P.tframes = frames;
     P.tpos = 0;
     P.pos_base = 0;
+    P.seg_pos0 = UINT64_MAX;       /* the stream before counts for nothing here */
     snprintf(P.name, sizeof P.name, "%s", P.r.name[i]);
     pthread_mutex_unlock(&P.mu);
     fprintf(stderr, "etad: play %d/%d: %s (format %u, %u Hz, %.1f s)\n", i + 1, P.r.n, P.r.name[i], phys, rate,
@@ -178,6 +184,8 @@ static uint32_t fill(uint64_t pos, uint32_t n)
             done += got;
             if (got < k) {   /* end of this track: on to the next, in this stream if the format matches */
                 int next = P.idx + 1;
+                P.last = P.idx;
+                P.last_pos = P.tpos;
                 if (!open_from(next, 1)) { dec_close(P.d); P.d = NULL; P.idx = P.r.n; break; }
                 if (P.tphys != P.phys || P.trate != P.rate) break;   /* a new stream for it */
                 pthread_mutex_lock(&P.mu);
@@ -217,6 +225,25 @@ static void publish_format(void)
     control_wake();
 }
 
+/* A pause, a stop or a skip cuts the music: fade what the sender hasn't taken yet and wait until that is sent.
+ * Returns the position after the fade (or as far as it was sent), or wp unchanged where nothing is faded (DSD, the test signal, the last moments). */
+static uint64_t fade_out(uint64_t wp, uint32_t rate)
+{
+    eta_shm *s = W.shm;
+    uint32_t rf = s->ring_frames, bpf = s->bytes_per_frame, n = rate * FADE_MS / 1000;
+    uint32_t cycle = eta_cycle_ok(W.sp.cycle_us) ? W.sp.cycle_us : ETA_CYCLE_US;
+    /* what the sender may take while we fade: one cycle, and 2 ms for a late one. No more: the next song waits for this */
+    uint64_t at = atomic_load_explicit(&s->read_pos, memory_order_acquire) + (uint64_t)rate * (cycle + 2000) / 1000000;
+    if (!P.r.file || P.phys > ETA_SHM_PHYS_F32 || P.tdop || at + n > wp) return wp;
+    for (uint64_t i = 0; at + i < wp; i++) {
+        uint8_t *f = s->ring + (size_t)((at + i) % rf) * bpf;
+        fade_frame(P.phys, f, f, i < n ? n - 1 - (uint32_t)i : 0, n);
+    }
+    for (int i = 0; i < 200 && link_streaming() && atomic_load_explicit(&s->read_pos, memory_order_acquire) < at + n; i++) nanosleep(&(struct timespec){ 0, 500000 }, NULL);
+    uint64_t sent = atomic_load_explicit(&s->read_pos, memory_order_acquire);
+    return sent < at + n ? sent : at + n;   /* the stream ended before the fade: what wasn't sent wasn't heard */
+}
+
 enum { SEG_END, SEG_STOP, SEG_PAUSE, SEG_SKIP, SEG_SEEK };
 
 /* One stream: wait for it to open, then keep the ring 50 ms ahead of its timeline. */
@@ -229,14 +256,21 @@ static int segment(bool reopen)
     while (!link_streaming()) {
         if (atomic_load(&P.stop)) return SEG_STOP;
         if (atomic_load(&P.skip)) return SEG_SKIP;
+        if (atomic_load(&P.hold)) return SEG_PAUSE;   /* paused again before it started: nothing was read */
         nap();
     }
     uint32_t rf = s->ring_frames, rate = s->rate, ahead = rate * ETA_TARGET_MS / 1000;
     pthread_mutex_lock(&P.mu);
+    atomic_store_explicit(&s->read_pos, 0, memory_order_release);   /* the last stream's, or the position shown would jump */
     P.seg_pos0 = 0;
     pthread_mutex_unlock(&P.mu);
     uint64_t wp = fill(0, ahead), end = wp < ahead ? wp : 0;   /* write ahead before the first anchor */
     atomic_store_explicit(&s->write_pos, wp, memory_order_release);
+    atomic_store_explicit(&s->read_pos, 0, memory_order_release);   /* the last stream's: a short rest would look sent. The sender waits for the anchor */
+    /* The sending thread naps up to 20 ms between streams. The timeline starts once it is awake (its next cycle), or the
+     * start of every song and resume would be over before the first packet. */
+    uint64_t beat = atomic_load(&s->daemon_heartbeat);
+    for (int i = 0; i < 200 && atomic_load(&s->daemon_heartbeat) == beat; i++) nanosleep(&(struct timespec){ 0, 200000 }, NULL);
     eta_lap cur, next;
     int64_t ppb = atomic_load(&s->rate_offset_ppb);
     /* Laps of 250 ms (design: Timeline), not the ring length: the offset takes effect once per lap. */
@@ -247,7 +281,7 @@ static int segment(bool reopen)
     int why = SEG_END;
     while (1) {
         if (atomic_load(&P.stop)) { why = SEG_STOP; break; }
-        if (atomic_exchange(&P.want_pause, false)) { why = SEG_PAUSE; break; }
+        if (atomic_load(&P.hold)) { why = SEG_PAUSE; break; }
         if (atomic_load(&P.skip)) { why = SEG_SKIP; break; }
         if (atomic_load(&P.seek_ms) >= 0) { why = SEG_SEEK; break; }
         uint64_t now = mach_absolute_time();
@@ -276,19 +310,26 @@ static int segment(bool reopen)
         struct timespec t = { 0, 1000000 };
         nanosleep(&t, NULL);
     }
-    if (why == SEG_PAUSE && P.d) {   /* resume where the DAC stopped, not where decoding had got to */
-        uint64_t rp = atomic_load_explicit(&s->read_pos, memory_order_acquire), unsent = wp > rp ? wp - rp : 0;
-        uint64_t back = unsent <= P.tpos ? P.tpos - unsent : 0;
-        if (!dec_seek(P.d, back)) { P.tpos = back; pthread_mutex_lock(&P.mu); P.pos_base = back; pthread_mutex_unlock(&P.mu); }
-    }
+    uint64_t heard = why == SEG_END ? wp : fade_out(wp, rate);
     eta_lap none = { 0 };
-    eta_anchor_publish(&s->anchor, &none, 0);
+    eta_anchor_publish(&s->anchor, &none, 0);   /* before the file is looked up below: that can take a while on a busy Mac */
+    if (why == SEG_PAUSE && P.r.file) {   /* resume where the DAC stopped, not where decoding had got to */
+        uint64_t rp = heard < wp ? heard : atomic_load_explicit(&s->read_pos, memory_order_acquire), unsent = wp > rp ? wp - rp : 0;
+        uint64_t in = P.d ? P.tpos : 0;
+        if (unsent > in && P.last_pos && open_track(P.last)) {   /* that is in the track before, or decoding is past the last one */
+            P.tpos = P.last_pos;
+            unsent -= in;
+        }
+        uint64_t back = unsent <= P.tpos ? P.tpos - unsent : 0;
+        if (P.d && !dec_seek(P.d, back)) { P.tpos = back; pthread_mutex_lock(&P.mu); P.pos_base = back; P.seg_pos0 = UINT64_MAX; pthread_mutex_unlock(&P.mu); }
+    }
     return why;
 }
 
 static void *thread_main(void *arg)
 {
     (void)arg;
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);   /* it writes 50 ms ahead; on a busy Mac a normal thread waited its turn longer than that */
     eta_shm *s = W.shm;
     bool reopen = false;
     if (P.r.file && !open_from(P.r.start, 1)) goto done;
@@ -298,7 +339,7 @@ static void *thread_main(void *arg)
         if (ms >= 0 && P.d) {   /* go there in this track: a new stream starts at that frame */
             uint64_t f = (uint64_t)ms * P.trate / 1000;
             if (P.tframes && f >= P.tframes) f = P.tframes - 1;
-            if (!dec_seek(P.d, f)) { P.tpos = f; pthread_mutex_lock(&P.mu); P.pos_base = f; pthread_mutex_unlock(&P.mu); }
+            if (!dec_seek(P.d, f)) { P.tpos = f; pthread_mutex_lock(&P.mu); P.pos_base = f; P.seg_pos0 = UINT64_MAX; pthread_mutex_unlock(&P.mu); }
         }
         P.phys = P.r.file ? P.tphys : P.r.phys;
         P.rate = P.r.file ? P.trate : P.r.rate;
@@ -308,12 +349,13 @@ static void *thread_main(void *arg)
         if (why == SEG_PAUSE) {
             atomic_store(&P.paused, true);   /* control closes the stream (wants_stream is false) */
             control_wake();
-            atomic_store(&P.want_resume, false);
-            while (!atomic_load(&P.stop) && !atomic_load(&P.skip) && atomic_load(&P.seek_ms) < 0 &&
-                   !atomic_exchange(&P.want_resume, false)) nap();
+            while (!atomic_load(&P.stop) && !atomic_load(&P.skip) && atomic_load(&P.seek_ms) < 0 && atomic_load(&P.hold)) nap();
+            if (atomic_load(&P.skip) || atomic_load(&P.seek_ms) >= 0) atomic_store(&P.hold, 0);   /* a skip or a jump plays */
+            atomic_store(&P.published, false);   /* no stream before segment() has said what plays */
             atomic_store(&P.paused, false);
             control_wake();
-            reopen = false;   /* the stream is already closed */
+            for (int i = 0; i < 1000 && link_streaming() && !atomic_load(&P.stop); i++) nap();   /* a quick resume: it is still closing */
+            reopen = false;
             continue;
         }
         if (why == SEG_SKIP && P.r.file) {
@@ -353,6 +395,9 @@ int play_start(const play_req *r, const char **err)
     P.idx = 0;
     P.d = NULL;
     P.total = 0;
+    P.last_pos = 0;
+    P.pos_base = 0;
+    P.seg_pos0 = UINT64_MAX;
     P.limit = 0;
     *err = NULL;
     if (!r->file) {
@@ -375,14 +420,14 @@ int play_start(const play_req *r, const char **err)
     atomic_store(&P.stop, false);
     atomic_store(&P.skip, 0);
     atomic_store(&P.seek_ms, -1);
-    atomic_store(&P.want_pause, false);
-    atomic_store(&P.want_resume, false);
+    atomic_store(&P.hold, 0);
     atomic_store(&P.paused, false);
     atomic_store(&P.published, false);   /* until the first file is loaded and its format published */
     atomic_store(&P.active, true);
     pthread_t t;
     pthread_create(&t, NULL, thread_main, NULL);
     pthread_detach(t);
+    control_play();
     control_wake();
     return 0;
 }

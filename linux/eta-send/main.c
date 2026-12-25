@@ -100,6 +100,7 @@ typedef struct {
     char sel[65];                /* --receivers / `group`: a receiver NAME or DEVICE_ID hex; "" = whoever answers first */
     enum st st;
     bool paired, have_peer_epoch, pair_ok;
+    epoch_watch ew;
     net_addr peer;
     uint16_t peer_epoch, gen;
     uint8_t peer_id[ETA_DEVID_LEN];   /* SPEC 11.1 */
@@ -111,10 +112,12 @@ typedef struct {
     bool yielded;                /* TAKEN_OVER: no TAKEOVER until our audio starts anew */
     /* its stream */
     uint32_t ppc, cap_frames, seq;
+    uint32_t rate; eta_format fmt;   /* what its OPEN said */
     uint64_t base;               /* group position at its OPEN_OK: its wire position 0 */
     uint64_t join_at;            /* when it got OPEN_OK */
     /* the receiver's view, from STATUS */
     uint8_t rstate;
+    uint16_t rgen;               /* the stream it says it plays */
     uint32_t counters[6], underruns_seen;
     bool rx_running;
     bool have_lag;               /* revision 1.9: STATUS SYNC_LAG (SPEC 10.3) */
@@ -122,6 +125,9 @@ typedef struct {
     uint32_t slips;
     uint64_t lag_at;
     eta_caps caps;               /* its last CAPS formats */
+    uint32_t block_us;   /* its USB block, CAPS BLOCK_US (SPEC 1.13); 0 = it doesn't say */
+    bool block_auto;
+    uint32_t block_most;   /* the largest it takes, us (BLOCK_MAX_US, SPEC 1.18) */
     uint32_t buffer_us, buffer_min_us;   /* CAPS BUFFER_MS or BUFFER_US (SPEC 1.4, 1.12), and the smallest it can do; 0 = 50 ms */
     char rx_name[64], dac_name[64], last_error[96];
     struct { char id[65], name[41]; uint8_t flags; } rx_out[8];   /* CAPS OUTPUTS (SPEC 1.5): bit 0 in use, bit 1 leader (1.10) */
@@ -150,6 +156,7 @@ static struct {
     /* the group stream: one source, one cycle, one clock */
     bool streaming;              /* the cycle runs */
     int mode;                    /* `sender`: MODE_PRIORITY, MODE_NORMAL (the default) or MODE_STANDBY (no stream) */
+    bool song_on;                /* standby: the file player had a song going at the last look */
     uint64_t first_ok;           /* a member's OPEN_OK while the group waits for the others (0 = none yet) */
     uint32_t cycles;             /* turns the send order (SPEC 11.4) */
     uint16_t bpf;
@@ -457,6 +464,8 @@ static void start_open(member *m, uint64_t now)
     uint32_t payload = m->max_packet - ETA_AUDIO_HDR;
     m->ppc = eta_packets_per_cycle(cfg.rate, s.bpf, (uint16_t)payload, cfg.cycle_us);
     m->cap_frames = payload / s.bpf;
+    m->rate = cfg.rate;
+    m->fmt = cfg.fmt;
     if (m->ppc < 1 || m->ppc > 255) quit(1, "rate too high for this packet size (more than 255 packets per cycle)");
     m->gen = s.next_gen++;
     m->tries = 1;
@@ -740,10 +749,12 @@ static const char *fmt_name(uint8_t f)
 static bool new_epoch(member *m, uint16_t epoch)
 {
     bool changed = m->have_peer_epoch && epoch != m->peer_epoch;
+    uint16_t was = m->peer_epoch;
     m->have_peer_epoch = true;
     m->peer_epoch = epoch;
     if (changed) {
         fprintf(stderr, "%s: receiver restarted (new epoch)\n", who(m));
+        epoch_changed(&m->ew, was);
         m->max_packet = 0;
     }
     return changed;
@@ -861,6 +872,10 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
     bool restarted = new_epoch(m, epoch);
     m->caps_max_packet = eta_get16(t->v[ETA_TAG_MAX_PACKET]);
     m->buffer_us = eta_buffer_caps(t->v[ETA_TAG_BUFFER_MS], t->n[ETA_TAG_BUFFER_MS], t->v[ETA_TAG_BUFFER_US], t->n[ETA_TAG_BUFFER_US], &m->buffer_min_us);
+    const uint8_t *bl = t->n[ETA_TAG_BLOCK_US] == 8 ? t->v[ETA_TAG_BLOCK_US] : NULL;   /* revision 1.13 */
+    m->block_us = bl ? eta_get32(bl) : 0;
+    m->block_auto = bl && !eta_get32(bl + 4);
+    m->block_most = !bl ? 0 : t->n[ETA_TAG_BLOCK_MAX_US] == 4 ? eta_get32(t->v[ETA_TAG_BLOCK_MAX_US]) : 2000;
     set_level();   /* SPEC 10.2, 11.4: aim for the largest level asked */
     m->n_rx_wait = 0;   /* revision 1.8: senders waiting to pair, for ETA Player's Allow (`rx pair <id>`) */
     for (size_t i = 0; i + ETA_DEVID_LEN + 1 <= t->nlist[2] && m->n_rx_wait < 4;) {
@@ -913,6 +928,7 @@ static void on_status(member *m, const tlvs *t, uint16_t epoch, uint64_t now)
     bool streaming = m->rstate == ETA_ST_STREAMING;
     if (streaming && !(has(t, ETA_TAG_GENERATION, 2) && has(t, ETA_TAG_PLAYED_POS, 8) && has(t, ETA_TAG_COUNTERS, 24) &&
                        has(t, ETA_TAG_OUTPUT_DELAY, 4) && has(t, ETA_TAG_RING_LEVEL, 4))) { s.dropped++; return; }
+    if (streaming) m->rgen = eta_get16(t->v[ETA_TAG_GENERATION]);
     m->status_armed = true;
     m->last_status = now;
     if (new_epoch(m, epoch) && m->st != CLOSING && m->st != DISCOVERING) {
@@ -1360,6 +1376,7 @@ static void on_packet(const uint8_t *b, int len, const net_addr *src, uint64_t n
         }
     }
     if (!m) { s.dropped++; return; }
+    if (epoch_stray(&m->ew, m->paired && m->have_peer_epoch, m->peer_epoch, h.epoch, now, who(m))) return;
     m->peer.port = src->port;   /* UDP: answer the port it last used; identity ignores it */
     switch (h.type) {
     case ETA_T_CAPS:
@@ -1462,10 +1479,10 @@ static void publish_status(uint64_t now)
         s.playing || (cfg.driver && df.known && df.phys != ETA_PHYS_F32) ? "true" : "false",
         s.playing ? "ETA player" : cfg.driver ? (df.running ? HOST " (ETA driver)" : "idle (ETA driver)") : cfg.loopback ? "loopback capture" : cfg.file ? "file" : "test signal");
     n += snprintf(st + n, sizeof st - (size_t)n,
-        "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"dsd\":\"%s\",\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,"
+        "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"dsd\":\"%s\",\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"usb_block_ms\":%g,\"usb_block_auto\":%s,\"usb_block_max_ms\":%g,"
         "\"gaps\":%u,\"late_cycles\":%llu,\"underruns\":%u,\"packets\":%llu,\"overwrites\":0,\"late_io\":0,\"dropped\":%llu,",
         cfg.cycle_us, cfg.cycle_set, dsd_names[cfg.dsd], streaming ? jstr(fmt_name((uint8_t)cfg.fmt), a, sizeof a) : "null", m->max_packet, streaming ? m->ppc : 0, m->gen,
-        s.clk.ppb / 1000.0, streaming ? eta_clock_level_ms(&s.clk) : 0.0, group_buffer_us() / 1000.0, group_min_us() / 1000.0, m->counters[0], (unsigned long long)s.late_cycles,
+        s.clk.ppb / 1000.0, streaming ? eta_clock_level_ms(&s.clk) : 0.0, group_buffer_us() / 1000.0, group_min_us() / 1000.0, g[0].block_us / 1000.0, g[0].block_auto ? "true" : "false", g[0].block_most / 1000.0, m->counters[0], (unsigned long long)s.late_cycles,
         m->counters[3], (unsigned long long)s.packets, (unsigned long long)s.dropped);
     const char *err = s.last_error[0] ? s.last_error : m->last_error;
     if (err[0]) n += snprintf(st + n, sizeof st - (size_t)n, "\"last_error\":%s,", jstr(err, a, sizeof a));
@@ -1781,6 +1798,23 @@ static void rx_set_output(const char *ids)
     fprintf(stderr, "eta-send: asked %s for output %s\n", m->rx_name[0] ? m->rx_name : "the receiver", ids);
 }
 
+/* `rx usb <ms|auto>`, for tests: the first receiver's USB block (SET BLOCK_US, revision 1.13); us, 0 = automatic. */
+static void rx_set_block(uint32_t us)
+{
+    const member *m = &g[0];
+    const char *e = !m->paired ? "no receiver connected" : !m->block_us ? "this receiver can't change its USB blocks" :
+                    us > m->block_most ? "this receiver takes USB blocks of 2 ms at most" :
+                    2 * us > (m->buffer_us ? m->buffer_us : 50000) ? "a USB block can be half the buffer at most" : NULL;
+    s.last_error[0] = 0;
+    if (e) { snprintf(s.last_error, sizeof s.last_error, "rx usb: %s", e); return; }
+    uint8_t v[4];
+    eta_put32(v, us);
+    eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, s.epoch);
+    ADD(ETA_TAG_BLOCK_US, v, 4);
+    send_ctrl(&m->peer);
+    fprintf(stderr, "eta-send: asked for USB blocks of %u us (0 = automatic)\n", us);
+}
+
 /* `rx pair <id>`: let a sender in rx_waiting pair with our first receiver (SET PAIR_ID, revision 1.8); CAPS or ERROR BAD_SETTING follows. */
 static void rx_pair(const char *hex)
 {
@@ -1842,9 +1876,10 @@ static bool want_audio(uint64_t now)
         listen_source(now);
         if (!s.last_sound || now - s.last_sound > QUIET_ANEW_NS) unyield_all();   /* quiet, then new audio */
         if (!s.last_sound || now - s.last_sound > 200 * MS) return false;
-        /* a receiver plays from another sender: a short sound (a notification) mustn't cut it off */
+        /* a receiver plays from another sender: a short sound (a notification) mustn't cut it off.
+         * Our own last stream, still open there after a dropout, is no reason to wait. */
         for (int i = 0; i < ng; i++)
-            if (g[i].st != STREAMING && g[i].rstate == ETA_ST_STREAMING && now - s.sound_since < TAKEOVER_SOUND_NS) return false;
+            if (g[i].st != STREAMING && g[i].rstate == ETA_ST_STREAMING && g[i].rgen != g[i].gen && now - s.sound_since < TAKEOVER_SOUND_NS) return false;
     }
 #endif
     return true;
@@ -1982,7 +2017,7 @@ static void member_timers(member *m, uint64_t now, bool want)
     }
     bool live = m->st == READY || m->st == PROBING || m->st == OPENING || m->st == STREAMING || m->st == CLOSING;
     if (live && m->status_armed && now - m->last_status > ETA_STATUS_TIMEOUT_NS) {
-        fprintf(stderr, "%s: no STATUS for 500 ms\n", who(m));
+        fprintf(stderr, "%s: no STATUS for 500 ms; last packet %llu ms ago\n", who(m), (unsigned long long)((now - m->ew.heard) / 1000000));
         if (ng == 1 && m->st == OPENING) try_failed(&s.trial);
         if (m->st == STREAMING) member_stop(m, now, FAULT);
         else go(m, FAULT);
@@ -2017,6 +2052,16 @@ static void timers(uint64_t now)
          * may have a track the DAC does take, and the device may be at another rate by now. */
         for (int i = 0; i < ng; i++) ready |= g[i].st == READY && (g[i].pair_ok || (s.fmt_wait && s.caps.n));
         if ((ready || waiting) && !s.finished && s.mode != MODE_STANDBY) want = want_audio(now);
+        /* another track or rate since OPEN: close, and open again for it */
+        for (int i = 0; i < ng; i++) {
+            member *m = &g[i];
+            if ((m->st != STREAMING && m->st != OPENING) || (m->fmt == cfg.fmt && m->rate == cfg.rate)) continue;
+            m->tries = 1;
+            go(m, CLOSING);
+            send_close(m, now);
+            waiting = false;
+            s.first_ok = 0;
+        }
         /* the cycle starts once every member asked has answered OPEN, or after GROUP_WAIT_NS */
         if (waiting && !want) stop_group(now, true);
         else if (waiting && (!starting || now - s.first_ok > GROUP_WAIT_NS)) start_group(now);
@@ -2057,9 +2102,18 @@ static void timers(uint64_t now)
     uint32_t us = status_take_cycle(), bus = status_take_rx_buffer();
     if (us) set_cycle(now, us);
     if (bus) rx_set_buffer(bus);
+    int block = status_take_rx_block();
+    if (block >= 0) rx_set_block((uint32_t)block);
     int dsd = status_take_dsd();
     if (dsd >= 0) set_dsd(dsd);
     int sm = status_take_mode();
+    if (s.mode == MODE_STANDBY || sm == MODE_STANDBY) {   /* pressing play ends standby; a song that was going when it was chosen doesn't */
+        eta_phys ph;
+        uint32_t r;
+        bool on = player_want(&ph, &r), fresh = player_take_started();
+        if (sm < 0 && (fresh || (on && !s.song_on))) { sm = MODE_NORMAL; unyield_all(); }
+        s.song_on = on;
+    }
     if (sm >= 0 && sm != s.mode) {   /* saved: a restart keeps it */
         s.mode = sm;
         if (sm == MODE_STANDBY) stop_group(now, true);
@@ -2309,6 +2363,9 @@ int main(int argc, char **argv)
     s.wifi = net_wifi(cfg.iface);
 #if HAVE_DRV
     player_init();
+#ifndef _WIN32
+    signal(SIGPIPE, SIG_IGN);   /* a status client that closes before its reply */
+#endif
     status_start(cfg.status_socket ? cfg.status_socket : status_default_path());   /* eta-tui on this machine; works without it */
     if (!cfg.cycle_set) {   /* the cycle eta-tui or the ETA tab chose last time; --cycle overrides it */
         FILE *f = fopen(state_path("cycle_us"), "r");

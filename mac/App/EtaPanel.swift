@@ -4,17 +4,18 @@
 // it answers them on its status socket, and run(_:), which sends it a command (eta-protocol/docs/status-socket.md).
 import SwiftUI
 
-/// eta-tui's sender view and settings.
+/// eta-tui's sender view and settings: a simple card, and the rest for experts folded away.
 struct EtaPanel: View {
     @ObservedObject var p: Player
+    var underReceiver: AnyView?   // the app's own row under the paired receiver (ETA Player: Check for update)
     @State private var confirmUnpair = false
     @State private var otherDacs = false   // the receiver's unused DACs, folded away
-    @State private var track = PlayTrack()
+    @State private var details = false     // for experts, folded away
+    @State private var drops = Dropouts()
+    @AppStorage("receiverReadings") private var readings = false   // off until asked for: the Pi's own counts
 
-    /// Ready-made pairs: name, buffer and send cycle in us (eta-tui's DEFAULTS). Any other pair is the user's own.
-    static let defaults: [(String, Int, Int)] = [("ETA: 20 ms buffer, 0.5 ms sends (live)", 20_000, 500), ("Smooth: 300 ms buffer, 4 ms sends (fewest packets, 0.3 s behind)", 300_000, 4_000)]
-    /// The cycle to set once the receiver holds this buffer: before, etad refuses a long one. Given up after 5 s.
-    @State private var wantCycle: (buffer: Int, cycle: Int, until: Double)?
+    /// The mode picked, until the receiver holds it: etad refuses a buffer under two sends, so what makes room goes first. Given up after 8 s.
+    @State private var want: Want?
 
     static let cycles: [(Int, String)] = [(125, "125 µs: for buffers under 1 ms"), (250, "250 µs: steadiest wired"), (500, "500 µs: default"), (1000, "1 ms"),
                                           (2000, "2 ms: lighter load"), (3000, "3 ms"), (4000, "4 ms: Wi-Fi")]
@@ -28,22 +29,24 @@ struct EtaPanel: View {
                                            (200_000, "200 ms: Wi-Fi"), (300_000, "300 ms: weak Wi-Fi"), (500_000, "500 ms: most robust")]
     var bufferUs: Int { Int(((n("buffer_ms") ?? 50) * 1000).rounded()) }
     var cycleUs: Int { p.status["cycle_setting_us"] as? Int ?? 500 }
-    func setDefault(_ i: Int) {
-        guard Self.defaults.indices.contains(i) else { return }   // "Your own" changes nothing: the two pickers below do
-        let d = Self.defaults[i]
-        wantCycle = (d.1, d.2, ProcessInfo.processInfo.systemUptime + 5)
-        if bufferUs != d.1 { p.run(String(format: "rx buffer %g", Double(d.1) / 1000)) } else { finishDefault(bufferUs, cycleUs) }
+    var minUs: Int { Int(((n("buffer_min_ms") ?? 10) * 1000).rounded()) }
+    /// The mode that plays, or the one just picked; nil: the user's own values.
+    var mode: PlayMode? { PlayMode.of(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, min: minUs) }
+    func pick(_ m: PlayMode) {
+        want = Want(buffer: m.buffer(min: minUs), cycle: m.cycle, until: ProcessInfo.processInfo.systemUptime + 8)
+        pursue(bufferUs, cycleUs)
     }
-    func finishDefault(_ buffer: Int, _ cycle: Int) {
-        guard let w = wantCycle else { return }
-        if ProcessInfo.processInfo.systemUptime > w.until { wantCycle = nil; return }
-        guard buffer == w.buffer else { return }
-        wantCycle = nil
-        if cycle != w.cycle { p.run("cycle \(w.cycle)") }
+    func pursue(_ buffer: Int, _ cycle: Int) {
+        guard var w = want else { return }
+        if (buffer == w.buffer && cycle == w.cycle) || ProcessInfo.processInfo.systemUptime > w.until { want = nil; return }
+        if let cmd = w.next(buffer, cycle) { p.run(cmd) }
+        want = w
     }
     var bufferRows: [(Int, String)] {
         let min = Swift.max(Int(((n("buffer_min_ms") ?? 10) * 1000).rounded()), 2 * (p.status["cycle_setting_us"] as? Int ?? 500))
-        let rows = Self.buffers.filter { $0.0 >= min || $0.0 == bufferUs }
+        // Only what fits the other choices: whole sends and whole USB pieces. A buffer under two pieces makes USB automatic again.
+        let usb = usbAuto ? 0 : usbUs
+        let rows = Self.buffers.filter { ($0.0 >= min && $0.0 % cycleUs == 0 && (usb == 0 || 2 * usb > $0.0 || $0.0 % usb == 0)) || $0.0 == bufferUs }
         return rows.contains { $0.0 == bufferUs } ? rows : (rows + [(bufferUs, String(format: "%g ms", Double(bufferUs) / 1000))]).sorted { $0.0 < $1.0 }
     }
     /// Frames in that time, to the nearest one (eta-tui's `samples`).
@@ -59,21 +62,12 @@ struct EtaPanel: View {
     func n(_ k: String) -> Double? { p.status[k] as? Double ?? (p.status[k] as? Int).map(Double.init) }
     var rx: [String: Any] { p.status["rx"] as? [String: Any] ?? [:] }
 
-    var verdict: (String, Color) {
-        if p.status["ok"] as? Bool == false { return (p.status["error"] as? String ?? "etad isn't answering", .red) }
-        if p.status["sender_mode"] as? String == "standby" { return ("Standby: nothing is sent", .secondary) }
-        let problems = ["gaps", "underruns"].compactMap { rx[$0] as? Int }.reduce(0, +)
-        switch s("state") {
-        case "STREAMING" where rx["output_running"] as? Bool == true:
-            return problems == 0 ? ("Playing, no dropouts", .green) : ("Playing, \(problems) glitch(es) this stream", .orange)
-        case "STREAMING": return ("Starting: the receiver is filling its buffer", .orange)
-        case "READY": return ("Connected, nothing playing", .green)
-        case "PROBING", "OPENING": return ("Opening a stream", .orange)
-        case "CLOSING": return ("Stopping", .orange)
-        case "DISCOVERING": return ("Looking for the receiver", .orange)
-        case "FAULT": return ("Lost the receiver; retrying", .red)
-        default: return (s("state"), .secondary)
-        }
+    /// Over the air from here: nil while the path isn't known.
+    var wifi: Bool? {
+        (p.interfaces["interfaces"] as? [[String: Any]] ?? []).first { $0["name"] as? String == p.status["interface"] as? String }.map { $0["kind"] as? String == "wifi" }
+    }
+    var tell: Tell {
+        Tell.of(p.status, recent: drops.recent(ProcessInfo.processInfo.systemUptime), wifi: wifi, safest: mode == .safest)
     }
 
     /// Revision 1.9: the group's members (status "group"), null for one receiver.
@@ -129,6 +123,24 @@ struct EtaPanel: View {
         members.first { m in (m["id"] as? String ?? m["select"] as? String) == id }
     }
 
+    /// etad takes no commands while it updates the receiver.
+    var updating: Bool {
+        ((p.status["update"] as? [String: Any])?["state"] as? String).map { !["done", "failed"].contains($0) } ?? false
+    }
+    /// For the card's receiver circle: those that can play now. Empty when there is nothing else to choose.
+    var receiverChoices: [Choice] {
+        let on = Set(chosen.map(\.key))
+        return updating ? [] : Choice.useful(candidates.filter { on.contains($0.id) || ["paired", "available"].contains(receiverStatus($0.id)) }
+            .map { Choice(id: $0.id, name: $0.name.isEmpty ? $0.id : $0.name, on: on.contains($0.id), command: "group " + Self.sel($0.id, $0.name)) })
+    }
+    /// The receiver's DACs. Lyte OS and βETA OS send their counts as lines of this list too (eta rx output shows them): nothing to play on.
+    var dacs: [[String: Any]] { (p.status["rx_outputs"] as? [[String: Any]] ?? []).filter { !($0["name"] as? String ?? "").hasPrefix("interrupts/s") } }
+    var dacChoices: [Choice] {
+        updating || p.status["paired"] as? Bool != true ? [] : Choice.useful(dacs.compactMap { d in
+            (d["id"] as? String).map { Choice(id: $0, name: d["name"] as? String ?? "?", on: d["current"] as? Bool == true || d["leader"] as? Bool == true, command: "rx output " + $0) }
+        })
+    }
+
     /// Under the name: the DAC, the status unless paired, and while several play the role, sync and slips.
     func receiverCaption(_ id: String, _ st: String) -> String {
         let seen: [[String: Any]] = p.peers["seen"] as? [[String: Any]] ?? []
@@ -182,7 +194,7 @@ struct EtaPanel: View {
         Section("Receivers") {
             ForEach(rows, id: \.id) { r in
                 receiverRow(r, paired: pairedId)
-                if r.id == pairedId || r.name == shownName { outputs.padding(.leading, 16) }
+                if r.id == pairedId || r.name == shownName { outputs.padding(.leading, 16); underReceiver }
             }
             if rows.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
             else if rows.count < 2 {
@@ -199,7 +211,7 @@ struct EtaPanel: View {
     /// The paired receiver's outputs (revision 1.10), under its name: the ones playing, leader first,
     /// then the rest folded away. Turn on several to play them in sync; the first on leads the clock.
     @ViewBuilder var outputs: some View {
-        let outs = p.status["rx_outputs"] as? [[String: Any]] ?? []
+        let outs = dacs
         let inUse = outs.filter { $0["leader"] as? Bool == true } + outs.filter { $0["current"] as? Bool == true && $0["leader"] as? Bool != true }
         let ids = inUse.compactMap { $0["id"] as? String }
         let unused = outs.filter { !ids.contains($0["id"] as? String ?? "") }
@@ -222,9 +234,110 @@ struct EtaPanel: View {
         }.disabled(on && ids.count == 1)   // keep one playing
     }
 
+    /// What plays: 44.1 kHz, or DSD64.
+    var rateName: String {
+        if let d = (p.status["player"] as? [String: Any])?["dsd_rate"] as? Int, d > 0 { return "DSD\(d / 44_100)" }
+        return rate.map { String(format: "%g kHz", Double($0) / 1000) } ?? ""
+    }
+
+    /// The Pi's own counts, which Lyte OS and βETA OS send as the id of their DAC: "interrupts/s:7,memory:87.1MB,programs:2".
+    /// Those it doesn't send are left out.
+    var counts: [(name: String, value: String)] {
+        guard let id = (p.status["rx_outputs"] as? [[String: Any]] ?? []).lazy.compactMap({ $0["id"] as? String }).first(where: { $0.hasPrefix("interrupts/s:") }) else { return [] }
+        var v: [String: String] = [:]
+        for part in id.split(separator: ",") {
+            let kv = part.split(separator: ":", maxSplits: 1)
+            if kv.count == 2 { v[String(kv[0])] = String(kv[1]) }
+        }
+        var rows: [(name: String, value: String)] = []
+        if let n = v["interrupts/s"].flatMap({ Int($0) }) { rows.append(("Interrupts", "\(n) a second")) }
+        if let n = v["programs"].flatMap({ Int($0) }) { rows.append(("Programs running", "\(n)")) }
+        return rows
+    }
+    /// The USB cycle: how much sound the receiver hands to USB at a time, for those that can change it (revision 1.13). 0: automatic.
+    /// At most half the buffer: etad refuses more.
+    var usbUs: Int { Int(((n("usb_block_ms") ?? 0) * 1000).rounded()) }
+    var usbMost: Int { Int(((n("usb_block_max_ms") ?? 2) * 1000).rounded()) }   // 5 and 10 ms from revision 1.18
+    var usbAuto: Bool { p.status["usb_block_auto"] as? Bool ?? true }
+    var usbRows: [(us: Int, name: String)] {
+        if usbUs == 0 { return [] }
+        let name = { (us: Int) in String(format: "%g ms", Double(us) / 1000) }
+        let fit = [125, 250, 500, 1_000, 2_000, 5_000, 10_000].filter { us in
+            if !usbAuto && us == usbUs { return true }
+            return us <= usbMost && 2 * us <= bufferUs && bufferUs % us == 0
+        }
+        return [(0, usbAuto ? "Automatic (now \(name(usbUs)))" : "Automatic")] + fit.map { ($0, name($0)) }
+    }
+    func usbCommand(_ us: Int) -> String { us == 0 ? "rx usb auto" : String(format: "rx usb %g", Double(us) / 1000) }
+    func setBuffer(_ us: Int) { want = nil; p.run(String(format: "rx buffer %g", Double(us) / 1000)) }
+    func setCycle(_ us: Int) { want = nil; p.run("cycle \(us)") }
+    /// The send cycles that fit the buffer: at least two in it, and whole ones. The one in use stays in the list.
+    var cycleRows: [(Int, String)] {
+        let rows = Self.cycles.filter { (2 * $0.0 <= bufferUs && bufferUs % $0.0 == 0) || $0.0 == cycleUs }
+        return (rows.contains { $0.0 == cycleUs } ? rows : rows + [(cycleUs, String(format: "%g ms", Double(cycleUs) / 1000))]).sorted { $0.0 < $1.0 }
+    }
+    /// The picture is shown, and its rows are the menus of the buffer, the send cycle and the USB cycle.
+    var pictured: Bool { readings && (usbUs > 0 || minUs < 10_000) }
+    @ViewBuilder var readingRows: some View {
+        Toggle(isOn: $readings) { SettingLabel(name: "Readings and USB cycle", icon: "gauge.with.needle", color: .gray, about: "The receiver's own counts, and the sizes to try") }
+        if readings {
+            if pictured {
+                PathPicture(fit: Fit(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, usb: usbUs), level: n("level_ms").map { $0 * 1000 } ?? 0,
+                            cycles: Values(rows: cycleRows, now: cycleUs, set: setCycle),
+                            buffers: Values(rows: bufferRows, now: bufferUs, set: setBuffer),
+                            usbs: Values(rows: usbRows.map { ($0.us, $0.name) }, now: usbAuto ? 0 : usbUs) { p.run(usbCommand($0)) })
+                Text("Click a value to change it. Sizes that don't fit the others are left out. A change stops the music for a moment." + (usbUs > 0 ? " USB is automatic again when the receiver restarts." : "")).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if counts.isEmpty && !pictured { Text("This receiver has none. Lyte OS and βETA OS do.").font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    /// What the experts' tiles show. Amber: worth a look.
+    var tiles: [Reading] {
+        let gaps = rx["gaps"] as? Int ?? 0, dry = rx["underruns"] as? Int ?? 0, late = p.status["late_cycles"] as? Int ?? 0, ppm = n("ppm"), level = n("level_ms") ?? 0
+        let off = abs(ppm ?? 0) > 200   // no real DAC clock is further off
+        var all = [
+            Reading(icon: "waveform.path.ecg", name: "Dropouts", value: gaps + dry == 0 ? "None" : "\(gaps + dry)", note: "\(gaps) gap\(gaps == 1 ? "" : "s"), \(dry) dry, \(late) sent late", kind: gaps + dry == 0 ? .good : .bad),
+            Reading(icon: "metronome", name: "Clock", value: ppm.map { String(format: "%+.1f ppm", $0) } ?? "—", note: ppm == nil ? "" : off ? "Far off the DAC's" : "In step with the DAC", kind: ppm == nil ? .ready : off ? .bad : .good),
+            Reading(icon: "drop.halffull", name: "In the buffer", value: level > 0 ? String(format: "%.1f ms", level) : "—", note: level > 0 ? String(format: "of %g ms", Double(bufferUs) / 1000) : "Nothing is playing", kind: .ready)]
+        if let rate { all.append(Reading(icon: "square.stack.3d.up", name: "Buffer size", value: "\(Self.samples(bufferUs, rate)) samples", note: "at \(rateName)", kind: .ready)) }
+        if readings { all += counts.map { Reading(icon: $0.name == "Interrupts" ? "bolt" : "cpu", name: $0.name, value: $0.value, note: "on the receiver", kind: .ready) } }
+        return all
+    }
+
+    /// One setting: a coloured icon, what it is and does now, and its menu.
+    func setting(_ name: String, _ icon: String, _ color: Color, _ about: String, _ now: Binding<String>, _ all: [(String, String)]) -> some View {
+        Picker(selection: now) { ForEach(all, id: \.0) { Text($0.1).tag($0.0) } } label: { SettingLabel(name: name, icon: icon, color: color, about: about) }
+    }
+
+    @ViewBuilder func expert(_ paired: Bool) -> some View {
+        if !pictured {
+            Picker("Receiver buffer", selection: Binding(get: { bufferUs }, set: setBuffer)) {
+                ForEach(bufferRows, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
+            }.disabled(!paired)
+            Picker("Send cycle", selection: Binding(get: { cycleUs }, set: setCycle)) {
+                ForEach(cycleRows, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
+            }
+        }
+        let block = Blocks(us: bufferUs, cycle: cycleUs, mode: mode)
+        if block.per > 1 { Text("Each block above is \(block.name).").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible())], spacing: 8) { ForEach(tiles) { ReadingTile(r: $0) } }.padding(.vertical, 4)
+        setting("DSD", "waveform", Tone.purple, ["native": "Always native", "dop": "Always packed as PCM"][s("dsd")] ?? "Native if the DAC takes it",
+                Binding(get: { p.status["dsd"] as? String ?? "auto" }, set: { p.run("dsd \($0)") }), [("auto", "Auto"), ("native", "Native"), ("dop", "DoP")])
+        let ifs = p.interfaces["interfaces"] as? [[String: Any]] ?? []
+        let path = p.interfaces["mode"] as? String ?? "auto"
+        setting("Network", "network", Tone.blue, path == "auto" ? "Cable first" : "Only this one", Binding(get: { path }, set: { p.run("interface \($0)") }),
+                [("auto", "Auto")] + ifs.map { f in
+                    let name = f["name"] as? String ?? "?"
+                    return (name, "\(f["label"] as? String ?? name) (\(name))\(f["link"] as? Bool == true ? "" : ", no link")")
+                })
+        setting("Sender", "paperplane.fill", Tone.green, ["priority": "Starts at once, more CPU", "standby": "Sends nothing until you press play"][s("sender_mode")] ?? "Rests when silent",
+                Binding(get: { p.status["sender_mode"] as? String ?? "normal" }, set: { p.run("sender \($0)") }), [("priority", "Priority"), ("normal", "Normal"), ("standby", "Standby")])
+        readingRows
+    }
+
     var body: some View {
         let paired = p.status["paired"] as? Bool == true
-        let target = n("buffer_ms") ?? 50
         Form {
             let waiting = p.status["rx_waiting"] as? [[String: Any]] ?? []
             if paired && !waiting.isEmpty {   // revision 1.8: other computers asking the receiver to pair
@@ -240,66 +353,22 @@ struct EtaPanel: View {
                 }
             }
             Section("Receiver") {
-                Label(verdict.0, systemImage: "circle.fill").foregroundStyle(verdict.1)
+                ReceiverCard(tell: tell, name: paired ? s("receiver") : "No receiver", path: wifi.map { $0 ? "Wi-Fi" : "Cable" } ?? "",
+                             dac: p.status["dac"] as? String ?? "", rate: rateName, mode: mode, buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs,
+                             min: minUs, enabled: paired, receivers: receiverChoices, dacs: dacChoices, run: p.run, pick: pick)
                 if let e = p.status["last_error"] as? String, !e.isEmpty { Text(e).foregroundStyle(.red).font(.caption) }
                 if let old = p.status["switched_from"] as? String { Text("Switched to \(s("receiver")): \(old) is gone").foregroundStyle(.orange).font(.caption) }
                 if let t = p.status["notice"] as? String { Text(t).foregroundStyle(.orange).font(.caption) }
-                LabeledContent("Receiver", value: paired ? s("receiver") : "not paired")
-                LabeledContent("DAC", value: s("dac"))
-                LabeledContent("Network", value: s("interface"))
-                LabeledContent("Buffer") {
-                    Text(n("level_ms").map { String(format: "%.1f / %g ms", $0, target) } ?? "—").monospacedDigit()
-                }
-                ProgressView(value: min(n("level_ms") ?? 0, target * 2), total: target * 2)
-                LabeledContent("Clock") { Text(n("ppm").map { String(format: "%+.1f ppm vs the DAC", $0) } ?? "—").monospacedDigit() }
-                LabeledContent("Glitches", value: "gaps \(rx["gaps"] ?? 0) · underruns \(rx["underruns"] ?? 0) · late \(p.status["late_cycles"] ?? 0)")
-                Picker("Sender", selection: Binding(get: { p.status["sender_mode"] as? String ?? "normal" }, set: { p.run("sender \($0)") })) {
-                    Text("Priority").tag("priority")
-                    Text("Normal").tag("normal")
-                    Text("Standby").tag("standby")
-                }.pickerStyle(.segmented)
-                Text("Priority: always ready, starts instantly, uses more CPU. Normal: idles when silent. Standby: sends nothing, frees the receiver.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("Settings") {
-                Picker("Defaults", selection: Binding(get: { Self.defaults.firstIndex { $0.1 == bufferUs && $0.2 == cycleUs } ?? -1 }, set: { setDefault($0) })) {
-                    ForEach(Self.defaults.indices, id: \.self) { Text(Self.defaults[$0].0).tag($0) }
-                    Text("Your own: pick below").tag(-1)
-                }.disabled(!paired)
-                Picker("Send cycle", selection: Binding(get: { p.status["cycle_setting_us"] as? Int ?? 500 }, set: { wantCycle = nil; p.run("cycle \($0)") })) {
-                    ForEach(Self.cycles, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
-                }
-                Picker("Receiver buffer", selection: Binding(get: { bufferUs }, set: { wantCycle = nil; p.run(String(format: "rx buffer %g", Double($0) / 1000)) })) {
-                    ForEach(bufferRows, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
-                }.disabled(!paired)
-                BufferView(us: bufferUs, cycle: p.status["cycle_setting_us"] as? Int ?? 500,
-                           min: Int(((n("buffer_min_ms") ?? 10) * 1000).rounded()), rate: rate, track: track).opacity(paired ? 1 : 0.4)
-                if paired, (n("buffer_min_ms") ?? 10) >= 1 {
-                    Text(String(format: "This receiver's smallest buffer is %g ms. Smaller ones, down to 0.35 ms, need a receiver in fast mode.", n("buffer_min_ms") ?? 10))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Picker("DSD", selection: Binding(get: { p.status["dsd"] as? String ?? "auto" }, set: { p.run("dsd \($0)") })) {
-                    Text("Auto: native if the DAC takes it").tag("auto")
-                    Text("Native DSD").tag("native")
-                    Text("DoP (DSD over PCM)").tag("dop")
-                }
-                let ifs = p.interfaces["interfaces"] as? [[String: Any]] ?? []
-                Picker("Network path", selection: Binding(get: { p.interfaces["mode"] as? String ?? "auto" }, set: { p.run("interface \($0)") })) {
-                    Text("Automatic (cable first)").tag("auto")
-                    ForEach(ifs.indices, id: \.self) { i in
-                        let f = ifs[i], name = f["name"] as? String ?? "?"
-                        Text("\(f["label"] as? String ?? name) (\(name))\(f["link"] as? Bool == true ? "" : ", no link")").tag(name)
-                    }
-                }
+                DisclosureGroup("Details for experts", isExpanded: $details) { expert(paired) }
             }
             receiversSection
         }
         .formStyle(.grouped)
         .onReceive(p.$status) { st in
             let ms = st["buffer_ms"] as? Double ?? Double(st["buffer_ms"] as? Int ?? 50)   // from `st`: p.status is still the one before
-            finishDefault(Int((ms * 1000).rounded()), st["cycle_setting_us"] as? Int ?? 500)
+            pursue(Int((ms * 1000).rounded()), st["cycle_setting_us"] as? Int ?? 500)
             let rx = st["rx"] as? [String: Any] ?? [:]
-            track.update(key: "\(st["peer_id"] ?? "") \(st["buffer_ms"] ?? "") \(st["cycle_setting_us"] ?? "")",
+            drops.update(key: "\(st["peer_id"] ?? "") \(st["buffer_ms"] ?? "") \(st["cycle_setting_us"] ?? "")",
                          playing: st["state"] as? String == "STREAMING" && rx["output_running"] as? Bool == true,
                          count: ["gaps", "underruns"].compactMap { rx[$0] as? Int }.reduce(0, +), now: ProcessInfo.processInfo.systemUptime)
         }
@@ -309,86 +378,331 @@ struct EtaPanel: View {
     }
 }
 
-/// How a buffer and a send cycle play: 0 clear, 1 rare gaps, 2 gaps, 3 broken (the same in eta-tui and windows/buffer_fit.h).
-/// Before there is anything to count it is a forecast: gaps plus times run dry in 20 s, measured on one Raspberry Pi 4 in fast
-/// mode with one USB DAC over a cable, the worst run. After 20 s of music the receiver's own count decides.
-struct PlayTrack {
-    static let cycles = [125, 250, 500, 1000, 2000, 4000]
-    static let measured: [(Int, [Int])] = [
-        (500, [3, 3, 3, 3, 3, 3]),
-        (1_000, [2, 2, 2, 3, 3, 3]),
-        (2_000, [1, 2, 3, 3, 3, 3]),
-        (3_000, [1, 1, 0, 1, 3, 3]),
-        (5_000, [2, 0, 0, 1, 3, 3]),
-        (10_000, [1, 0, 0, 1, 1, 0]),
-        (14_000, [0, 0, 1, 1, 1, 0]),
-        (20_000, [0, 0, 0, 1, 1, 0]),
-        (50_000, [0, 0, 0, 0, 0, 0])
-    ]
-    static func forecast(_ us: Int, _ cycle: Int) -> Int {   // sizes between two measured ones play like the smaller
-        guard us >= 2 * cycle, let row = measured.last(where: { $0.0 <= us }), let c = cycles.lastIndex(where: { $0 <= cycle }) else { return 3 }
-        return row.1[c]
-    }
-    static func band(_ n: Int) -> Int { n == 0 ? 0 : n < 10 ? 1 : n < 100 ? 2 : 3 }
+/// A mode on its way to the receiver: each command goes once.
+struct Want {
+    let buffer: Int, cycle: Int, until: Double
+    private var sentBuffer = false, sentCycle = false
+    init(buffer: Int, cycle: Int, until: Double) { self.buffer = buffer; self.cycle = cycle; self.until = until }
 
-    private var key = "", since = 0.0, base: Int?, last: Int?, cur = 0
+    mutating func next(_ nowBuffer: Int, _ nowCycle: Int) -> String? {
+        if nowCycle > cycle || nowBuffer == buffer {        // shorter sends first, longer ones last
+            if sentCycle || nowCycle == cycle { return nil }
+            sentCycle = true
+            return "cycle \(cycle)"
+        }
+        if sentBuffer { return nil }
+        sentBuffer = true
+        return String(format: "rx buffer %g", Double(buffer) / 1000)
+    }
+}
+
+/// Dropouts of the stream that plays, for the card's colour: amber for 30 s after the last one.
+struct Dropouts {
+    private var key = "", since = 0.0, seen: Int?, last: Double?
 
     /// Every status: `count` is the stream's gaps and dry moments so far. The first 3 s, the start, don't count.
     mutating func update(key k: String, playing: Bool, count: Int, now: Double) {
-        if k != key { key = k; last = nil; base = nil; since = now; cur = 0 }
-        if !playing || count < base ?? 0 { base = nil; since = now; cur = 0; return }
-        guard let b = base else { if now - since >= 3 { base = count; since = now }; return }
-        cur = Self.band(count - b)
-        if now - since >= 20 { last = cur; cur = 0; base = count; since = now }
+        if k != key || !playing || count < seen ?? 0 { key = k; seen = nil; last = nil; since = now }
+        guard playing else { return }
+        guard let s = seen else { if now - since >= 3 { seen = count }; return }
+        if count > s { last = now; seen = count }
     }
-    func level(_ us: Int, _ cycle: Int) -> Int { us < 2 * cycle ? 3 : max(last ?? Self.forecast(us, cycle), cur) }
+    /// nil: none since this stream or setting began
+    func recent(_ now: Double) -> Bool? { last.map { now - $0 < 30 } }
 }
 
-/// The receiver's buffer as a row of sends, with its samples below (eta-tui's `buffer_view`), in the colour of how it plays.
-struct BufferView: View {
-    let us: Int, cycle: Int, min: Int, rate: Int?, track: PlayTrack
-    static let colors: [Color] = [.green.opacity(0.65), Color(red: 0.984, green: 0.702, blue: 0.082),   // #fbb315
-                                  Color(red: 0.945, green: 0.541, blue: 0.349), Color(red: 0.863, green: 0.235, blue: 0.239)]   // #f18a59, #dc3c3d
+/// The three ways to play. Anything else is the user's own.
+enum PlayMode: CaseIterable {
+    case quick, everyday, safest
+    var name: String { switch self { case .quick: "Quick"; case .everyday: "Everyday"; case .safest: "Safest" } }
+    var icon: String { switch self { case .quick: "bolt"; case .everyday: "music.note"; case .safest: "checkmark.shield" } }
+    var about: String {
+        switch self {
+        case .quick: "For video and games. Shortest delay, best with a cable."
+        case .everyday: "For music on most networks. The normal choice."
+        case .safest: "For music over Wi-Fi. Starts half a second later, so not for video."
+        }
+    }
+    var color: Color { switch self { case .quick: Tone.purple; case .everyday: Tone.blue; case .safest: Tone.green } }
+    var cycle: Int { self == .safest ? 1_000 : 500 }
+    /// us; the shortest one the receiver allows, in whole sends, if it can't go this low
+    func buffer(min: Int) -> Int {
+        let us = switch self { case .quick: 5_000; case .everyday: 20_000; case .safest: 500_000 }
+        return Swift.max(us, (min + cycle - 1) / cycle * cycle)
+    }
+    static func of(buffer: Int, cycle: Int, min: Int) -> PlayMode? {
+        [.everyday, .safest, .quick].first { $0.cycle == cycle && $0.buffer(min: min) == buffer }
+    }
+}
+
+enum Tone {   // dark enough for white text on them
+    static let purple = Color(red: 0.486, green: 0.227, blue: 0.929), blue = Color(red: 0.145, green: 0.388, blue: 0.922)
+    static let green = Color(red: 0.102, green: 0.478, blue: 0.263), amber = Color(red: 1, green: 0.725, blue: 0.22)
+}
+
+/// The coloured line at the top: how it plays, and what to do about it.
+struct Tell: Equatable {
+    enum Kind { case good, bad, ready }
+    var kind: Kind, title: String, text: String
+
+    static func of(_ st: [String: Any], recent: Bool?, wifi: Bool?, safest: Bool) -> Tell {
+        if st["ok"] as? Bool == false { return Tell(kind: .bad, title: "ETA isn't running", text: st["error"] as? String ?? "") }
+        if let u = (st["update"] as? [String: Any])?["state"] as? String, !["done", "failed"].contains(u) { return Tell(kind: .ready, title: "Updating the receiver", text: "Leave it switched on") }
+        if st["paired"] as? Bool != true { return Tell(kind: .ready, title: "No receiver yet", text: "Switch one on, then pair it below") }
+        if st["sender_mode"] as? String == "standby" { return Tell(kind: .ready, title: "Standby", text: "Nothing is sent until you press play") }
+        switch st["state"] as? String ?? "" {
+        case "STREAMING" where (st["rx"] as? [String: Any])?["output_running"] as? Bool == true:
+            if recent == true {
+                let tips = [safest ? nil : "try Safest", wifi == true ? "plug in the cable" : nil].compactMap { $0 }.joined(separator: ", or ")
+                return Tell(kind: .bad, title: "The sound dropped out", text: tips.isEmpty ? "The network may be busy" : tips.prefix(1).uppercased() + tips.dropFirst())
+            }
+            return Tell(kind: .good, title: "Playing well", text: recent == nil ? "No dropouts" : "No new dropouts")
+        case "STREAMING", "PROBING", "OPENING": return Tell(kind: .ready, title: "Starting", text: "The music is on its way")
+        case "DISCOVERING": return Tell(kind: .bad, title: "Looking for the receiver", text: "Is it switched on?")
+        case "FAULT": return Tell(kind: .bad, title: "The receiver is gone", text: "Check its power and network")
+        default: return Tell(kind: .ready, title: "Ready", text: "Press play")
+        }
+    }
+}
+
+/// One number for the experts.
+struct Reading: Identifiable, Equatable {
+    let icon: String, name: String, value: String, note: String, kind: Tell.Kind
+    var id: String { name }
+}
+
+struct ReadingTile: View {
+    let r: Reading
+    var color: Color { switch r.kind { case .good: .green; case .bad: .orange; case .ready: .blue } }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Label(r.name, systemImage: r.icon).font(.caption).foregroundStyle(color)
+            Text(r.value).font(.title3.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+            Text(r.note).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+        .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 10)).accessibilityElement(children: .combine)
+    }
+}
+
+struct SettingLabel: View {
+    let name: String, icon: String, color: Color, about: String
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).font(.system(size: 13)).foregroundStyle(.white).frame(width: 26, height: 26).background(color, in: RoundedRectangle(cornerRadius: 7))
+            VStack(alignment: .leading, spacing: 1) { Text(name); Text(about).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+}
+
+/// The buffer as blocks of whole sends: never so many that they blur, and never one cut short if it can be helped.
+struct Blocks: Equatable {
+    let count: Int, per: Int, even: Bool, sends: Double
+    init(us: Int, cycle: Int, mode: PlayMode?) {
+        let n = max(1, us / cycle)
+        even = us % cycle == 0
+        sends = Double(us) / Double(cycle)
+        let most = mode == .everyday ? 20 : 50
+        let whole = (1...n).first { n % $0 == 0 && n / $0 <= most } ?? n
+        per = n / whole < min(n, 8) ? (n + most - 1) / most : whole   // 101 sends: not one single block
+        count = (us + cycle * per - 1) / (cycle * per)
+    }
+    var name: String { per == 1 ? "1 send" : "\(per) sends" }
+}
+
+/// How the network's, the memory's and USB's pieces go together, in us; usb 0: the receiver doesn't say.
+struct Fit: Equatable {
+    let buffer: Int, cycle: Int, usb: Int
+    var networkBad: Bool { 2 * cycle > buffer }
+    var usbBad: Bool { 2 * usb > buffer }
+    var memoryBad: Bool { buffer <= 3_000 }
+    /// The time the two rows of pieces both show: enough to tell them apart, never more than the buffer.
+    var window: Int { min(buffer, max(40 * min(cycle, usb > 0 ? usb : cycle), 2 * max(cycle, usb))) }
+    /// What clashes, the worst first; nil: nothing does. 3 ms: measured on a Pi 4 over the cable, 2 gaps in 20 s, and 35 with 2 ms.
+    var problem: String? {
+        if networkBad { return "Each send is over half the memory buffer. Pick a shorter send cycle or a bigger buffer." }
+        if usbBad { return "Each USB piece is over half the memory buffer. Pick a shorter USB cycle or a bigger buffer." }
+        if memoryBad { return "The memory buffer is very small. 3 ms and less gave gaps in our tests." }
+        if buffer % cycle != 0 { return "The sends don't fill the buffer evenly. It can still play." }
+        if usb > 0 && buffer % usb != 0 { return "The USB pieces don't fill the buffer evenly. It can still play." }
+        return nil
+    }
+}
+
+/// What a row of the picture can be set to, in us.
+struct Values { let rows: [(Int, String)], now: Int, set: (Int) -> Void }
+
+/// The way of the sound inside the receiver: from the network, through its memory, to USB.
+struct PathPicture: View {
+    let fit: Fit, level: Double, cycles: Values, buffers: Values, usbs: Values
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Grid(horizontalSpacing: 8, verticalSpacing: 8) {   // the sizes' column is as wide as the longest: "0.125 ms a piece" ran over the bars
+                row("Network", "arrow.down.circle.fill", ms(fit.cycle) + " a send", fit.cycle, .blue, cycles, fit.networkBad || fit.buffer % fit.cycle != 0)
+                row("Memory", "memorychip", "\(ms(fit.buffer)) buffer", 0, .purple, buffers, fit.memoryBad)
+                if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb) + " a piece", fit.usb, .green, usbs, fit.usbBad || fit.buffer % fit.usb != 0) }
+            }
+            if let p = fit.problem { Label(p, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+            else { Label("These settings fit together", systemImage: "checkmark.circle").foregroundStyle(.green) }
+            Text("Pieces are drawn over the same \(ms(fit.window)). Memory shows how full it is now.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.font(.caption).padding(.vertical, 4)
+    }
+
+    func ms(_ us: Int) -> String { String(format: "%g ms", Double(us) / 1000) }
+
+    /// piece 0: one bar, as full as the memory is.
+    func row(_ name: String, _ icon: String, _ size: String, _ piece: Int, _ color: Color, _ values: Values, _ bad: Bool) -> some View {
+        GridRow {
+            Label(name, systemImage: icon).frame(width: 82, alignment: .leading)
+            Canvas { g, s in
+                let c = bad ? Color.orange : color
+                func bar(_ x: CGFloat, _ w: CGFloat, _ c: Color) { g.fill(Path(roundedRect: CGRect(x: x, y: 0, width: Swift.max(1, w), height: s.height), cornerRadius: 2.5), with: .color(c)) }
+                if piece == 0 {
+                    bar(0, s.width, c.opacity(0.25))
+                    if level > 0 { bar(0, s.width * Swift.min(1, level / Double(fit.buffer)), c) }
+                } else {
+                    let w = s.width * CGFloat(piece) / CGFloat(fit.window), gap = Swift.min(2, w / 3)
+                    var x: CGFloat = 0
+                    while x < s.width - 0.5 { bar(x, Swift.min(w, s.width - x) - gap, c); x += w }
+                }
+            }.frame(height: 18).accessibilityHidden(true)
+            Menu {
+                Picker(name, selection: Binding(get: { values.now }, set: values.set)) { ForEach(values.rows, id: \.0) { Text($0.1).tag($0.0) } }.pickerStyle(.inline).labelsHidden()
+            } label: { Text(size).monospacedDigit() }
+                .fixedSize().gridColumnAlignment(.trailing).accessibilityLabel("\(name), \(size)")
+        }
+    }
+}
+
+/// A receiver or DAC in a menu of the card.
+struct Choice: Identifiable, Equatable {
+    let id: String, name: String, on: Bool, command: String
+    /// Only worth a menu if something else can be chosen, or several play and one could play alone.
+    static func useful(_ all: [Choice]) -> [Choice] { all.contains { !$0.on } || all.count > 1 ? all : [] }
+}
+
+/// The receiver at a glance: how it plays, the way the music goes, and three ways to play.
+struct ReceiverCard: View {
+    let tell: Tell, name: String, path: String, dac: String, rate: String
+    let mode: PlayMode?, buffer: Int, cycle: Int, min: Int, enabled: Bool
+    var receivers: [Choice] = [], dacs: [Choice] = []
+    let run: (String) -> Void, pick: (PlayMode) -> Void
+
+    var tone: Color { switch tell.kind { case .good: Tone.green; case .bad: Tone.amber; case .ready: Tone.blue } }
+    var icon: String { switch tell.kind { case .good: "checkmark.circle"; case .bad: "exclamationmark.triangle"; case .ready: "play.circle" } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 12) {
+                Image(systemName: icon).font(.system(size: 26))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(tell.title).font(.title3.weight(.semibold))
+                    Text(tell.text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(tell.kind == .bad ? Color(red: 0.17, green: 0.11, blue: 0) : .white)
+            .padding(.horizontal, 16).padding(.vertical, 13)
+            .background(tone, in: RoundedRectangle(cornerRadius: 12))
+            .accessibilityElement(children: .combine)
+
+            HStack(alignment: .top, spacing: 0) {
+                stop("laptopcomputer", Tone.blue, "Your Mac", Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "")
+                line
+                chooser("receiver", receivers, stop("cpu", Tone.purple, name + more(receivers), path, menu: !receivers.isEmpty))
+                line
+                chooser("DAC", dacs, stop("hifispeaker", Tone.green, (dac.isEmpty ? "DAC" : dac) + more(dacs), rate, menu: !dacs.isEmpty))
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("How should it play?").font(.headline)
+                HStack(spacing: 8) { ForEach(PlayMode.allCases, id: \.self) { choice($0) } }
+                Text(mode?.about ?? "Your own: the values in the details.").font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .topLeading).fixedSize(horizontal: false, vertical: true)
+            }.disabled(!enabled).opacity(enabled ? 1 : 0.5)
+
+            blocks.opacity(enabled ? 1 : 0.5)
+        }.padding(.vertical, 6)
+    }
+
+    var line: some View { Capsule().fill(tone).frame(height: 5).frame(maxWidth: .infinity).padding(.top, 22) }
+
+    func stop(_ icon: String, _ color: Color, _ title: String, _ text: String, menu: Bool = false) -> some View {
+        VStack(spacing: 2) {
+            Image(systemName: icon).font(.system(size: 20)).foregroundStyle(.white).frame(width: 48, height: 48).background(color, in: Circle())
+                .overlay(alignment: .bottomTrailing) {
+                    if menu { Image(systemName: "chevron.down.circle.fill").font(.system(size: 17)).symbolRenderingMode(.palette).foregroundStyle(.black, .white) }
+                }.padding(.bottom, 4)
+            Text(title).font(.callout).lineLimit(2).multilineTextAlignment(.center)
+            Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }.frame(width: 88).accessibilityElement(children: .combine)
+    }
+
+    /// " +1": others play along.
+    func more(_ c: [Choice]) -> String { let n = c.filter(\.on).count; return n > 1 ? " +\(n - 1)" : "" }
+
+    /// The circle, with a menu when there is something to choose. One choice plays alone: while several play, each line says so.
+    @ViewBuilder func chooser(_ what: String, _ all: [Choice], _ circle: some View) -> some View {
+        if all.isEmpty { circle } else {
+            let several = all.filter(\.on).count > 1
+            Menu {
+                if several { Text("\(all.filter(\.on).count) play together") }
+                ForEach(all) { c in
+                    Toggle((several ? "Only " : "") + c.name, isOn: Binding(get: { c.on }, set: { _ in if several || !c.on { run(c.command) } }))
+                }
+            } label: { circle.contentShape(Rectangle()) }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .help("Choose another \(what)").accessibilityHint("Choose another \(what)")
+        }
+    }
+
+    func choice(_ m: PlayMode) -> some View {
+        let on = m == mode
+        return Button { pick(m) } label: {
+            VStack(spacing: 7) {
+                Image(systemName: m.icon).font(.system(size: 21))
+                Text(m.name).font(.callout.weight(.semibold))
+            }
+            .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .frame(maxWidth: .infinity, minHeight: 76)
+            .background(m.color.opacity(on ? 1 : 0.28), in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+    }
 
     static func ms(_ us: Int) -> String { String(format: "%g", Double(us) / 1000) }
-    var even: Bool { us % cycle == 0 }
-    var small: Bool { us < 2 * cycle }
-    /// Sends per block: as few as make 40 blocks or less, and whole blocks when the sends fit evenly.
-    var sends: Int { (1...max(1, us / cycle)).first { (us + cycle * $0 - 1) / (cycle * $0) <= 40 && (!even || us / cycle % $0 == 0) } ?? 1 }
     /// The next size that holds whole sends; whole ms from 10 up.
     func near(_ up: Bool) -> Int? {
         let ok = { (b: Int) in b % cycle == 0 && b >= min && b >= 2 * cycle && (b < 10_000 || b % 1000 == 0) }
-        return up ? stride(from: us / 125 * 125 + 125, through: 500_000, by: 125).first(where: ok)
-                  : stride(from: (us - 1) / 125 * 125, through: 125, by: -125).first(where: ok)
+        return up ? stride(from: buffer / 125 * 125 + 125, through: 500_000, by: 125).first(where: ok)
+                  : stride(from: (buffer - 1) / 125 * 125, through: 125, by: -125).first(where: ok)
     }
-    var verdict: (String, String, Color) {
-        if small { return ("xmark.octagon.fill", "Too small: it must hold two sends, \(Self.ms(2 * cycle)) ms or more. Or pick a shorter send cycle.", .red) }
-        if even { return ("checkmark.circle.fill", "Even: \(us / cycle) sends fit.", .green) }
-        let fits = [near(false), near(true)].compactMap { $0 }.map(Self.ms).joined(separator: " or ")
-        return ("exclamationmark.triangle.fill", String(format: "Uneven: %.1f sends, so the last one is cut. It still plays; ", Double(us) / Double(cycle)) + "\(fits) ms fits evenly.", .orange)
+    /// Nil when the sends fit; else what is wrong, and what would fit.
+    var problem: String? {
+        if buffer < 2 * cycle { return "Too small: it must hold two sends, \(Self.ms(2 * cycle)) ms or more. Or pick a shorter send cycle." }
+        if buffer % cycle == 0 { return nil }
+        return "The last send is cut. It still plays; " + [near(false), near(true)].compactMap { $0 }.map(Self.ms).joined(separator: " or ") + " ms fits evenly."
     }
 
-    var body: some View {
-        let block = cycle * sends, v = verdict, level = track.level(us, cycle)
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Each block is \(sends == 1 ? "one send" : "\(sends) sends"): " + (rate.map { "\(EtaPanel.samples(block, $0)) samples at \(Self.ms($0)) kHz" } ?? "\(Self.ms(block)) ms")).font(.caption).foregroundStyle(.secondary)
-            Canvas { g, size in
-                let w = size.width * CGFloat(block) / CGFloat(us)
-                for i in 0..<((us + block - 1) / block) {
-                    let x = CGFloat(i) * w
-                    let r = CGRect(x: x, y: 0, width: Swift.max(1, Swift.min(w, size.width - x) - 1.5), height: size.height)
-                    g.fill(Path(roundedRect: r, cornerRadius: 2), with: .color(Self.colors[level]))
-                }
-            }.frame(height: 26)
-                .accessibilityElement().accessibilityLabel(["Plays clear", "Rare gaps", "Gaps", "Doesn't play"][level])
-            if let rate {
-                HStack(spacing: 0) {
-                    Text("Samples").frame(maxWidth: .infinity, alignment: .leading)
-                    ForEach(1..<5) { q in Text("\((us * rate * q + 2_000_000) / 4_000_000)").frame(maxWidth: .infinity, alignment: .trailing) }
-                }.font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+    var blocks: some View {
+        let b = Blocks(us: buffer, cycle: cycle, mode: mode), wrong = problem
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("\(String(format: b.even ? "%.0f" : "%.1f", b.sends)) sends per buffer").font(.callout.weight(.semibold))
+                Spacer()
+                if wrong == nil { Label("Even", systemImage: "checkmark.circle").font(.callout).foregroundStyle(.green) }
+                else { Label("Uneven", systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange) }
             }
-            Label { Text(v.1) } icon: { Image(systemName: v.0).foregroundStyle(v.2) }.font(.caption)
-        }
-        .accessibilityElement(children: .combine)
+            Canvas { g, size in
+                let gap: CGFloat = b.count > 30 ? 1.5 : 3, w = (size.width + gap) * CGFloat(cycle * b.per) / CGFloat(buffer)
+                for i in 0..<b.count {
+                    let x = CGFloat(i) * w, last = i == b.count - 1
+                    let r = CGRect(x: x, y: 0, width: Swift.max(1, last ? size.width - x : w - gap), height: size.height)
+                    g.fill(Path(roundedRect: r, cornerRadius: 2.5), with: .color(mode?.color ?? .secondary))
+                }
+            }.frame(height: 36).accessibilityHidden(true)
+            if let wrong { Text(wrong).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+        }.accessibilityElement(children: .combine)
     }
 }

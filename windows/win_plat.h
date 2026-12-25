@@ -18,7 +18,9 @@
 
 /* The high-resolution timer wakes within ~0.5 ms; sleep to this far before
  * each deadline, then spin. ponytail: provisional, like ETA_SEND_EARLY_WAKE_NS
- * on the other platforms; measure on real PCs. */
+ * on the other platforms; measure on real PCs. Tried on 25 December 2026: measuring this PC's timer at
+ * the start and waking later if it allows. On GitHub's Windows it came out at 0.6 ms again, so nothing was
+ * gained: 99% of a core at 0.5 ms cycles, 48% at 1 ms, 7% at 4 ms (eta-sender pull request 32, first commit). */
 #define WIN_EARLY_WAKE_NS 600000ull
 
 static inline uint64_t plat_mono_ns(void)

@@ -5,6 +5,7 @@
 #include "etad.h"
 #include "eta_conf.h"
 #include "eta_xpc.h"
+#include "etad_log.h"
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <getopt.h>
@@ -84,6 +85,22 @@ static void on_cli(xpc_connection_t p, xpc_object_t msg)
         free(csv);
     } else if (!is_admin(p)) {
         xpc_dictionary_set_string(r, ETA_XPC_ERROR, "needs an administrator (try sudo)");
+    } else if (control_updating()) {
+        xpc_dictionary_set_string(r, ETA_XPC_ERROR, "the receiver is being updated: wait until that is done");
+    } else if (!strcmp(type, ETA_XPC_UPDATE)) {   /* the file is read whole here: the caller may close or move it then */
+        const char *err = "The file can't be read.";
+        int fd = xpc_dictionary_dup_fd(msg, ETA_XPC_P_FD);
+        off_t len = fd < 0 ? 0 : lseek(fd, 0, SEEK_END);
+        size_t size;
+        uint8_t *file = NULL;
+        if (len > 256 << 20) err = "This isn't an update file.";
+        else file = ram_load(fd, &size);
+        if (fd >= 0) close(fd);
+        eta_update what;
+        bool ask = xpc_dictionary_get_bool(msg, ETA_XPC_P_ASK);
+        if (file && !control_update(file, size, ask ? &what : NULL, &err)) err = NULL;
+        if (!err && ask) xpc_dictionary_set_string(r, ETA_XPC_VERSION, what.version);
+        if (err) xpc_dictionary_set_string(r, ETA_XPC_ERROR, err);
     } else if (!strcmp(type, ETA_XPC_PAIR_RESET)) {
         if (control_pair_reset()) xpc_dictionary_set_string(r, ETA_XPC_ERROR, "could not remove the pairing file");
     } else if (!strcmp(type, ETA_XPC_PLAY_STOP)) {
@@ -165,6 +182,7 @@ static void drop_privileges(void)
 
 int main(int argc, char **argv)
 {
+    log_start();
     static const struct option o[] = {
         { "config", 1, 0, 'c' }, { "state-dir", 1, 0, 's' }, { "interface", 1, 0, 'i' }, { "foreground", 0, 0, 'f' }, { 0, 0, 0, 0 },
     };
@@ -205,7 +223,7 @@ int main(int argc, char **argv)
     }
     for (int i = 0; i < n; i++) {
         if (bpf_open(found[i].name, &ifs[nifs])) continue;
-        strlcpy(ifs[nifs].label, found[i].label, sizeof ifs[nifs].label);
+        iface_label(found[i].name, ifs[nifs].label, sizeof ifs[nifs].label);
         ifs[nifs].wifi = found[i].wifi;
         fprintf(stderr, "etad: %s \"%s\" (%s, mtu %u, link %s)\n", ifs[nifs].name, ifs[nifs].label, found[i].wifi ? "Wi-Fi" : "Ethernet",
                 ifs[nifs].mtu, found[i].link ? "up" : "down");

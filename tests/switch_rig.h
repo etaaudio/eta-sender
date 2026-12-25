@@ -12,15 +12,17 @@
 enum { WORKS, ONLY_DEFAULTS, NEVER, SILENT_DAC, PLAYS_ANOTHER, NO_DAC };   /* how it takes a stream */
 typedef struct {
     const char *name; uint8_t id, mac; int ifi; bool on, busy, refuses, knows;
-    int how; uint32_t buffer, cycle; uint16_t gen; bool playing; int opens, sets;
+    int how; uint32_t buffer, cycle, rate; uint16_t gen; bool playing; int opens, sets;
     bool other;   /* another sender on this computer plays to it (ETA beside BAE Sender) */
     int taken;    /* times we took it from that one */
     uint16_t err;
-    uint32_t rate;    /* the one it plays; 0 = 48000 */
+    uint32_t only;    /* the one rate it can play; 0 = 48000 and 44100 */
     int32_t off;      /* ns out of sync with the others */
     bool nosync;      /* it reports no lag (Lyte OS, beta-OS, receivers before revision 1.9) */
     int32_t target;   /* the lag asked for in the last SYNC */
+    uint8_t epoch;   /* 0: its id */
 } fake_rx;
+static int hellos;
 static bool music;   /* the computer plays something */
 static fake_rx R[4];
 static double lead_ns, lead_seen;   /* the sender's larger buffer, and what a leader reports of it: its filter follows in seconds */
@@ -52,6 +54,7 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
 {
     if (b[2] != ETA_VERSION || b[3] == 0) return;
     uint8_t type = b[3];
+    hellos += type == ETA_T_HELLO;
     for (int i = 0; i < 4; i++) {
         uint8_t mac[6] = { 2, 0, 0, 0, 0, R[i].mac };
         if (!R[i].on || R[i].ifi != ifi || (dst[0] != 0xff && memcmp(dst, mac, 6)) || nreply == 64) continue;
@@ -66,6 +69,7 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
             if (tag == ETA_TAG_TARGET_LAG) r->target = (int32_t)eta_get32(v);
             if (tag == ETA_TAG_CYCLE_US) r->cycle = eta_get16(v);
             if (tag == ETA_TAG_GENERATION) r->gen = eta_get16(v);
+            if (tag == ETA_TAG_RATE) r->rate = eta_get32(v);
             if (type == ETA_T_OPEN) r->target = 0;
             if (tag == ETA_TAG_BUFFER_US) level = eta_get32(v);
             if (tag == ETA_TAG_BUFFER_MS) level = eta_get16(v) * 1000u;
@@ -89,15 +93,16 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
 
 static void rx_says(int i, int type)
 {
-    uint8_t b[512], v = ETA_VERSION, st = R[i].busy || R[i].other ? ETA_ST_STREAMING : ETA_ST_IDLE, id[ETA_DEVID_LEN], f[5] = { ETA_FMT_S16_LE }, p[2], mac[6] = { 2, 0, 0, 0, 0, R[i].mac };
+    uint8_t b[512], v = ETA_VERSION, st = R[i].busy || R[i].other ? ETA_ST_STREAMING : ETA_ST_IDLE, id[ETA_DEVID_LEN], f[10] = { ETA_FMT_S16_LE, 0, 0, 0, 0, ETA_FMT_S16_LE }, p[2], mac[6] = { 2, 0, 0, 0, 0, R[i].mac };
     memset(id, R[i].id, sizeof id);
-    eta_put32(f + 1, R[i].rate ? R[i].rate : 48000);
-    eta_ctrl_begin(b, sizeof b, (uint8_t)type, R[i].id);
+    eta_put32(f + 1, R[i].only ? R[i].only : 48000);
+    eta_put32(f + 6, R[i].only ? R[i].only : 44100);
+    eta_ctrl_begin(b, sizeof b, (uint8_t)type, R[i].epoch ? R[i].epoch : R[i].id);
     if (type == ETA_T_CAPS) {
         eta_put16(p, 1500);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_VERSIONS, &v, 1);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_NAME, R[i].name, (uint8_t)strlen(R[i].name));
-        eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_FORMATS, f, R[i].how == NO_DAC ? 0 : 5);
+        eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_FORMATS, f, R[i].how == NO_DAC ? 0 : 10);
         uint8_t bu[8];
         eta_put32(bu, R[i].buffer);
         eta_put32(bu + 4, 1000);
@@ -190,6 +195,11 @@ static void cases(void)
 
     begin("the same card set up again: followed, nothing to tell", "");
     off(OLD); R[NEW].on = true; R[NEW].name = "Beta-OS"; run(3); ON("Beta-OS"); assert(!says_switched()[0]);
+
+    begin("two receiver programs at one address: no endless restarts, the one that came last plays; it stops: the other plays", "");
+    R[NEW].id = R[OLD].id; R[NEW].name = "Beta-OS"; R[NEW].epoch = 0x77; R[NEW].on = R[NEW].knows = true; run(5);
+    { int n = hellos; music = true; run(30); ON("Beta-OS"); assert(hellos - n < 15 && R[NEW].opens == 1 && R[NEW].playing); }   /* SPEC 11.8 asks who is there every 5 s, on each adapter */
+    off(NEW); R[OLD].playing = false; run(8); ON("Beta-OS"); assert(R[OLD].playing);
 
     begin("the old one restarts within 45 s, another is there: stays with the old one", "");
     R[C].on = true; off(OLD); run(45); ON(""); R[OLD].on = true; run(3); ON("Beta-OS"); run(120); ON("Beta-OS"); assert(!says_switched()[0]);
@@ -351,7 +361,7 @@ static void cases(void)
     begin("its automatic pairing is off: not joined", "");
     R[D].on = R[D].refuses = true; music = true; run(100); assert(!R[D].opens && chosen() == 1);
     begin("it can't play this rate: not joined, and said", "");
-    R[D].rate = 44100; R[D].on = true; music = true; run(100); assert(!R[D].opens && chosen() == 1); SAYS("Kitchen can't play 48 kHz");
+    R[D].only = 44100; R[D].on = true; music = true; run(100); assert(!R[D].opens && chosen() == 1); SAYS("Kitchen can't play 48 kHz");
     begin("no DAC yet: joins once it has one", "");
     R[D].how = NO_DAC; R[D].on = true; music = true; run(30); assert(!R[D].opens); R[D].how = WORKS; run(8); assert(R[D].playing);
     begin("switching by itself is off: nor does another join", "");
