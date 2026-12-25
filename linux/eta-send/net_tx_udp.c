@@ -14,6 +14,9 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <net/if_media.h>
+#endif
 
 static int fail(net_tx *n, const char *what)
 {
@@ -88,4 +91,20 @@ int net_udp_recv(net_tx *n, uint8_t *buf, size_t cap, net_addr *src)
         src->port = ntohs(from.sin6_port);
         return (int)r;
     }
+}
+
+bool net_wifi(const char *ifname)
+{
+#ifdef __APPLE__
+    struct ifmediareq m = { 0 };
+    snprintf(m.ifm_name, sizeof m.ifm_name, "%s", ifname);
+    int fd = socket(AF_INET6, SOCK_DGRAM, 0);
+    bool w = fd >= 0 && !ioctl(fd, SIOCGIFMEDIA, &m) && IFM_TYPE(m.ifm_current) == IFM_IEEE80211;
+    if (fd >= 0) close(fd);
+    return w;
+#else
+    char p[64];
+    snprintf(p, sizeof p, "/sys/class/net/%s/wireless", ifname);
+    return !access(p, F_OK);
+#endif
 }

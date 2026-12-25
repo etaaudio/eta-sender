@@ -32,7 +32,7 @@ typedef int sock_t;
 
 static eta_mutex mu;
 static char *snap[3];        /* status, peers, interfaces */
-static uint32_t unpair_req, cycle_req, rxbuf_req, block_req, dsd_req, mode_req;   /* 0 = none; block_req, dsd_req, mode_req: the value + 1 */
+static uint32_t unpair_req, cycle_req, rxbuf_req, block_req, dsd_req, mode_req, asw_req;   /* 0 = none; block_req, dsd_req, mode_req, asw_req: the value + 1 */
 static char rxpair_req[2 * ETA_DEVID_LEN + 1];       /* "" = none */
 static char group_req[8 * 66];   /* revision 1.9: `group a,b`; valid while group_set */
 static bool group_set;
@@ -133,6 +133,9 @@ static char *reply_for(char *cmd, const player_who *who)
     } else if (!strcmp(cmd, "sender priority") || !strcmp(cmd, "sender normal") || !strcmp(cmd, "sender standby")) {
         req = &mode_req;
         v = cmd[7] == 'n' ? 1 : cmd[7] == 'p' ? 2 : 3;
+    } else if (!strcmp(cmd, "autoswitch on") || !strcmp(cmd, "autoswitch off")) {
+        req = &asw_req;
+        v = cmd[12] == 'n' ? 2 : 1;
     } else if (!strncmp(cmd, "pair ", 5)) bad = "pair from the receiver: eta-tui there, key p";
 #ifdef _WIN32
     else if (!strncmp(cmd, "interface ", 10)) bad = "the interface is set at install (install.ps1 -Interface) or with --iface";
@@ -263,6 +266,7 @@ uint32_t status_take_cycle(void) { return lsock != BAD_SOCK ? take(&cycle_req) :
 uint32_t status_take_rx_buffer(void) { return lsock != BAD_SOCK ? take(&rxbuf_req) : 0; }
 int status_take_rx_block(void) { return lsock != BAD_SOCK ? (int)take(&block_req) - 1 : -1; }
 int status_take_mode(void) { return lsock != BAD_SOCK ? (int)take(&mode_req) - 1 : -1; }
+int status_take_autoswitch(void) { return lsock != BAD_SOCK ? (int)take(&asw_req) - 1 : -1; }
 
 bool status_take_rx_output(char *out, size_t cap)
 {

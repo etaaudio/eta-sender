@@ -8,9 +8,12 @@ on:
   pull_request:
     paths-ignore: ["**.md"]
   workflow_dispatch:
+    inputs:
+      mac: { type: boolean, description: "Also the Mac tests, on GitHub's Mac" }
   workflow_call:   # update-parts.yml tests a newer part with it
     inputs:
       ref: { type: string }
+      mac: { type: boolean }
 
 permissions:
   contents: read
@@ -36,11 +39,17 @@ jobs:
 
   macos:
     name: macOS
+    if: inputs.mac || github.event.pull_request.head.repo.fork   # else on our own Mac (ETA's packaging/mac-updates.sh)
+    permissions: { contents: read, statuses: write }
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive, ref: '${{ inputs.ref }}' }
       - run: sh tests/mac.sh
+      - name: Record it on the commit
+        if: (success() || failure()) && !github.event.pull_request.head.repo.fork
+        env: { GH_TOKEN: '${{ github.token }}', STATE: "${{ job.status == 'success' && 'success' || 'failure' }}" }
+        run: gh api "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" -f context=Mac -f state=$STATE -f description="tests/mac.sh on GitHub's Mac" --silent
 
   windows:
     name: Windows

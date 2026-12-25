@@ -48,6 +48,7 @@ int net_raw_send(net_tx *n, const uint8_t dst[6], const void *buf, size_t len);
 int net_raw_recv(net_tx *n, uint8_t *buf, size_t cap, uint8_t src[6]);
 #endif
 int net_udp_open(net_tx *n, const char *ifname);
+bool net_wifi(const char *ifname);   /* is it a Wi-Fi interface? */
 int net_udp_send(net_tx *n, const net_addr *dst, const void *buf, size_t len);
 int net_udp_recv(net_tx *n, uint8_t *buf, size_t cap, net_addr *src);
 

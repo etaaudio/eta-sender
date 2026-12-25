@@ -20,6 +20,7 @@
 #include "eta_histo.h"
 #include "eta_proto.h"
 #include "eta_shm.h"
+#include "eta_update.h"
 
 #define ETAD_MAX_IF 16
 
@@ -76,7 +77,7 @@ char *json_interfaces(const iface_info *f, int n, const char *mode, int selected
 
 /* ---- peers.c: receivers heard recently (docs/status-socket.md: peers) ---- */
 #define PEERS_MAX 16
-enum { PEER_PAIRED, PEER_AVAILABLE, PEER_REFUSED, PEER_DISCOVERED };
+enum { PEER_PAIRED, PEER_AVAILABLE, PEER_REFUSED, PEER_DISCOVERED, PEER_GONE };   /* GONE: switched off, not answering (SPEC 11.6) */
 typedef struct {
     char id[2 * ETA_DEVID_LEN + 1];   /* DEVICE_ID hex when known (SPEC 11.1), else the MAC string */
     uint8_t mac[6];           /* all zero: only announced by DNS-SD, never heard */
@@ -86,6 +87,9 @@ typedef struct {
     int status;               /* PEER_* when last heard */
     int ifi;                  /* index into the BPF interfaces it was heard on; -1 unknown */
     uint64_t last_ns;
+    uint64_t caps_ns;         /* its last CAPS: only that says who it is (a STATUS has no DEVICE_ID) */
+    uint64_t since;           /* answers CAPS since then, without a pause (SWITCH_LAPSE) */
+    bool busy;                /* and then: playing from a sender */
 } peer_seen;
 typedef struct { peer_seen e[PEERS_MAX]; int n; } peer_list;   /* newest first */
 /* Insert or refresh a device, found by DEVICE_ID when both sides have one, else by MAC.
@@ -140,6 +144,8 @@ bool dnssd_parse_txt(const void *txt, uint16_t len, disc_rec *r);   /* true if i
 bool eui64_mac(const struct in6_addr *a, uint8_t mac[6]);           /* a MAC from an EUI-64 interface id */
 
 /* ---- sender.c ---- */
+#define FADE_MS 5              /* a pause fades out over this: a cut from music to silence clicks */
+void fade_frame(uint32_t phys, uint8_t *out, const uint8_t *in, uint32_t num, uint32_t den);   /* one PCM frame times num / den */
 #define ETAD_MAX_MEMBERS 8     /* revision 1.9: receivers in a group (SPEC 11.4) */
 typedef struct {               /* a group member after the first: its own session, the group's audio */
     bool live;                 /* in the stream now */
@@ -159,7 +165,7 @@ typedef struct {
     uint16_t bpf_phys, bpf_wire;
     uint32_t ppc, cap_frames;
     uint32_t cycle_us;         /* SPEC 1.6: the send cycle, 125..4000 us */
-    bool hold;                 /* the plug-in's IO stopped a moment ago: send silence on the timeline (ETA_IO_HOLD_NS) */
+    bool hold;                 /* the plug-in's IO stopped a moment ago: send what is left, a fade and silence on the timeline (ETA_IO_HOLD_NS) */
     /* revision 1.9, a group (SPEC 11.4): gen, peer, ppc and cap_frames above are the first receiver's */
     bool out0;                 /* the first receiver isn't in the stream now; the others play on */
     uint8_t n_more;
@@ -225,6 +231,7 @@ extern const char *const sender_modes[3];
 int control_sender_mode(void);
 extern _Atomic int sender_pace;   /* sender.c's thread: the `sender` mode, set by control.c */
 int control_set_sender_mode(const char *name, const char **err);   /* `sender priority|normal|standby` */
+int control_set_autoswitch(const char *how, const char **err);     /* `autoswitch on|off` (SPEC 11.5) */
 int  control_set_cycle(uint32_t us, const char **err);   /* SPEC 1.6; persisted; restarts a running stream */
 /* SPEC 7.4: ask the paired receiver for a buffer level (0 = leave it) and/or a device (NULL = leave it). */
 int  control_rx_set(uint32_t buffer_us, const char *output_id, const char **err);
@@ -240,6 +247,30 @@ int  status_sock_open(void);                   /* as root, before dropping privi
 void status_sock_start(void);                  /* serve on a dispatch source */
 /* play: source_test.c asks control to stream; returns 0 or -1 with *err set */
 void control_wake(void);
+
+/* ---- update.c: an update file to the receiver (SPEC 7.5) ---- */
+enum { UPD_NONE, UPD_BEGIN, UPD_SENDING, UPD_WRITING, UPD_RESTARTING, UPD_KEEPING, UPD_DONE, UPD_FAILED };
+typedef struct {
+    int st;
+    uint8_t *file;            /* the whole file, malloc'd, while it runs */
+    eta_update u;
+    bool had_dac, no_dac;     /* before; and now, on the new version */
+    uint16_t epoch;           /* the receiver's before the update: another one is a new start */
+    uint32_t place, piece;
+    bool waiting;
+    int again;
+    uint64_t began, heard, sent, rest, written;
+    char error[160];
+} update_run;
+bool update_active(const update_run *r);
+int update_percent(const update_run *r);
+const char *update_check(const uint8_t *file, size_t size, const char *system, const char *running, eta_update *u);
+const char *update_start(update_run *r, uint8_t *file, size_t size, const char *system, const char *running, bool dac, uint16_t epoch, uint32_t room, uint64_t now);
+size_t update_next(update_run *r, uint64_t now, uint16_t epoch, uint8_t *b, size_t cap);
+void update_answer(update_run *r, const eta_tlv_index *t, uint64_t now);
+void update_caps(update_run *r, const char *system, const char *version, bool dac, uint16_t epoch);
+int control_update(uint8_t *file, size_t size, eta_update *what, const char **err);   /* takes file (malloc'd); with what, only says what it is; 0, or -1 with *err */
+bool control_updating(void);   /* any thread: nothing else may change the receiver meanwhile */
 
 /* ---- source_test.c ---- */
 #define PLAY_MAX_TRACKS 200
@@ -266,6 +297,7 @@ int  play_start(const play_req *r, const char **err);   /* takes the descriptors
 void play_stop(void);
 void play_pause(void);
 void play_resume(void);
+void play_toggle(void);                    /* the other of what was asked for last, reached or not */
 void play_skip(int dir);                   /* +1 next, -1 previous (or restart after 3 s) */
 void play_seek(double s);                  /* to s seconds into the current track */
 bool play_active(void);

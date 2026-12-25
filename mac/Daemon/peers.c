@@ -70,7 +70,7 @@ static bool is_paired(const pair_rec *p, const peer_seen *e)
 
 char *json_peers(const peer_list *l, const pair_rec *paired, const char *paired_name, uint64_t now)
 {
-    static const char *const st[] = { "paired", "available", "refused", "discovered" };
+    static const char *const st[] = { "paired", "available", "refused", "discovered", "not answering" };
     size_t cap = 512 + (size_t)l->n * 512, n = 0;
     char *o = malloc(cap);
     if (!o) return NULL;

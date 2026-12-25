@@ -1,0 +1,140 @@
+/* etad's control.c itself, SPEC 11.5: a new receiver in the place of one that is gone. make -C mac test-etad */
+#define etad_now_ns pretend_now_ns
+#include "../mac/Daemon/control.c"
+#include "switch_rig.h"
+uint64_t pretend_now_ns(void) { return T; }
+etad_t W;
+_Atomic int sender_pace;
+const uint8_t etad_broadcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+static eta_shm *shm;
+static bpf_if ifs[2] = { { .fd = 1, .name = "en3", .mtu = 1500, .ufd = -1 }, { .fd = 2, .name = "en0", .wifi = true, .mtu = 1500, .ufd = -1 } };
+static disc_rec none[DISC_MAX];
+static char dir[] = "/tmp/switch-XXXXXX";
+int bpf_set_peer(bpf_if *t, const uint8_t m[6]) { (void)t; (void)m; return 0; }
+int bpf_send(bpf_if *t, const uint8_t dst[6], const void *b, size_t n) { (void)n; rig_send((int)(t - ifs), dst, b); return 0; }
+int bpf_recv(bpf_if *t, uint8_t *b, size_t n, uint8_t s[6]) { (void)t; (void)b; (void)n; (void)s; return 0; }
+int iface_scan(iface_info *o, int max)
+{
+    (void)max;
+    for (int i = 0; i < 2; i++) { o[i] = (iface_info){ .wifi = ifs[i].wifi, .link = true, .mtu = 1500 }; strcpy(o[i].name, ifs[i].name); }
+    return 2;
+}
+void iface_refresh(const char *name, bool *link, uint32_t *mtu) { (void)name; *link = true; *mtu = 1500; }
+int dnssd_start(dispatch_queue_t x) { (void)x; return 0; }
+const disc_rec *dnssd_table(void) { return none; }
+bool eui64_mac(const struct in6_addr *a, uint8_t m[6]) { (void)a; (void)m; return false; }
+static bool silent;   /* the sender was told to send silence */
+void stream_publish(const stream_params *p) { silent = p->hold; atomic_store(&W.started_epoch, p->epoch); }
+bool play_active(void) { return music; }
+bool play_ready(void) { return music; }
+bool play_paused(void) { return false; }
+void play_stop(void) {}
+void play_info(play_status *o) { memset(o, 0, sizeof *o); }
+
+static void deliver(int ifi, const uint8_t *b, int len, const uint8_t mac[6]) { on_packet(ifi, b, len, mac, T); }
+static void tick_sender(void) { tick(); }
+static const char *playing_to(void) { for (int i = 0; i < ng; i++) if (answers(i) && !g[i].off) return i ? g[i].rx_name : c.rx_name; return ""; }
+static const char *says_notice(void) { return c.notice[0] && T - c.notice_at < SWITCH_SHOWN ? c.notice : ""; }
+static bool says_error(const char *part) { return strstr(c.last_error, part); }
+static void choose(const char *list) { const char *err; assert(!control_set_group(list, &err)); }
+static int chosen(void) { int n = 0; for (int i = 0; i < ng; i++) n += !g[i].off; return n; }
+static const char *peers_text(void) { static char *p; free(p); return p = control_peers_json(); }
+static known_rx *known(void) { return &c.known; }
+static const char *known_file(void) { static char p[512]; path(p, sizeof p, "known"); return p; }
+static uint32_t cycle_now(void) { return c.cycle_us; }
+static void settings(uint32_t us) { c.cycle_us = us; }
+static void autoswitch(bool on) { const char *err; assert(control_set_autoswitch("maybe", &err) && !control_set_autoswitch(on ? "on" : "off", &err)); }
+static bool autoswitch_kept(bool on)
+{
+    char p[512], v[8] = "on";   /* no file: the default */
+    path(p, sizeof p, "auto_switch");
+    if (eta_state_load(p, v, sizeof v - 1) < 0) strcpy(v, "on");
+    char *j = control_status_json();
+    bool shown = j && strstr(j, on ? "\"auto_switch\":true" : "\"auto_switch\":false");
+    free(j);
+    return shown && !strncmp(v, on ? "on" : "off", on ? 2 : 3);
+}
+static const char *says_switched(void) { return c.switched_from[0] && T - c.switched_at < SWITCH_SHOWN ? c.switched_from : ""; }
+static void set_wifi(bool on) { for (int i = 0; on && i < 4; i++) if (i != OLD) R[i].ifi = 1; }
+static void start(const char *chosen)
+{
+    memset(&c, 0, sizeof c);
+    memset(g, 0, sizeof g);
+    ng = 1;
+    c.pinned = -1;
+    c.mode_auto = true;
+    c.state_dir = dir;
+    c.ifs = ifs;
+    c.nifs = 2;
+    c.cycle_us = 500;
+    memset(&grp, 0, sizeof grp);
+    grp.leader = -1;
+    eta_clock_init(&c.clk, 48000, 0, 0);
+    if (chosen[0]) { char sel[MAX_MEMBERS][65] = { { 0 } }; strlcpy(sel[0], chosen, 65); save_group(chosen); apply_group(sel, 1, T); }
+}
+
+int main(void)
+{
+    freopen(LOG_TO, "w", stderr);
+    assert(mkdtemp(dir));
+    W.shm = shm = calloc(1, sizeof *shm);
+    shm->ring_bytes = ETA_SHM_RING_BYTES;
+    shm->phys = ETA_SHM_PHYS_S16;
+    shm->rate = 48000;
+    shm->bytes_per_frame = 4;
+    q = dispatch_queue_create("test", DISPATCH_QUEUE_SERIAL);
+    cases();
+
+    begin("the receiver chosen by name: the choice moves too, for the next start", "Beta-OS");
+    off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS");
+    char f[80], v[80] = "", want[33];
+    snprintf(f, sizeof f, "%s/group", dir);
+    assert(eta_state_load(f, v, sizeof v - 1) > 0);
+    memset(want, 0, sizeof want);
+    for (int i = 0; i < 32; i += 2) memcpy(want + i, "b1", 2);
+    assert(!strncmp(v, want, 32) && !strcmp(g[0].sel, want));
+
+    begin("the network changed too (cable swapped): looks everywhere, still switches", "");
+    off(OLD); run(2); c.pinned = -1; go(DISCOVERING); run(10); R[NEW].on = true; run(3); ON("Lyte-OS");
+
+    begin("the same Pi, paired over Wi-Fi: its new card is found on the cable", "");
+    off(OLD); strcpy(c.pr.ifname, "en0"); c.pinned = -1; go(DISCOVERING); R[NEW].on = true; run(4); ON("Lyte-OS");
+
+    begin("a second receiver turned on right after the app stopped its sound: the group isn't silent", "");
+    music = true; run(3); assert(R[OLD].playing && !silent);
+    R[NEW].mac = 5; R[NEW].on = true; run(2);
+    c.sp.hold = true; stream_publish(&c.sp);   /* a short stop */
+    choose("Beta-OS,Lyte-OS"); run(5);
+    assert(R[OLD].playing && R[NEW].playing && c.sp.live && !silent);
+
+    begin("that group's music stops: the sender gets time to fade out, then both are given back; a restart in between plays on", "");
+    music = true; R[NEW].mac = 5; R[NEW].on = true; run(2); choose("Beta-OS,Lyte-OS"); run(5); assert(R[OLD].playing && R[NEW].playing && !silent);
+    int opens = R[OLD].opens;
+    music = false; T += 10 * MS; tick(); assert(silent && c.sp.live && R[OLD].playing && R[NEW].playing);
+    music = true; T += 10 * MS; tick(); assert(!silent && c.sp.live && R[OLD].opens == opens);
+    music = false; T += 10 * MS; tick(); T += 100 * MS; tick(); assert(!c.sp.live && !R[OLD].playing && !R[NEW].playing);
+    run(2); music = true; run(5); assert(!silent && R[OLD].playing && R[NEW].playing);
+
+    begin("ETA Player stops while another app holds the output open, silent: no stream for that; its sound starts one", "");
+    static uint8_t ring_was[48000];
+    shm->ring_frames = 12000; memset(shm->ring, 7, sizeof ring_was); atomic_store(&shm->write_pos, 12000);   /* the player's last music */
+    atomic_store(&shm->io_running, 1);
+    music = true; run(3); assert(R[OLD].playing);
+    opens = R[OLD].opens; music = false;
+    for (int i = 0; i < 20; i++) {   /* the other app's silence, as the plug-in writes it */
+        uint64_t w = atomic_load(&shm->write_pos);
+        for (int k = 0; k < 4800; k++) memset(shm->ring + (w + (uint64_t)k) % 12000 * 4, 0, 4);
+        atomic_store(&shm->write_pos, w + 4800); atomic_fetch_add(&shm->plugin_heartbeat, 1); run(.11);
+    }
+    assert(!R[OLD].playing && R[OLD].opens == opens);
+    memset(shm->ring, 7, sizeof ring_was); atomic_fetch_add(&shm->write_pos, 4800); atomic_fetch_add(&shm->plugin_heartbeat, 1); run(.5);
+    assert(R[OLD].opens == opens + 1);
+    atomic_store(&shm->io_running, 0); run(5);
+
+    begin("unpaired by the user: nothing to tell any more", "");
+    off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS"); assert(says_switched()[0]); unpair_now(T); assert(!says_switched()[0]);
+    const char *left[] = { "auto_switch", "caps", "cycle_us", "group", "known", "peer" };
+    for (int i = 0; i < 5; i++) { char p[512]; path(p, sizeof p, left[i]); unlink(p); }
+    assert(!rmdir(dir));
+    printf("ok   etad: a new receiver in the place of one that is gone\n");
+}

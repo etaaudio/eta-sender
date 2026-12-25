@@ -55,5 +55,8 @@ int main(void){
     /* it rejoins with a new generation: positions from 0 again */
     p.out0=false; p.gen=11; stream_publish(&p); rx[0].have=false; run(3100,3200);
     assert(rx[0].fails==0 && rx[0].start==0 && rx[0].first==0 && atomic_load(&W.joined[0])==12);
+    /* the first receiver was gone before the group began, so it never got a packet count: the other plays, no crash */
+    p.epoch=2; p.ppc=0; p.cap_frames=0; stream_publish(&p); rx[0].have=rx[1].have=false; f0=rx[0].frames; run(3200,3300);
+    assert(rx[0].frames==f0 && rx[1].have && rx[1].fails==0 && rx[1].start==0);
     printf("all passed\n"); return 0;
 }
