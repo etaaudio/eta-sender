@@ -1,6 +1,6 @@
 // The panel's card: its modes, its coloured line, its blocks and its sample counts: make -C mac test-panel
 @main struct TestPlayTrack {
-    static func main() {
+    @MainActor static func main() {
         func ck(_ ok: Bool, line: Int = #line) { if !ok { fatalError("line \(line)") } }
         ck(EtaPanel.samples(20_000, 44_100) == 882 && EtaPanel.samples(20_000, 192_000) == 3840 && EtaPanel.samples(500_000, 768_000) == 384_000)
         // modes
@@ -26,6 +26,27 @@
         ck(b(300_000, 4_000) == [25, 3] && b(101_000, 1_000) == [34, 3] && b(1_000, 500) == [2, 1] && b(400, 500) == [1, 1])
         ck(!Blocks(us: 5_000, cycle: 3_000, mode: nil).even && b(5_000, 3_000) == [2, 1])
         for us in stride(from: 350, through: 500_000, by: 350) { for c in EtaPanel.cycles.map(\.0) { let n = b(us, c)[0]; ck(n >= 1 && n <= 51) } }
+        // the circles' menus
+        func panel(_ st: [String: Any], _ seen: [(String, String, String)] = [], group: [[String: Any]]? = nil) -> EtaPanel {
+            let p = Player()
+            p.status = (["paired": true, "receiver": "Pi", "group": group as Any] as [String: Any]).merging(st) { $1 }
+            p.peers = ["paired": ["id": "aa", "name": "Pi"], "seen": seen.map { ["id": $0.0, "name": $0.1, "status": $0.2] }]
+            return EtaPanel(p: p)
+        }
+        func say(_ c: [Choice]) -> [String] { c.map { ($0.on ? "*" : "") + $0.name + ": " + $0.command } }
+        let pi = ("aa", "Pi", "paired"), den = ("bb", "Den", "available")
+        ck(panel([:], [pi]).receiverChoices.isEmpty)
+        ck(say(panel([:], [pi, den]).receiverChoices) == ["*Pi: group aa", "Den: group bb"])
+        ck(panel([:], [pi, ("bb", "Den", "discovered"), ("cc", "X", "refused"), ("dd", "Y", "not answering")]).receiverChoices.isEmpty)
+        ck(say(panel([:], [pi, ("0a:0b:0c:0d:0e:0f", "Old", "available")]).receiverChoices).last == "Old: group Old")   // known by address only: by name
+        let two = [["id": "aa", "name": "Pi", "select": "aa"], ["id": "bb", "name": "Den", "select": "bb"]]
+        ck(say(panel([:], [pi, den], group: two).receiverChoices) == ["*Pi: group aa", "*Den: group bb"])
+        ck(panel(["update": ["state": "sending"]], [pi, den]).receiverChoices.isEmpty && !panel(["update": ["state": "done"]], [pi, den]).receiverChoices.isEmpty)
+        func out(_ id: String, _ name: String, _ on: Bool) -> [String: Any] { ["id": id, "name": name, "current": on, "leader": on] }
+        let eitr = out("interrupts/s:9,memory:87.1MB", "Eitr 2", true), counts = [out("cpu1:preempt:3", "interrupts/s by source", false), out("x", "interrupts/s:7", false)]
+        ck(panel(["rx_outputs": [eitr] + counts]).dacChoices.isEmpty)       // the counts are no DACs, though the DAC's id looks like one
+        ck(say(panel(["rx_outputs": [eitr] + counts + [out("usb2", "Bifrost", false)]]).dacChoices) == ["*Eitr 2: rx output interrupts/s:9,memory:87.1MB", "Bifrost: rx output usb2"])
+        ck(panel(["paired": false, "rx_outputs": [eitr, out("usb2", "Bifrost", false)]]).dacChoices.isEmpty)
         // dropouts: not the start; amber for 30 s; a new setting starts afresh
         var d = Dropouts()
         for s in 0...10 { d.update(key: "a", playing: true, count: 7, now: Double(s)) }
