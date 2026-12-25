@@ -5,6 +5,7 @@
 #include "minwavert.h"
 #include "minwavertstream.h"
 #include "eta.h"
+#include "eta_clock_rt.h"
 #define MINWAVERTSTREAM_POOLTAG 'SRWM'
 
 #pragma warning (disable : 4127)
@@ -219,7 +220,7 @@ Return Value:
     m_plPeakMeter = NULL;
     m_pWfExt = NULL;
     m_ullLinearPosition = 0;
-    m_ullFrames = m_ullFramesAnchor = 0;
+    m_ullFrames = m_ullClockAnchor = m_ullClock = 0;
     m_hnsAnchor = 0;
     m_lPpb = 0;
     m_ullPresentationPosition = 0;
@@ -1238,7 +1239,7 @@ NTSTATUS CMiniportWaveRTStream::SetState
                 //
 
                 // Pause DMA
-                if (m_ulNotificationIntervalMs > 0)
+                // ETA: the timer runs in every mode now (see KSSTATE_RUN)
                 {
                     ExCancelTimer(m_pNotificationTimer, NULL);
                     KeFlushQueuedDpcs(); 
@@ -1270,10 +1271,13 @@ NTSTATUS CMiniportWaveRTStream::SetState
             ullPerfCounterTemp = KeQueryPerformanceCounter(&m_ullPerformanceCounterFrequency);
             m_ullLastDPCTimeStamp = m_ullDmaTimeStamp = KSCONVERT_PERFORMANCE_TIME(m_ullPerformanceCounterFrequency.QuadPart, ullPerfCounterTemp);
             m_hnsAnchor = m_ullDmaTimeStamp;   // ETA: the clock restarts from here
-            m_ullFramesAnchor = m_ullFrames;
+            m_ullClockAnchor = m_ullClock = m_ullFrames * ETA_CLK_UNIT;
             if (!m_bCapture) EtaStreamState(TRUE, FALSE);
 
-            if (m_ulNotificationIntervalMs > 0)
+            // ETA: in every mode, not only with notifications. A push-mode player
+            // (no events) moves the position only when it polls, ~10 ms apart, so
+            // eta-send, reading 8 ms behind, ran dry for the rest of each poll and
+            // sent silence: a crunch. The tick hands eta-send audio every 1 ms.
             {
                 // Set timer for 1 ms. This will cause DPC to run every 1 ms but driver will send out 
                 // notification events only after notification interval. This timer is used by Simple Audio Sample to 
@@ -1335,16 +1339,17 @@ VOID CMiniportWaveRTStream::UpdatePosition
     //
     // ETA: frames since the anchor at the nominal rate, adjusted by the
     // offset eta-send sets so Windows plays at the DAC's pace. A new offset
-    // re-anchors at the last update, so the position never jumps.
+    // re-anchors at the exact clock of the last update, so the position never
+    // jumps and no fraction of a frame is lost (eta_clock_rt.h).
     LONG ppb = m_bCapture ? 0 : EtaPpb();
     if (ppb != m_lPpb)
     {
         m_hnsAnchor = m_ullDmaTimeStamp;
-        m_ullFramesAnchor = m_ullFrames;
+        m_ullClockAnchor = m_ullClock;
         m_lPpb = ppb;
     }
-    ULONGLONG nominal = (ULONGLONG)(hnsCurrentTime > m_hnsAnchor ? hnsCurrentTime - m_hnsAnchor : 0) * m_pWfExt->Format.nSamplesPerSec / 10000000;
-    ULONGLONG target = m_ullFramesAnchor + nominal + (LONGLONG)nominal * m_lPpb / 1000000000;
+    m_ullClock = m_ullClockAnchor + eta_clk_advance(hnsCurrentTime - m_hnsAnchor, m_pWfExt->Format.nSamplesPerSec, m_lPpb);
+    ULONGLONG target = m_ullClock / ETA_CLK_UNIT;
     ULONG frames = target > m_ullFrames ? (ULONG)min(target - m_ullFrames, (ULONGLONG)(m_ulDmaBufferSize / m_pWfExt->Format.nBlockAlign)) : 0;
     m_ullFrames += frames;
     ULONG ByteDisplacement = frames * m_pWfExt->Format.nBlockAlign;
