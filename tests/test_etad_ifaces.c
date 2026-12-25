@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <net/if.h>
@@ -47,7 +48,18 @@ static void scan(void)
 {
     iface_info f[ETAD_MAX_IF];
     int n = iface_scan(f, ETAD_MAX_IF), wifi = 0;
+    uint64_t best = UINT64_MAX;   /* it runs every 2 s while music plays: 27 ms and more until 1.1.13 */
+    for (int i = 0; i < 5; i++) {
+        iface_info g[ETAD_MAX_IF];
+        uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        iface_scan(g, ETAD_MAX_IF);
+        t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t;
+        if (t < best) best = t;
+    }
+    printf("     one scan takes %.2f ms\n", (double)best / 1e6);
+    assert(best < 5000000);
     for (int i = 0; i < n; i++) {
+        iface_label(f[i].name, f[i].label, sizeof f[i].label);
         printf("     %-6s %-8s link %-4s mtu %-5u \"%s\"\n", f[i].name, f[i].wifi ? "wifi" : "ethernet", f[i].link ? "up" : "down",
                f[i].mtu, f[i].label);
         assert(!strncmp(f[i].name, "en", 2) && f[i].label[0] && f[i].mtu >= 576);

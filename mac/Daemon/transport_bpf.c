@@ -262,7 +262,7 @@ void iface_refresh(const char *name, bool *link, uint32_t *mtu)
 }
 
 /* User-visible names ("Wi-Fi", "USB 10/100/1000 LAN") from SystemConfiguration. */
-static void label_of(const char *bsd, char *out, size_t cap)
+void iface_label(const char *bsd, char *out, size_t cap)
 {
     strlcpy(out, bsd, cap);
     CFArrayRef all = SCNetworkInterfaceCopyAll();
@@ -280,6 +280,7 @@ static void label_of(const char *bsd, char *out, size_t cap)
 }
 
 /* Every en* that is Ethernet-type (Wi-Fi is IFT_ETHER too), up, wired or Wi-Fi.
+ * Without its label: that lookup takes about 5 ms each, and the control queue scans every 2 s while music plays.
  * kind: the functional type (wired / Wi-Fi infrastructure), else 802.11 media. */
 int iface_scan(iface_info *out, int max)
 {
@@ -307,7 +308,6 @@ int iface_scan(iface_info *out, int max)
         memset(f, 0, sizeof *f);
         strcpy(f->name, a->ifa_name);
         f->wifi = wifi;
-        label_of(f->name, f->label, sizeof f->label);
         iface_refresh(f->name, &f->link, &f->mtu);
     }
     freeifaddrs(ifa);

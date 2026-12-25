@@ -63,7 +63,8 @@ int  bpf_set_peer(bpf_if *t, const uint8_t mac[6]);                 /* narrow th
 int  bpf_send(bpf_if *t, const uint8_t dst[6], const void *buf, size_t len);
 int  bpf_recv(bpf_if *t, uint8_t *buf, size_t cap, uint8_t src[6]); /* >0 len, 0 none, -errno */
 void bpf_close(bpf_if *t);
-int  iface_scan(iface_info *out, int max);                         /* every en* wired or Wi-Fi interface, up */
+int  iface_scan(iface_info *out, int max);                         /* every en* wired or Wi-Fi interface, up; no label */
+void iface_label(const char *bsd, char *out, size_t cap);           /* its name for people; slow */
 void iface_refresh(const char *name, bool *link, uint32_t *mtu);   /* current link state and MTU */
 
 /* ---- json.c ---- */
