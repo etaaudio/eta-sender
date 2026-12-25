@@ -404,7 +404,7 @@ struct EtaPanel: View {
                 ReceiverCard(tell: tell, name: paired ? s("receiver") : "No receiver", path: wifi.map { $0 ? "Wi-Fi" : "Cable" } ?? "",
                              dac: p.status["dac"] as? String ?? "", rate: rateName, mode: mode, buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs,
                              min: minUs, enabled: paired, receivers: receiverChoices, dacs: dacChoices, cycles: menu(cycleRows, cycleUs, setCycle), buffers: menu(bufferRows, bufferUs, setBuffer),
-                             usbs: usbUs > 0 ? menu(usbRows.map { ($0.us, $0.us == 0 && usbAuto ? "Automatic: now \(ReceiverCard.ms(usbUs)) ms" : $0.name) }, usbAuto ? 0 : usbUs) { p.run(usbCommand($0)) } : nil, run: p.run, pick: pick, sidebar: sidebar)
+                             usbs: usbUs > 0 ? menu(usbRows.map { ($0.us, $0.us == 0 && usbAuto ? "Automatic: now \(ReceiverCard.ms(usbUs)) ms" : $0.name) }, usbAuto ? 0 : usbUs) { p.run(usbCommand($0)) } : nil, run: p.run, pick: pick, sidebar: sidebar, stepsBelow: details && !tell.lost)
                 if let e = p.status["last_error"] as? String, !e.isEmpty { Text(e).foregroundStyle(.red).font(.caption) }
                 if let old = p.status["switched_from"] as? String { Text("Switched to \(s("receiver")): \(old) is gone").foregroundStyle(.orange).font(.caption) }
                 if let t = p.status["notice"] as? String { Text(t).foregroundStyle(.orange).font(.caption) }
@@ -413,7 +413,7 @@ struct EtaPanel: View {
                 Section { DisclosureGroup("Details for Experts", isExpanded: $details) { expertRows(paired) } }
                 if !tell.quiet { Section { Warning(tell: tell) } }
             } else if details {
-                Section { expertRows(paired) } header: { heading("Details for Experts") }
+                Section { expertRows(paired) }   // no heading: the row at the bottom says it
             }
             if details || tell.lost { receiversSection }   // without a receiver it is where one is paired; else the icons above choose
     }
@@ -621,7 +621,7 @@ struct PathPicture: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            VStack(spacing: 12) {   // each bar has the full width: beside its name the pieces ran together
+            Grid(horizontalSpacing: 10, verticalSpacing: 12) {   // on one line each: icon, name, bar, size
                 row("Send", "arrow.down", ms(fit.cycle), fit.cycle, Tone.blue, fit.networkBad || fit.buffer % fit.cycle != 0)
                 row("Buffer", "memorychip", ms(fit.buffer), 0, Tone.purple, fit.memoryBad)
                 if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb), fit.usb, Tone.green, fit.usbBad || fit.buffer % fit.usb != 0) }
@@ -636,12 +636,9 @@ struct PathPicture: View {
 
     /// piece 0: one bar, as full as the memory is.
     func row(_ name: String, _ icon: String, _ size: String, _ piece: Int, _ color: Color, _ bad: Bool) -> some View {
-        VStack(spacing: 5) {
-            HStack {
-                HStack(spacing: 10) { Tile(icon: icon, color: bad ? .orange : color); Text(name) }
-                Spacer(minLength: 8)
-                Text(size).monospacedDigit().foregroundStyle(.secondary)
-            }.font(.body).accessibilityElement(children: .combine)
+        GridRow {
+            Tile(icon: icon, color: bad ? .orange : color)
+            Text(name).fixedSize().gridColumnAlignment(.leading)
             Canvas { g, s in
                 let c = bad ? Color.orange : color
                 func bar(_ x: CGFloat, _ w: CGFloat, _ c: Color) { g.fill(Path(roundedRect: CGRect(x: x, y: 0, width: Swift.max(1, w), height: s.height), cornerRadius: 2.5), with: .color(c)) }
@@ -653,8 +650,9 @@ struct PathPicture: View {
                     var x: CGFloat = 0
                     while x < s.width - 0.5 { bar(x, Swift.min(w, s.width - x) - gap, c); x += w }
                 }
-            }.frame(height: 22).accessibilityHidden(true)
-        }
+            }.frame(height: 18).accessibilityHidden(true)
+            Text(size).monospacedDigit().foregroundStyle(.secondary).fixedSize().gridColumnAlignment(.trailing)
+        }.font(.body).accessibilityElement(children: .combine)
     }
 }
 
@@ -785,7 +783,7 @@ struct ReceiverCard: View {
     let mode: PlayMode?, buffer: Int, cycle: Int, min: Int, enabled: Bool
     var receivers: [Choice] = [], dacs: [Choice] = [], cycles: Values?, buffers: Values?, usbs: Values?
     let run: (String) -> Void, pick: (PlayMode) -> Void
-    var sidebar = false
+    var sidebar = false, stepsBelow = false   // the three steps show the sends too
 
     @Environment(\.colorScheme) private var scheme
     var tone: Color { tell.tone }
@@ -806,7 +804,7 @@ struct ReceiverCard: View {
             VStack(alignment: .leading, spacing: 12) {
                 if sidebar { Text("Play Mode").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, -4) }
                 ModeSlider(mode: mode, pick: pick)
-                blocks
+                if !stepsBelow { blocks }
             }.disabled(!enabled || tell.lost).opacity(enabled && !tell.lost ? 1 : 0.4)
         }.padding(.vertical, 6)
     }
