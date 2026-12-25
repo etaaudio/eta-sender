@@ -404,7 +404,7 @@ struct EtaPanel: View {
                 ReceiverCard(tell: tell, name: paired ? s("receiver") : "No receiver", path: wifi.map { $0 ? "Wi-Fi" : "Cable" } ?? "",
                              dac: p.status["dac"] as? String ?? "", rate: rateName, mode: mode, buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs,
                              min: minUs, enabled: paired, receivers: receiverChoices, dacs: dacChoices, cycles: menu(cycleRows, cycleUs, setCycle), buffers: menu(bufferRows, bufferUs, setBuffer),
-                             usbs: usbUs > 0 ? menu(usbRows.map { ($0.us, $0.us == 0 && usbAuto ? "Automatic: now \(ReceiverCard.ms(usbUs)) ms" : $0.name) }, usbAuto ? 0 : usbUs) { p.run(usbCommand($0)) } : nil, run: p.run, pick: pick, sidebar: sidebar)
+                             usbs: usbUs > 0 ? menu(usbRows.map { ($0.us, $0.us == 0 && usbAuto ? "Automatic: now \(ReceiverCard.ms(usbUs)) ms" : $0.name) }, usbAuto ? 0 : usbUs) { p.run(usbCommand($0)) } : nil, run: p.run, pick: pick, sidebar: sidebar, stepsBelow: details && !tell.lost)
                 if let e = p.status["last_error"] as? String, !e.isEmpty { Text(e).foregroundStyle(.red).font(.caption) }
                 if let old = p.status["switched_from"] as? String { Text("Switched to \(s("receiver")): \(old) is gone").foregroundStyle(.orange).font(.caption) }
                 if let t = p.status["notice"] as? String { Text(t).foregroundStyle(.orange).font(.caption) }
@@ -413,7 +413,7 @@ struct EtaPanel: View {
                 Section { DisclosureGroup("Details for Experts", isExpanded: $details) { expertRows(paired) } }
                 if !tell.quiet { Section { Warning(tell: tell) } }
             } else if details {
-                Section { expertRows(paired) } header: { heading("Details for Experts") }
+                Section { expertRows(paired) }   // no heading: the row at the bottom says it
             }
             if details || tell.lost { receiversSection }   // without a receiver it is where one is paired; else the icons above choose
     }
@@ -785,7 +785,7 @@ struct ReceiverCard: View {
     let mode: PlayMode?, buffer: Int, cycle: Int, min: Int, enabled: Bool
     var receivers: [Choice] = [], dacs: [Choice] = [], cycles: Values?, buffers: Values?, usbs: Values?
     let run: (String) -> Void, pick: (PlayMode) -> Void
-    var sidebar = false
+    var sidebar = false, stepsBelow = false   // the three steps show the sends too
 
     @Environment(\.colorScheme) private var scheme
     var tone: Color { tell.tone }
@@ -806,7 +806,7 @@ struct ReceiverCard: View {
             VStack(alignment: .leading, spacing: 12) {
                 if sidebar { Text("Play Mode").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, -4) }
                 ModeSlider(mode: mode, pick: pick)
-                blocks
+                if !stepsBelow { blocks }
             }.disabled(!enabled || tell.lost).opacity(enabled && !tell.lost ? 1 : 0.4)
         }.padding(.vertical, 6)
     }
