@@ -23,10 +23,12 @@ void iface_refresh(const char *name, bool *link, uint32_t *mtu) { (void)name; *l
 int dnssd_start(dispatch_queue_t x) { (void)x; return 0; }
 const disc_rec *dnssd_table(void) { return none; }
 bool eui64_mac(const struct in6_addr *a, uint8_t m[6]) { (void)a; (void)m; return false; }
-void stream_publish(const stream_params *p) { (void)p; atomic_store(&W.started_epoch, p->epoch); }
+static bool silent;   /* the sender was told to send silence */
+void stream_publish(const stream_params *p) { silent = p->hold; atomic_store(&W.started_epoch, p->epoch); }
 bool play_active(void) { return music; }
 bool play_ready(void) { return music; }
 bool play_paused(void) { return false; }
+void play_stop(void) {}
 void play_info(play_status *o) { memset(o, 0, sizeof *o); }
 
 static void deliver(int ifi, const uint8_t *b, int len, const uint8_t mac[6]) { on_packet(ifi, b, len, mac, T); }
@@ -97,6 +99,37 @@ int main(void)
 
     begin("the same Pi, paired over Wi-Fi: its new card is found on the cable", "");
     off(OLD); strcpy(c.pr.ifname, "en0"); c.pinned = -1; go(DISCOVERING); R[NEW].on = true; run(4); ON("Lyte-OS");
+
+    begin("a second receiver turned on right after the app stopped its sound: the group isn't silent", "");
+    music = true; run(3); assert(R[OLD].playing && !silent);
+    R[NEW].mac = 5; R[NEW].on = true; run(2);
+    c.sp.hold = true; stream_publish(&c.sp);   /* a short stop */
+    choose("Beta-OS,Lyte-OS"); run(5);
+    assert(R[OLD].playing && R[NEW].playing && c.sp.live && !silent);
+
+    begin("that group's music stops: the sender gets time to fade out, then both are given back; a restart in between plays on", "");
+    music = true; R[NEW].mac = 5; R[NEW].on = true; run(2); choose("Beta-OS,Lyte-OS"); run(5); assert(R[OLD].playing && R[NEW].playing && !silent);
+    int opens = R[OLD].opens;
+    music = false; T += 10 * MS; tick(); assert(silent && c.sp.live && R[OLD].playing && R[NEW].playing);
+    music = true; T += 10 * MS; tick(); assert(!silent && c.sp.live && R[OLD].opens == opens);
+    music = false; T += 10 * MS; tick(); T += 100 * MS; tick(); assert(!c.sp.live && !R[OLD].playing && !R[NEW].playing);
+    run(2); music = true; run(5); assert(!silent && R[OLD].playing && R[NEW].playing);
+
+    begin("ETA Player stops while another app holds the output open, silent: no stream for that; its sound starts one", "");
+    static uint8_t ring_was[48000];
+    shm->ring_frames = 12000; memset(shm->ring, 7, sizeof ring_was); atomic_store(&shm->write_pos, 12000);   /* the player's last music */
+    atomic_store(&shm->io_running, 1);
+    music = true; run(3); assert(R[OLD].playing);
+    opens = R[OLD].opens; music = false;
+    for (int i = 0; i < 20; i++) {   /* the other app's silence, as the plug-in writes it */
+        uint64_t w = atomic_load(&shm->write_pos);
+        for (int k = 0; k < 4800; k++) memset(shm->ring + (w + (uint64_t)k) % 12000 * 4, 0, 4);
+        atomic_store(&shm->write_pos, w + 4800); atomic_fetch_add(&shm->plugin_heartbeat, 1); run(.11);
+    }
+    assert(!R[OLD].playing && R[OLD].opens == opens);
+    memset(shm->ring, 7, sizeof ring_was); atomic_fetch_add(&shm->write_pos, 4800); atomic_fetch_add(&shm->plugin_heartbeat, 1); run(.5);
+    assert(R[OLD].opens == opens + 1);
+    atomic_store(&shm->io_running, 0); run(5);
 
     begin("unpaired by the user: nothing to tell any more", "");
     off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS"); assert(says_switched()[0]); unpair_now(T); assert(!says_switched()[0]);

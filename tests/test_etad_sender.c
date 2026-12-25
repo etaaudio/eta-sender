@@ -88,6 +88,7 @@ static int fake_send(const uint8_t dst[6], const void *buf, size_t len)
         memcpy(&r, s + i * 8 + 4, 4);
         uint64_t mac = base + h.pos + i;
         if (!l && !r) { silent++; continue; }   /* a held stream's silence */
+        if (mac >= wpos) { silent++; continue; }   /* its fade: pause_test */
         if (l != (int32_t)((uint32_t)(uint16_t)L(mac) << 16) || r != (int32_t)((uint32_t)(uint16_t)R(mac) << 16)) {
             if (tx.fails++ < 3) printf("FAIL sample at mac pos %llu\n", (unsigned long long)mac);
         }
@@ -196,6 +197,75 @@ static void stream_test(void)
     printf("ok   idle: no packets, heartbeat every cycle\n");
 }
 
+/* A pause while the app's last frames are unsent, in every format: they are sent, then the last one fades to
+ * zero in 5 ms, then zeros. DoP and DSD are never scaled. */
+static uint8_t got[RATE * 8];
+static uint32_t ngot;
+static int keep(const uint8_t dst[6], const void *buf, size_t len)
+{
+    (void)dst;
+    assert(ngot + len - ETA_AUDIO_HDR <= sizeof got);
+    memcpy(got + ngot, (const uint8_t *)buf + ETA_AUDIO_HDR, len - ETA_AUDIO_HDR);
+    ngot += (uint32_t)(len - ETA_AUDIO_HDR);
+    return 0;
+}
+
+static void put_frame(uint32_t phys, uint8_t *o, uint64_t s, bool dop)
+{
+    for (int c = 0; c < 2; c++) {
+        int32_t v = c ? -0x40000000 : 0x40000000;   /* half of full scale, 24 bits of it */
+        if (dop) v = (int32_t)((s & 1 ? 0xFA000000u : 0x05000000u) | 0x695A00u);
+        float f = (float)v / 2147483648.0f;
+        if (phys == ETA_SHM_PHYS_S16) memcpy(o + 2 * c, (uint8_t *)&v + 2, 2);
+        else if (phys == ETA_SHM_PHYS_S24_3) memcpy(o + 3 * c, (uint8_t *)&v + 1, 3);
+        else if (phys == ETA_SHM_PHYS_F32) memcpy(o + 4 * c, &f, 4);
+        else { if (phys == ETA_SHM_PHYS_S24_4) v >>= 8; memcpy(o + 4 * c, &v, 4); }
+    }
+}
+
+static void pause_test(void)
+{
+    static const uint16_t bpf[] = { 4, 6, 8, 8, 8, 8 };
+    const uint32_t fade = RATE * FADE_MS / 1000, stop = 5000;
+    W.send = keep;
+    for (int t = 0; t < 9; t++) {   /* 0-4: PCM, 5: native DSD, 6-8: DoP in 24, 24-in-32 and 32 bits */
+        bool dop = t > 5;
+        uint32_t phys = dop ? (uint32_t)t - 5 : (uint32_t)t;
+        stream_params p = params(100 + (uint32_t)t);
+        p.phys = phys;
+        p.bpf_phys = bpf[phys];
+        if (phys == ETA_SHM_PHYS_DSD32) p.wire = ETA_FMT_DSD_U32_BE;
+        shm->phys = phys;
+        shm->bytes_per_frame = bpf[phys];
+        shm->ring_frames = RF;
+        memset(shm->ring, 0, RF * 8);
+        for (uint32_t s = 0; s < stop; s++) put_frame(phys, shm->ring + s * bpf[phys], s, dop);
+        atomic_store(&shm->write_pos, stop);
+        eta_lap_init(&lap, T0, RF, RATE, shm->timebase);
+        eta_anchor_publish(&shm->anchor, &lap, 0);
+        stream_publish(&p);
+        ngot = 0;
+        for (uint64_t i = 0; i < 400; i++) {   /* 200 ms; the app stops at 90 ms, 14 ms of it still to send */
+            if (i == 180) { p.hold = true; stream_publish(&p); }
+            sender_cycle(T0 + i * CYC);
+        }
+        uint32_t n = ngot / 8;
+        assert(n > stop + 2 * fade);
+        for (uint32_t s = 0; s < n; s++) {
+            int32_t l, r;
+            memcpy(&l, got + s * 8, 4);
+            memcpy(&r, got + s * 8 + 4, 4);
+            if (s < stop) assert(l && r);
+            else if (t >= 5 || s >= stop + fade) assert(!l && !r);
+            else {
+                double want = 0.5 * (fade - 1 - (s - stop)) / fade, a = l / 2147483648.0, b = r / 2147483648.0;
+                assert(a > want - 1e-4 && a < want + 1e-4 && b > -want - 1e-4 && b < -want + 1e-4);
+            }
+        }
+    }
+    printf("ok   pause: the rest is sent, a 5 ms fade in every PCM format, none in DoP or DSD\n");
+}
+
 static void caps_test(void)
 {
     static const uint32_t rates[] = { 192000, 44100, 48000, 88200, 96000, 176400 };   /* any order */
@@ -234,6 +304,7 @@ int main(void)
     shm->ring_bytes = ETA_SHM_RING_BYTES;
     W.shm = shm;
     stream_test();
+    pause_test();
     caps_test();
     printf("all passed\n");
     free(shm);

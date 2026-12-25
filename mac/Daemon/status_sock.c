@@ -58,6 +58,8 @@ static char *reply_for(char *cmd)
     } else if (!strcmp(cmd, "interfaces")) {
         if ((o = control_interfaces_json())) return o;
         err = "interfaces unavailable";
+    } else if (control_updating() && strcmp(cmd, "peers")) {
+        err = "the receiver is being updated: wait until that is done";
     } else if (!strncmp(cmd, "interface ", 10)) {
         if (control_set_interface(cmd + 10, &err) == 0) return strdup("{\"ok\":true}\n");
     } else if (!strcmp(cmd, "peers")) {
@@ -80,7 +82,7 @@ static char *reply_for(char *cmd)
         else {
             if (!strcmp(w, "pause")) play_pause();
             else if (!strcmp(w, "resume")) play_resume();
-            else if (!strcmp(w, "toggle")) { if (play_paused()) play_resume(); else play_pause(); }
+            else if (!strcmp(w, "toggle")) play_toggle();
             else if (!strcmp(w, "next")) play_skip(1);
             else if (!strcmp(w, "prev")) play_skip(-1);
             else play_stop();

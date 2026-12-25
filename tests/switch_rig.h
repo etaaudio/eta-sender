@@ -12,7 +12,7 @@
 enum { WORKS, ONLY_DEFAULTS, NEVER, SILENT_DAC, PLAYS_ANOTHER, NO_DAC };   /* how it takes a stream */
 typedef struct {
     const char *name; uint8_t id, mac; int ifi; bool on, busy, refuses, knows;
-    int how; uint32_t buffer, cycle; uint16_t gen; bool playing; int opens, sets;
+    int how; uint32_t buffer, cycle, rate; uint16_t gen; bool playing; int opens, sets;
     bool other;   /* another sender on this computer plays to it (ETA beside BAE Sender) */
     int taken;    /* times we took it from that one */
     uint16_t err;
@@ -58,6 +58,7 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
         while ((type == ETA_T_OPEN || type == ETA_T_SET || type == ETA_T_PROBE) && eta_ctrl_next_tlv(b, len, &off, &tag, &v, &n) > 0) {
             if (tag == ETA_TAG_CYCLE_US) r->cycle = eta_get16(v);
             if (tag == ETA_TAG_GENERATION) r->gen = eta_get16(v);
+            if (tag == ETA_TAG_RATE) r->rate = eta_get32(v);
             if (tag == ETA_TAG_BUFFER_US) level = eta_get32(v);
             if (tag == ETA_TAG_BUFFER_MS) level = eta_get16(v) * 1000u;
             takeover |= tag == ETA_TAG_TAKEOVER;
@@ -80,15 +81,16 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
 
 static void rx_says(int i, int type)
 {
-    uint8_t b[512], v = ETA_VERSION, st = R[i].busy || R[i].other ? ETA_ST_STREAMING : ETA_ST_IDLE, id[ETA_DEVID_LEN], f[5] = { ETA_FMT_S16_LE }, p[2], mac[6] = { 2, 0, 0, 0, 0, R[i].mac };
+    uint8_t b[512], v = ETA_VERSION, st = R[i].busy || R[i].other ? ETA_ST_STREAMING : ETA_ST_IDLE, id[ETA_DEVID_LEN], f[10] = { ETA_FMT_S16_LE, 0, 0, 0, 0, ETA_FMT_S16_LE }, p[2], mac[6] = { 2, 0, 0, 0, 0, R[i].mac };
     memset(id, R[i].id, sizeof id);
     eta_put32(f + 1, 48000);
+    eta_put32(f + 6, 44100);
     eta_ctrl_begin(b, sizeof b, (uint8_t)type, R[i].id);
     if (type == ETA_T_CAPS) {
         eta_put16(p, 1500);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_VERSIONS, &v, 1);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_NAME, R[i].name, (uint8_t)strlen(R[i].name));
-        eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_FORMATS, f, R[i].how == NO_DAC ? 0 : 5);
+        eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_FORMATS, f, R[i].how == NO_DAC ? 0 : 10);
         uint8_t bu[8];
         eta_put32(bu, R[i].buffer);
         eta_put32(bu + 4, 1000);

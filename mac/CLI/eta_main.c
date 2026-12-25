@@ -25,6 +25,7 @@ static void usage(void)
         "       eta autoswitch on|off             (play to another receiver when yours is gone; default on)\n"
         "       eta rx output                     (the receiver's DACs; * in use, L the leader)\n"
         "       eta rx output <id> [<id>...]      (play on these DACs, up to 4, in sync; the first leads)\n"
+        "       eta rx update <file.update>       (give the receiver this system; music stops, and it restarts)\n"
         "       eta histo --dump <file.csv>\n"
         "       eta peers                         (receivers heard recently)\n"
         "       eta pair <id>                     (pair with one of them)\n"
@@ -349,6 +350,28 @@ int main(int argc, char **argv)
         free(j);
         printf("asked the receiver for %s%s (eta rx output to check)\n", argc > 4 ? "these DACs, the first leading: " : "", c + 10);
         return 0;
+    }
+    if (!strcmp(cmd, "rx") && argc == 4 && !strcmp(argv[2], "update")) {   /* SPEC 7.5 */
+        int fd = open(argv[3], O_RDONLY);
+        if (fd < 0) { fprintf(stderr, "eta: %s: %s\n", argv[3], strerror(errno)); return 1; }
+        xpc_object_t m = msg(ETA_XPC_UPDATE);
+        xpc_dictionary_set_fd(m, ETA_XPC_P_FD, fd);
+        close(fd);
+        request(m);
+        for (char last[64] = "";; usleep(300000)) {   /* stopping this command doesn't stop the update */
+            char *j = sock_cmd("status"), *u = strstr(j, "\"update\":{"), st[16], pc[8], ver[40], e[200], line[64];
+            if (!u) { fprintf(stderr, "eta: etad restarted; the receiver keeps its old version\n"); return 1; }
+            field(u, "state", st, sizeof st);
+            field(u, "percent", pc, sizeof pc);
+            field(u, "version", ver, sizeof ver);
+            field(u, "error", e, sizeof e);
+            free(j);
+            snprintf(line, sizeof line, strcmp(st, "sending") ? "%s" : "%s %s%%", st, pc);
+            if (strcmp(line, last)) printf("%s\n", line), fflush(stdout);
+            strcpy(last, line);
+            if (!strcmp(st, "failed")) { fprintf(stderr, "eta: %s\n", e); return 1; }
+            if (!strcmp(st, "done")) { printf("the receiver runs %s\n", ver); return 0; }
+        }
     }
     if (!strcmp(cmd, "autoswitch") && argc == 3) {   /* SPEC 11.5 */
         char c[32];

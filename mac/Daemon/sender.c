@@ -63,6 +63,47 @@ static struct {
 /* One cycle at most (255 packets), read and converted once for every member */
 static uint8_t phys_buf[255 * ETA_MAX_PACKET * 2], wire_buf[255 * ETA_MAX_PACKET], pkt[ETA_MAX_PACKET];
 
+void fade_frame(uint32_t phys, uint8_t *out, const uint8_t *in, uint32_t num, uint32_t den)
+{
+    int w = phys == ETA_SHM_PHYS_S16 ? 2 : phys == ETA_SHM_PHYS_S24_3 ? 3 : 4, shift = phys == ETA_SHM_PHYS_S16 ? 16 : phys == ETA_SHM_PHYS_S32 ? 0 : 8;
+    for (int i = 0; i < 2; i++, in += w, out += w) {
+        uint32_t u = 0;
+        memcpy(&u, in, (size_t)w);
+        if (phys == ETA_SHM_PHYS_F32) {
+            float f;
+            memcpy(&f, &u, 4);
+            f = f * (float)num / (float)den;
+            memcpy(&u, &f, 4);
+        } else u = (uint32_t)((int32_t)((int64_t)(int32_t)(u << shift) * num / den) >> shift);
+        memcpy(out, &u, (size_t)w);
+    }
+}
+
+/* DoP: every sample's top byte is 0x05 in one frame, 0xFA in the next. Scaled, it would be noise. */
+static bool is_dop(uint32_t phys, const uint8_t *a, const uint8_t *b)
+{
+    if (phys != ETA_SHM_PHYS_S24_3 && phys != ETA_SHM_PHYS_S24_4 && phys != ETA_SHM_PHYS_S32) return false;
+    int w = phys == ETA_SHM_PHYS_S24_3 ? 3 : 4, t = phys == ETA_SHM_PHYS_S32 ? 3 : 2;
+    return (a[t] == 0x05 || a[t] == 0xFA) && a[t] == a[t + w] && b[t] == b[t + w] && (a[t] ^ b[t]) == 0xFF;
+}
+
+/* IO stopped a moment ago: the frames the app wrote that aren't sent yet, then its last one fading to zero (an app
+ * that stops dead leaves a step: a click), then silence. All-zero is silence in every PCM format the plug-in writes. */
+static void held_frames(const eta_shm *shm, const stream_params *p, uint32_t rf, uint32_t n)
+{
+    uint64_t wp = atomic_load_explicit(&shm->write_pos, memory_order_acquire);
+    uint32_t bpf = p->bpf_phys, fade = p->rate * FADE_MS / 1000;
+    const uint8_t *last = shm->ring + (size_t)((wp - 1) % rf) * bpf, *before = shm->ring + (size_t)((wp - 2) % rf) * bpf;
+    if (wp < 2 || p->phys > ETA_SHM_PHYS_F32 || is_dop(p->phys, last, before)) fade = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t pos = st.read_pos + i;
+        uint8_t *o = phys_buf + (size_t)i * bpf;
+        if (pos < wp) memcpy(o, shm->ring + (size_t)(pos % rf) * bpf, bpf);
+        else if (pos - wp < fade) fade_frame(p->phys, o, last, fade - 1 - (uint32_t)(pos - wp), fade);
+        else memset(o, 0, bpf);
+    }
+}
+
 void sender_cycle(uint64_t now)
 {
     eta_shm *shm = W.shm;
@@ -83,7 +124,8 @@ void sender_cycle(uint64_t now)
     int64_t target = eta_target_pos(&a, now, p.rate, &shm->timebase);
     if (target < 0) target = 0;
     if (!st.started) {   /* design: at stream open, read_pos = target_pos, stream_base = read_pos */
-        st.read_pos = (uint64_t)target;
+        /* ETA Player's timeline starts a moment before this cycle: from its first frame, so nothing is cut off a song */
+        st.read_pos = atomic_load_explicit(&shm->source_override, memory_order_relaxed) ? 0 : (uint64_t)target;
         atomic_store_explicit(&shm->stream_base, st.read_pos, memory_order_relaxed);
         atomic_store_explicit(&W.sent_wire_pos, 0, memory_order_relaxed);
         atomic_store_explicit(&W.started_epoch, p.epoch, memory_order_release);
@@ -106,9 +148,9 @@ void sender_cycle(uint64_t now)
     if (!cap) return;
     int64_t due = target - (int64_t)st.read_pos;
     if (due < 0) due = 0;
-    if (p.hold) {   /* IO stopped a moment ago: silence at the timeline's pace keeps the stream and its positions */
+    if (p.hold) {   /* at the timeline's pace: keeps the stream and its positions */
         if ((uint64_t)due > cap) due = (int64_t)cap;
-        memset(phys_buf, 0, (size_t)due * p.bpf_phys);   /* all-zero is silence in every PCM format the plug-in writes */
+        held_frames(shm, &p, rf, (uint32_t)due);
         goto convert;
     }
     uint64_t wp = atomic_load_explicit(&shm->write_pos, memory_order_acquire);

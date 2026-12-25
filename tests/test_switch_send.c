@@ -25,7 +25,8 @@ int net_udp_send(net_tx *n, const net_addr *d, const void *b, size_t len) { (voi
 int net_udp_recv(net_tx *n, uint8_t *b, size_t c, net_addr *a) { (void)n; (void)b; (void)c; (void)a; return 0; }
 bool net_wifi(const char *i) { (void)i; return false; }
 int drv_open(void) { return 0; }
-drv_format drv_get_format(void) { return (drv_format){ .rate = 48000, .phys = ETA_PHYS_S16, .known = true, .running = music }; }
+static uint32_t device_rate = 48000;
+drv_format drv_get_format(void) { return (drv_format){ .rate = device_rate, .phys = ETA_PHYS_S16, .known = true, .running = music }; }
 void drv_read(eta_format w, uint8_t *o, uint32_t f, uint32_t owed) { (void)owed; memset(o, music, (size_t)f * eta_bytes_per_frame(w)); }
 void drv_set_ppb(int64_t p) { (void)p; }
 drv_stats drv_get_stats(void) { return (drv_stats){ 0 }; }
@@ -129,6 +130,14 @@ int main(void)
     assert(f && fgets(v, sizeof v, f) && !strncmp(v, "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1", 32) && !strncmp(g[0].sel, v, 32));
     fclose(f);
     remove(state_path("group"));
+
+    begin("the music's rate changes while the receiver answers OPEN: opened again at the new one", "");
+    music = true;
+    for (int k = 0; k < 30 && !R[OLD].opens; k++) run(.1);
+    assert(R[OLD].opens == 1 && R[OLD].rate == 48000 && !s.streaming);
+    device_rate = 44100;
+    run(1); assert(s.streaming && cfg.rate == 44100 && R[OLD].rate == 44100 && R[OLD].opens == 2);
+    device_rate = 48000;
 
     begin("--receivers: never", "");
     cfg.receivers = "Beta-OS"; set_group("Beta-OS", T); run(3);
