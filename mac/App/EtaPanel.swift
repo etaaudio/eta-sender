@@ -275,6 +275,10 @@ struct EtaPanel: View {
         return [(0, usbAuto ? "Automatic (now \(name(usbUs)))" : "Automatic")] + fit.map { ($0, name($0)) }
     }
     func usbCommand(_ us: Int) -> String { us == 0 ? "rx usb auto" : String(format: "rx usb %g", Double(us) / 1000) }
+    /// A setting for the pop-up of an icon, with its sizes in samples. For experts, and none without a receiver.
+    func menu(_ rows: [(Int, String)], _ now: Int, _ set: @escaping (Int) -> Void) -> Values? {
+        !details || tell.lost ? nil : Values(rows: rows, now: now, set: set) { us in us == 0 ? "" : rate.map { "\(Self.samples(us, $0)) samples" } ?? "" }
+    }
     func setBuffer(_ us: Int) { want = nil; p.run(String(format: "rx buffer %g", Double(us) / 1000)) }
     func setCycle(_ us: Int) { want = nil; p.run("cycle \(us)") }
     /// The send cycles that fit the buffer: at least two in it, and whole ones. The one in use stays in the list.
@@ -282,19 +286,12 @@ struct EtaPanel: View {
         let rows = Self.cycles.filter { (2 * $0.0 <= bufferUs && bufferUs % $0.0 == 0) || $0.0 == cycleUs }
         return (rows.contains { $0.0 == cycleUs } ? rows : rows + [(cycleUs, String(format: "%g ms", Double(cycleUs) / 1000))]).sorted { $0.0 < $1.0 }
     }
-    /// The picture is shown, and its rows are the menus of the buffer, the send cycle and the USB cycle.
-    var pictured: Bool { readings && (usbUs > 0 || minUs < 10_000) }
+    /// The three steps under each other: what is sent, the receiver's buffer, what goes to USB. The icons at the top change them.
+    @ViewBuilder var steps: some View {
+        if !tell.lost { PathPicture(fit: Fit(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, usb: usbUs), level: n("level_ms").map { $0 * 1000 } ?? 0) }
+    }
     @ViewBuilder var readingRows: some View {
-        Toggle(isOn: $readings) { SettingLabel(name: "Readings and USB cycle", icon: "gauge.with.needle", color: Tone.gray) }
-        if readings {
-            if pictured {
-                PathPicture(fit: Fit(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, usb: usbUs), level: n("level_ms").map { $0 * 1000 } ?? 0,
-                            cycles: Values(rows: cycleRows, now: cycleUs, set: setCycle),
-                            buffers: Values(rows: bufferRows, now: bufferUs, set: setBuffer),
-                            usbs: Values(rows: usbRows.map { ($0.us, $0.name) }, now: usbAuto ? 0 : usbUs) { p.run(usbCommand($0)) })
-            }
-            if counts.isEmpty && !pictured { Text("This receiver has none. Lyte OS and βETA OS do.").font(.caption).foregroundStyle(.secondary) }
-        }
+        if !counts.isEmpty { Toggle(isOn: $readings) { SettingLabel(name: "Interrupts and programs", icon: "gauge.with.needle", color: Tone.gray) } }
     }
 
     /// What the experts' tiles show. Amber: worth a look.
@@ -329,14 +326,7 @@ struct EtaPanel: View {
     }
 
     @ViewBuilder func expert(_ paired: Bool) -> some View {
-        if !pictured {
-            apart(Picker("Receiver buffer", selection: Binding(get: { bufferUs }, set: setBuffer)) {
-                ForEach(bufferRows, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
-            }, bufferRows.first { $0.0 == bufferUs }.map { size($0.0, $0.1) } ?? "—", Text("Receiver buffer")).disabled(!paired)
-            apart(Picker("Send cycle", selection: Binding(get: { cycleUs }, set: setCycle)) {
-                ForEach(cycleRows, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
-            }, cycleRows.first { $0.0 == cycleUs }.map { size($0.0, $0.1) } ?? "—", Text("Send cycle"))
-        }
+        steps
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 8, alignment: .top)], spacing: 8) { ForEach(tiles) { ReadingTile(r: $0) } }.padding(.vertical, 4)
         setting("DSD", "waveform", Tone.purple,  Binding(get: { p.status["dsd"] as? String ?? "auto" }, set: { p.run("dsd \($0)") }), [("auto", "Auto"), ("native", "Native"), ("dop", "DoP")])
         let ifs = p.interfaces["interfaces"] as? [[String: Any]] ?? []
@@ -413,18 +403,19 @@ struct EtaPanel: View {
             Section {
                 ReceiverCard(tell: tell, name: paired ? s("receiver") : "No receiver", path: wifi.map { $0 ? "Wi-Fi" : "Cable" } ?? "",
                              dac: p.status["dac"] as? String ?? "", rate: rateName, mode: mode, buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs,
-                             min: minUs, enabled: paired, receivers: receiverChoices, dacs: dacChoices, run: p.run, pick: pick, sidebar: sidebar)
+                             min: minUs, enabled: paired, receivers: receiverChoices, dacs: dacChoices, cycles: menu(cycleRows, cycleUs, setCycle), buffers: menu(bufferRows, bufferUs, setBuffer),
+                             usbs: usbUs > 0 ? menu(usbRows.map { ($0.us, $0.us == 0 && usbAuto ? "Automatic: now \(ReceiverCard.ms(usbUs)) ms" : $0.name) }, usbAuto ? 0 : usbUs) { p.run(usbCommand($0)) } : nil, run: p.run, pick: pick, sidebar: sidebar)
                 if let e = p.status["last_error"] as? String, !e.isEmpty { Text(e).foregroundStyle(.red).font(.caption) }
                 if let old = p.status["switched_from"] as? String { Text("Switched to \(s("receiver")): \(old) is gone").foregroundStyle(.orange).font(.caption) }
                 if let t = p.status["notice"] as? String { Text(t).foregroundStyle(.orange).font(.caption) }
             }
-            if details || tell.lost { receiversSection }   // without a receiver it is where one is paired; else the icons above choose
             if !sidebar {
                 Section { DisclosureGroup("Details for Experts", isExpanded: $details) { expertRows(paired) } }
                 if !tell.quiet { Section { Warning(tell: tell) } }
             } else if details {
                 Section { expertRows(paired) } header: { heading("Details for Experts") }
             }
+            if details || tell.lost { receiversSection }   // without a receiver it is where one is paired; else the icons above choose
     }
 }
 
@@ -621,19 +612,19 @@ struct Value: View {
     var body: some View { HStack(spacing: 4) { Text(text).lineLimit(1).minimumScaleFactor(0.85); Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)) }.contentShape(Rectangle()) }
 }
 
-/// What a row of the picture can be set to, in us.
-struct Values { let rows: [(Int, String)], now: Int, set: (Int) -> Void }
+/// What a setting can be, in us.
+struct Values { let rows: [(Int, String)], now: Int, set: (Int) -> Void; var note: (Int) -> String = { _ in "" } }
 
 /// The way of the sound inside the receiver: from the network, through its memory, to USB.
 struct PathPicture: View {
-    let fit: Fit, level: Double, cycles: Values, buffers: Values, usbs: Values
+    let fit: Fit, level: Double
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            VStack(spacing: 12) {   // each bar has the full width: beside the menus its pieces ran together
-                row("Network", "arrow.down", ms(fit.cycle) + " a send", fit.cycle, .blue, Tone.blue, cycles, fit.networkBad || fit.buffer % fit.cycle != 0)
-                row("Memory", "memorychip", "\(ms(fit.buffer)) buffer", 0, .purple, Tone.purple, buffers, fit.memoryBad)
-                if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb) + " a piece", fit.usb, .green, Tone.green, usbs, fit.usbBad || fit.buffer % fit.usb != 0) }
+            VStack(spacing: 12) {   // each bar has the full width: beside its name the pieces ran together
+                row("Send", "arrow.down", ms(fit.cycle), fit.cycle, Tone.blue, fit.networkBad || fit.buffer % fit.cycle != 0)
+                row("Buffer", "memorychip", ms(fit.buffer), 0, Tone.purple, fit.memoryBad)
+                if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb), fit.usb, Tone.green, fit.usbBad || fit.buffer % fit.usb != 0) }
             }
             if let p = fit.problem { Label(p, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             else { Label("These settings fit together", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
@@ -644,16 +635,13 @@ struct PathPicture: View {
     func ms(_ us: Int) -> String { String(format: "%g ms", Double(us) / 1000) }
 
     /// piece 0: one bar, as full as the memory is.
-    func row(_ name: String, _ icon: String, _ size: String, _ piece: Int, _ color: Color, _ tile: Color, _ values: Values, _ bad: Bool) -> some View {
+    func row(_ name: String, _ icon: String, _ size: String, _ piece: Int, _ color: Color, _ bad: Bool) -> some View {
         VStack(spacing: 5) {
             HStack {
-                HStack(spacing: 10) { Tile(icon: icon, color: bad ? .orange : tile); Text(name) }
+                HStack(spacing: 10) { Tile(icon: icon, color: bad ? .orange : color); Text(name) }
                 Spacer(minLength: 8)
-                Menu {
-                    Picker(name, selection: Binding(get: { values.now }, set: values.set)) { ForEach(values.rows, id: \.0) { Text($0.1).tag($0.0) } }.pickerStyle(.inline).labelsHidden()
-                } label: { Value(text: size) }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("\(name), \(size)")
-            }.font(.body)
+                Text(size).monospacedDigit().foregroundStyle(.secondary)
+            }.font(.body).accessibilityElement(children: .combine)
             Canvas { g, s in
                 let c = bad ? Color.orange : color
                 func bar(_ x: CGFloat, _ w: CGFloat, _ c: Color) { g.fill(Path(roundedRect: CGRect(x: x, y: 0, width: Swift.max(1, w), height: s.height), cornerRadius: 2.5), with: .color(c)) }
@@ -739,11 +727,63 @@ struct ModeSlider: View {
     }
 }
 
+/// A setting's sizes on a slider. The size goes out when the knob is let go; until the receiver has it, the knob stays there, 4 s at most.
+struct SizeSlider: View {
+    let name: String, values: Values
+    @State private var picked: Int?
+    @State private var dragging = false
+
+    var body: some View {
+        let us = picked ?? values.now, i = values.rows.firstIndex { $0.0 == us } ?? 0
+        let text = values.rows.isEmpty ? [] : values.rows[i].1.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack { Text(name); Spacer(minLength: 12); Text(text.first ?? "").fontWeight(.semibold).monospacedDigit() }
+            Slider(value: Binding(get: { Double(i) }, set: { picked = values.rows[min(max(Int($0.rounded()), 0), values.rows.count - 1)].0; if !dragging { send() } }),
+                   in: 0...Double(max(values.rows.count - 1, 1))) { Text(name) } onEditingChanged: { dragging = $0; if !$0 { send() } }
+                .labelsHidden().disabled(values.rows.count < 2).accessibilityValue(text.first ?? "")
+            Text(([values.note(us)] + text.dropFirst()).filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+        }
+        .task(id: values.now) { if !dragging { picked = nil } }
+        .task(id: "\(picked ?? 0) \(dragging)") {
+            guard picked != nil, !dragging else { return }
+            do { try await Task.sleep(nanoseconds: 4_000_000_000); picked = nil } catch {}
+        }
+    }
+    func send() { if let picked, picked != values.now { values.set(picked) } }
+}
+
+/// An icon whose pop-up holds a setting and what else could play. One choice plays alone: while several play, each line says so.
+struct PopUp<Icon: View>: View {
+    let what: String, all: [Choice], setting: String, values: Values?, run: (String) -> Void, circle: Icon
+    @State private var open = false
+
+    var body: some View {
+        let several = all.filter(\.on).count > 1
+        let does = "Choose " + [values == nil ? nil : "the \(setting.lowercased())", all.isEmpty ? nil : "another \(what)"].compactMap { $0 }.joined(separator: " or ")
+        Button { open.toggle() } label: { circle.contentShape(Rectangle()) }.buttonStyle(.plain).fixedSize().help(does).accessibilityHint(does)
+            .popover(isPresented: $open, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let values { SizeSlider(name: setting, values: values) }
+                    if values != nil && !all.isEmpty { Divider() }
+                    if several { Text("\(all.filter(\.on).count) play together").font(.caption).foregroundStyle(.secondary) }
+                    ForEach(all) { c in
+                        Button { if several || !c.on { run(c.command) }; open = false } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: c.on ? "largecircle.fill.circle" : "circle").foregroundStyle(c.on ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                                Text((several ? "Only " : "") + c.name); Spacer(minLength: 0)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityAddTraits(c.on ? .isSelected : [])
+                    }
+                }.padding(18).frame(width: 270)
+            }
+    }
+}
+
 /// The receiver at a glance: how it plays, the way the music goes, and three ways to play.
 struct ReceiverCard: View {
     let tell: Tell, name: String, path: String, dac: String, rate: String
     let mode: PlayMode?, buffer: Int, cycle: Int, min: Int, enabled: Bool
-    var receivers: [Choice] = [], dacs: [Choice] = []
+    var receivers: [Choice] = [], dacs: [Choice] = [], cycles: Values?, buffers: Values?, usbs: Values?
     let run: (String) -> Void, pick: (PlayMode) -> Void
     var sidebar = false
 
@@ -753,12 +793,12 @@ struct ReceiverCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .top, spacing: 0) {
-                stop("laptopcomputer", Tone.blue, "Your Mac", Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "")
+                chooser("Mac", [], "Send cycle", cycles, stop("laptopcomputer", Tone.blue, "Your Mac", Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "", menu: cycles != nil))
                 line(tone)
-                chooser("receiver", receivers, stop("cpu", Tone.purple, name + more(receivers), tell.lost ? "" : path, menu: !receivers.isEmpty))
+                chooser("receiver", receivers, "Receiver buffer", buffers, stop("cpu", Tone.purple, name + more(receivers), tell.lost ? "" : path, menu: !receivers.isEmpty || buffers != nil))
                 line(tell.lost ? .gray.opacity(0.4) : tone)
                 if tell.lost || dac.isEmpty { stop("speaker.wave.2", .gray, "DAC", "").opacity(0.4) } else {
-                    chooser("DAC", dacs, stop("speaker.wave.2", Tone.green, dac + more(dacs), rate, menu: !dacs.isEmpty))
+                    chooser("DAC", dacs, "USB cycle", usbs, stop("speaker.wave.2", Tone.green, dac + more(dacs), rate, menu: !dacs.isEmpty || usbs != nil))
                 }
             }.contentShape(Rectangle()).help(tell.title + ": " + tell.text)   // the status, with the mouse over the lines
                 .accessibilityElement(children: .contain).accessibilityLabel(tell.title + ". " + tell.text)
@@ -789,19 +829,9 @@ struct ReceiverCard: View {
     /// " +1": others play along.
     func more(_ c: [Choice]) -> String { let n = c.filter(\.on).count; return n > 1 ? " +\(n - 1)" : "" }
 
-    /// The circle, with a menu when there is something to choose. One choice plays alone: while several play, each line says so.
-    @ViewBuilder func chooser(_ what: String, _ all: [Choice], _ circle: some View) -> some View {
-        if all.isEmpty { circle } else {
-            let several = all.filter(\.on).count > 1
-            Menu {
-                if several { Text("\(all.filter(\.on).count) play together") }
-                ForEach(all) { c in
-                    Toggle((several ? "Only " : "") + c.name, isOn: Binding(get: { c.on }, set: { _ in if several || !c.on { run(c.command) } }))
-                }
-            } label: { circle.contentShape(Rectangle()) }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                .help("Choose another \(what)").accessibilityHint("Choose another \(what)")
-        }
+    /// The circle, with a pop-up when there is something to choose: a setting, and what else could play.
+    @ViewBuilder func chooser(_ what: String, _ all: [Choice], _ setting: String, _ values: Values?, _ circle: some View) -> some View {
+        if all.isEmpty && values == nil { circle } else { PopUp(what: what, all: all, setting: setting, values: values, run: run, circle: circle) }
     }
 
     static func ms(_ us: Int) -> String { String(format: "%g", Double(us) / 1000) }
