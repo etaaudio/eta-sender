@@ -501,9 +501,11 @@ struct PathPicture: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            row("Network", "arrow.down.circle.fill", ms(fit.cycle) + " a send", fit.cycle, .blue, cycles, fit.networkBad || fit.buffer % fit.cycle != 0)
-            row("Memory", "memorychip", "\(ms(fit.buffer)) buffer", 0, .purple, buffers, fit.memoryBad)
-            if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb) + " a piece", fit.usb, .green, usbs, fit.usbBad || fit.buffer % fit.usb != 0) }
+            Grid(horizontalSpacing: 8, verticalSpacing: 8) {   // the sizes' column is as wide as the longest: "0.125 ms a piece" ran over the bars
+                row("Network", "arrow.down.circle.fill", ms(fit.cycle) + " a send", fit.cycle, .blue, cycles, fit.networkBad || fit.buffer % fit.cycle != 0)
+                row("Memory", "memorychip", "\(ms(fit.buffer)) buffer", 0, .purple, buffers, fit.memoryBad)
+                if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb) + " a piece", fit.usb, .green, usbs, fit.usbBad || fit.buffer % fit.usb != 0) }
+            }
             if let p = fit.problem { Label(p, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             else { Label("These settings fit together", systemImage: "checkmark.circle").foregroundStyle(.green) }
             Text("Pieces are drawn over the same \(ms(fit.window)). Memory shows how full it is now.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -514,7 +516,7 @@ struct PathPicture: View {
 
     /// piece 0: one bar, as full as the memory is.
     func row(_ name: String, _ icon: String, _ size: String, _ piece: Int, _ color: Color, _ values: Values, _ bad: Bool) -> some View {
-        HStack(spacing: 8) {
+        GridRow {
             Label(name, systemImage: icon).frame(width: 82, alignment: .leading)
             Canvas { g, s in
                 let c = bad ? Color.orange : color
@@ -531,7 +533,7 @@ struct PathPicture: View {
             Menu {
                 Picker(name, selection: Binding(get: { values.now }, set: values.set)) { ForEach(values.rows, id: \.0) { Text($0.1).tag($0.0) } }.pickerStyle(.inline).labelsHidden()
             } label: { Text(size).monospacedDigit() }
-                .fixedSize().frame(width: 126, alignment: .trailing).accessibilityLabel("\(name), \(size)")
+                .fixedSize().gridColumnAlignment(.trailing).accessibilityLabel("\(name), \(size)")
         }
     }
 }
