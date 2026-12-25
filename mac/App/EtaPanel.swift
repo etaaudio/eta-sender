@@ -593,8 +593,14 @@ struct Fit: Equatable {
     var networkBad: Bool { 2 * cycle > buffer }
     var usbBad: Bool { 2 * usb > buffer }
     var memoryBad: Bool { buffer <= 3_000 }
-    /// The time every row shows: the whole buffer, or its start where more than 64 pieces would turn into stripes.
-    var window: Int { min(buffer, max(64 * min(cycle, usb > 0 ? usb : cycle), 2 * max(cycle, usb))) }
+    /// The time every row shows: a few of the larger pieces, from the buffer's start. All of it would be stripes.
+    var window: Int { let big = max(cycle, usb), small = min(cycle, usb > 0 ? usb : cycle); return min(buffer, max(big, min(4 * big, 16 * small))) }
+    /// How the sends and the USB pieces compare: what is lit in the picture.
+    var ratio: String {
+        if usb == 0 { return "These settings fit together" }
+        let n = Double(max(cycle, usb)) / Double(min(cycle, usb)), many = String(format: "%g", n)
+        return cycle < usb ? "\(many) sends make 1 USB piece" : n > 1 ? "1 send makes \(many) USB pieces" : "1 send makes 1 USB piece"
+    }
     /// What clashes, the worst first; nil: nothing does. 3 ms: measured on a Pi 4 over the cable, 2 gaps in 20 s, and 35 with 2 ms.
     var problem: String? {
         if networkBad { return "Each send is over half the memory buffer. Pick a shorter send cycle or a bigger buffer." }
@@ -627,7 +633,7 @@ struct PathPicture: View {
                 if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb), fit.usb, Tone.green, fit.usbBad || fit.buffer % fit.usb != 0) }
             }
             if let p = fit.problem { Label(p, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
-            else { Label("These settings fit together", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
+            else { Label(fit.ratio, systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
             if fit.window < fit.buffer { Text("First \(ms(fit.window)) of \(ms(fit.buffer))").foregroundStyle(.secondary) }   // else the bars show all of it
         }.font(.caption).padding(.vertical, 4)
     }
@@ -646,9 +652,9 @@ struct PathPicture: View {
                     bar(0, s.width, c.opacity(0.25))
                     if level > 0 { bar(0, s.width * Swift.min(1, level / Double(fit.window)), c) }
                 } else {
-                    let w = s.width * CGFloat(piece) / CGFloat(fit.window), gap = Swift.min(2, w / 3)
+                    let w = s.width * CGFloat(piece) / CGFloat(fit.window), gap = Swift.min(2, w / 3), lit = s.width * CGFloat(max(fit.cycle, fit.usb)) / CGFloat(fit.window)   // the same time in both rows
                     var x: CGFloat = 0
-                    while x < s.width - 0.5 { bar(x, Swift.min(w, s.width - x) - gap, c); x += w }
+                    while x < s.width - 0.5 { bar(x, Swift.min(w, s.width - x) - gap, x < lit - 0.5 ? c : c.opacity(0.4)); x += w }
                 }
             }.frame(height: 18).accessibilityHidden(true)
             Text(size).monospacedDigit().foregroundStyle(.secondary).fixedSize().gridColumnAlignment(.trailing)
