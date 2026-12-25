@@ -7,6 +7,7 @@ import SwiftUI
 /// eta-tui's sender view and settings.
 struct EtaPanel: View {
     @ObservedObject var p: Player
+    var underReceiver: AnyView?   // the app's own row under the paired receiver (ETA Player: Check for update)
     @State private var confirmUnpair = false
     @State private var otherDacs = false   // the receiver's unused DACs, folded away
     @State private var track = PlayTrack()
@@ -182,7 +183,7 @@ struct EtaPanel: View {
         Section("Receivers") {
             ForEach(rows, id: \.id) { r in
                 receiverRow(r, paired: pairedId)
-                if r.id == pairedId || r.name == shownName { outputs.padding(.leading, 16) }
+                if r.id == pairedId || r.name == shownName { outputs.padding(.leading, 16); underReceiver }
             }
             if rows.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
             else if rows.count < 2 {
