@@ -647,6 +647,70 @@ struct Choice: Identifiable, Equatable {
     static func useful(_ all: [Choice]) -> [Choice] { all.contains { !$0.on } || all.count > 1 ? all : [] }
 }
 
+/// Coloured or clear glass with light on its edge; without glass, the plain colour.
+struct Glass<S: InsettableShape>: ViewModifier {
+    let shape: S
+    var color: Color?
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var plain
+
+    func body(content: Content) -> some View {
+        Group {
+            if #available(macOS 26, *), !plain {
+                if let color { content.background(color.opacity(0.7), in: shape).glassEffect(.regular.tint(color.opacity(0.5)).interactive(), in: shape) }
+                else { content.background(.white.opacity(scheme == .dark ? 0.1 : 0.35), in: shape).glassEffect(.clear.interactive(), in: shape) }
+            } else {
+                content.background(color ?? (scheme == .dark ? Color(white: 0.4) : .white), in: shape)
+            }
+        }
+        .overlay { shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.7), .white.opacity(0.1)], startPoint: .top, endPoint: .bottom), lineWidth: 1).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
+    }
+}
+
+/// The three ways to play: a glass knob floats over their names. Click a name, or drag the knob. No knob: values of the user's own.
+struct ModeSlider: View {
+    let mode: PlayMode?, pick: (PlayMode) -> Void
+    @GestureState private var moved: CGFloat?   // how far the knob is dragged; nil again by itself, also when the drag breaks off
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    /// The mode under the knob's middle.
+    nonisolated static func at(_ x: CGFloat, _ width: CGFloat) -> PlayMode {
+        let all = PlayMode.allCases
+        return all[min(max(Int((x + width / 2) / width), 0), all.count - 1)]
+    }
+
+    func name(_ m: PlayMode, _ on: Bool) -> some View {
+        HStack(spacing: 5) { Image(systemName: m.icon).foregroundStyle(.tint); Text(m.name).fontWeight(on ? .semibold : .regular) }.lineLimit(1).minimumScaleFactor(0.8)
+    }
+
+    var body: some View {
+        GeometryReader { g in
+            let w = g.size.width / CGFloat(PlayMode.allCases.count), start = mode.flatMap(PlayMode.allCases.firstIndex).map { CGFloat($0) * w }
+            let place = { (from: CGFloat, by: CGFloat) in min(max(from + by, 0), g.size.width - w) }
+            ZStack(alignment: .leading) {
+                HStack(spacing: 0) {
+                    ForEach(PlayMode.allCases, id: \.self) { m in
+                        Button { pick(m) } label: { name(m, false).opacity(m == mode && moved == nil ? 0 : 1).frame(width: w, height: g.size.height).contentShape(Rectangle()) }
+                            .buttonStyle(.plain).accessibilityLabel(m.name).accessibilityAddTraits(m == mode ? .isSelected : [])
+                    }
+                }
+                if let start {
+                    let x = place(start, moved ?? 0)
+                    name(Self.at(x, w), true).opacity(moved == nil ? 1 : 0).frame(width: w, height: g.size.height).modifier(Glass(shape: Capsule()))   // while it moves, the names show through
+                        .scaleEffect(moved == nil ? 1 : 1.08).offset(x: x).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())   // the track takes the drag, not the knob: that one moves away under it
+            .highPriorityGesture(DragGesture(minimumDistance: 3).updating($moved) { v, m, _ in m = v.translation.width }
+                .onEnded { v in if let start { let m = Self.at(place(start, v.translation.width), w); if m != mode { pick(m) } } })
+            .animation(still ? nil : .spring(duration: 0.35, bounce: 0.25), value: mode).animation(still ? nil : .spring(duration: 0.3), value: moved == nil)
+        }
+        .frame(height: 36).padding(3).background(.primary.opacity(0.09), in: Capsule())
+        .accessibilityElement(children: .contain).accessibilityLabel("Play mode")
+    }
+}
+
 /// The receiver at a glance: how it plays, the way the music goes, and three ways to play.
 struct ReceiverCard: View {
     let tell: Tell, name: String, path: String, dac: String, rate: String
@@ -671,27 +735,17 @@ struct ReceiverCard: View {
             }
             .accessibilityElement(children: .combine)
 
-            if !receivers.isEmpty || !dacs.isEmpty {   // the way the music goes: only while there is something to choose on it
-                HStack(alignment: .top, spacing: 0) {
-                    stop("laptopcomputer", Tone.blue, "Your Mac", Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "")
-                    line
-                    chooser("receiver", receivers, stop("cpu", Tone.purple, name + more(receivers), path, menu: !receivers.isEmpty))
-                    line
-                    chooser("DAC", dacs, stop("hifispeaker", Tone.green, (dac.isEmpty ? "DAC" : dac) + more(dacs), rate, menu: !dacs.isEmpty))
-                }
+            HStack(alignment: .top, spacing: 0) {
+                stop("laptopcomputer", Tone.blue, "Your Mac", Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "")
+                line
+                chooser("receiver", receivers, stop("cpu", Tone.purple, name + more(receivers), path, menu: !receivers.isEmpty))
+                line
+                chooser("DAC", dacs, stop("speaker.wave.2", Tone.green, (dac.isEmpty ? "DAC" : dac) + more(dacs), rate, menu: !dacs.isEmpty))
             }
 
             VStack(alignment: .leading, spacing: 12) {
-                Group {
-                    if sidebar {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Play Mode").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, 4)
-                            ForEach(PlayMode.allCases, id: \.self) { row($0) }
-                        }
-                    } else {
-                        HStack(spacing: 2) { ForEach(PlayMode.allCases, id: \.self) { choice($0) } }.padding(3).background(.primary.opacity(0.09), in: Capsule())
-                    }
-                }.accessibilityElement(children: .contain).accessibilityLabel("How should it play?")
+                if sidebar { Text("Play Mode").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, -4) }
+                ModeSlider(mode: mode, pick: pick)
                 blocks
                 Text(mode?.about ?? "Your own: the values in the details.").font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
@@ -699,17 +753,17 @@ struct ReceiverCard: View {
         }.padding(.vertical, 6)
     }
 
-    var line: some View { Capsule().fill(tone).frame(height: 5).frame(maxWidth: .infinity).padding(.top, 22) }
+    var line: some View { Capsule().fill(tone.gradient).overlay { Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 0.5) }.frame(height: 5).frame(maxWidth: .infinity).padding(.horizontal, -12).padding(.top, 22) }
 
     func stop(_ icon: String, _ color: Color, _ title: String, _ text: String, menu: Bool = false) -> some View {
         VStack(spacing: 2) {
-            Image(systemName: icon).font(.system(size: 20)).foregroundStyle(.white).frame(width: 48, height: 48).background(color, in: Circle())
+            Image(systemName: icon).symbolVariant(.fill).font(.system(size: 20)).foregroundStyle(.white).frame(width: 48, height: 48).modifier(Glass(shape: Circle(), color: color))
                 .overlay(alignment: .bottomTrailing) {
                     if menu { Image(systemName: "chevron.down.circle.fill").font(.system(size: 17)).symbolRenderingMode(.palette).foregroundStyle(.black, .white) }
                 }.padding(.bottom, 4)
-            Text(title).font(.callout).lineLimit(2).multilineTextAlignment(.center)
+            Text(title).font(.callout).lineLimit(1).minimumScaleFactor(0.75)
             Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-        }.frame(width: 88).accessibilityElement(children: .combine)
+        }.frame(width: 94).accessibilityElement(children: .combine)
     }
 
     /// " +1": others play along.
@@ -728,33 +782,6 @@ struct ReceiverCard: View {
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 .help("Choose another \(what)").accessibilityHint("Choose another \(what)")
         }
-    }
-
-    /// A mode as a row of a sidebar: the chosen one is highlighted.
-    func row(_ m: PlayMode) -> some View {
-        Button { pick(m) } label: {
-            HStack(spacing: 10) {
-                Image(systemName: m.icon).font(.system(size: 15)).foregroundStyle(.tint).frame(width: 22)
-                Text(m.name).fontWeight(m == mode ? .semibold : .regular)
-                Spacer(minLength: 0)
-            }.padding(.horizontal, 8).frame(height: 34)
-                .background(.primary.opacity(m == mode ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
-        }.buttonStyle(.plain).padding(.horizontal, -8).accessibilityAddTraits(m == mode ? .isSelected : [])
-    }
-
-    func choice(_ m: PlayMode) -> some View {
-        let on = m == mode
-        return Button { pick(m) } label: {
-            HStack(spacing: 5) {
-                Image(systemName: m.icon)
-                Text(m.name).lineLimit(1)
-            }
-            .font(.callout.weight(.semibold))
-            .foregroundStyle(on && scheme == .light ? m.color : .primary)
-            .frame(maxWidth: .infinity, minHeight: 34)
-            .background { if on { Capsule().fill(.white.opacity(scheme == .light ? 1 : 0.22)).shadow(color: .black.opacity(0.15), radius: 2, y: 1) } }
-            .contentShape(Capsule())
-        }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
     }
 
     static func ms(_ us: Int) -> String { String(format: "%g", Double(us) / 1000) }
