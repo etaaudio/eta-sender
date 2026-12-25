@@ -57,6 +57,19 @@
         }
         ck(usb(2, true, buffer: 20) == ["Automatic (now 2 ms): rx usb auto", "0.125 ms: rx usb 0.125", "0.25 ms: rx usb 0.25", "0.5 ms: rx usb 0.5", "1 ms: rx usb 1", "2 ms: rx usb 2"])
         ck(usb(0.125, false, buffer: 0.5) == ["Automatic: rx usb auto", "0.125 ms: rx usb 0.125", "0.25 ms: rx usb 0.25"])
+        func fits(_ buffer: Double, _ cycle: Int, usb: Double = 1, auto: Bool = true) -> EtaPanel {
+            panel(["buffer_ms": buffer, "buffer_min_ms": 0.5, "cycle_setting_us": cycle, "usb_block_ms": usb, "usb_block_auto": auto, "usb_block_max_ms": 10.0])
+        }
+        ck(fits(3, 500).cycleRows.map(\.0) == [125, 250, 500, 1000] && fits(3, 2000).cycleRows.map(\.0) == [125, 250, 500, 1000, 2000])
+        ck(fits(20, 500).cycleRows.map(\.0) == [125, 250, 500, 1000, 2000, 4000])
+        // whatever is picked from the menus of settings that fit, fits
+        for b in EtaPanel.buffers.map(\.0) { for c in EtaPanel.cycles.map(\.0) where 2 * c <= b && b % c == 0 { for u in [0, 125, 250, 500, 1000, 2000, 5000, 10_000] where 2 * u <= b && (u == 0 || b % u == 0) {
+            let e = fits(Double(b) / 1000, c, usb: Double(u == 0 ? 125 : u) / 1000, auto: u == 0)
+            func good(_ b: Int, _ c: Int, _ u: Int) -> Bool { let f = Fit(buffer: b, cycle: c, usb: 2 * u > b ? 0 : u); return !f.networkBad && !f.usbBad && b % c == 0 && (f.usb == 0 || b % f.usb == 0) }
+            ck(e.bufferRows.allSatisfy { good($0.0, c, u) } && e.cycleRows.allSatisfy { good(b, $0.0, u) } && e.usbRows.allSatisfy { good(b, c, $0.us) })
+        } } }
+        func most(_ ms: Double, buffer: Double) -> String { panel(["usb_block_ms": 2.0, "usb_block_auto": true, "usb_block_max_ms": ms, "buffer_ms": buffer]).usbRows.last!.name }
+        ck(most(10, buffer: 20) == "10 ms" && most(10, buffer: 15) == "5 ms" && most(5, buffer: 20) == "5 ms" && most(5, buffer: 10) == "5 ms" && most(5, buffer: 8) == "2 ms" && most(2, buffer: 20) == "2 ms")
         ck(usb(0, false, buffer: 20).isEmpty && panel([:]).usbRows.isEmpty)
         // the picture of network, memory and USB
         func clash(_ b: Int, _ c: Int, _ u: Int) -> String { (Fit(buffer: b, cycle: c, usb: u).problem ?? "fits").components(separatedBy: ".")[0] }

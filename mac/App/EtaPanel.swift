@@ -44,7 +44,9 @@ struct EtaPanel: View {
     }
     var bufferRows: [(Int, String)] {
         let min = Swift.max(Int(((n("buffer_min_ms") ?? 10) * 1000).rounded()), 2 * (p.status["cycle_setting_us"] as? Int ?? 500))
-        let rows = Self.buffers.filter { $0.0 >= min || $0.0 == bufferUs }
+        // Only what fits the other choices: whole sends and whole USB pieces. A buffer under two pieces makes USB automatic again.
+        let usb = usbAuto ? 0 : usbUs
+        let rows = Self.buffers.filter { ($0.0 >= min && $0.0 % cycleUs == 0 && (usb == 0 || 2 * usb > $0.0 || $0.0 % usb == 0)) || $0.0 == bufferUs }
         return rows.contains { $0.0 == bufferUs } ? rows : (rows + [(bufferUs, String(format: "%g ms", Double(bufferUs) / 1000))]).sorted { $0.0 < $1.0 }
     }
     /// Frames in that time, to the nearest one (eta-tui's `samples`).
@@ -255,38 +257,51 @@ struct EtaPanel: View {
     /// The USB cycle: how much sound the receiver hands to USB at a time, for those that can change it (revision 1.13). 0: automatic.
     /// At most half the buffer: etad refuses more.
     var usbUs: Int { Int(((n("usb_block_ms") ?? 0) * 1000).rounded()) }
+    var usbMost: Int { Int(((n("usb_block_max_ms") ?? 2) * 1000).rounded()) }   // 5 and 10 ms from revision 1.18
     var usbAuto: Bool { p.status["usb_block_auto"] as? Bool ?? true }
     var usbRows: [(us: Int, name: String)] {
-        usbUs == 0 ? [] : [(0, usbAuto ? String(format: "Automatic (now %g ms)", Double(usbUs) / 1000) : "Automatic")]
-            + [125, 250, 500, 1_000, 2_000].filter { 2 * $0 <= bufferUs || (!usbAuto && $0 == usbUs) }.map { ($0, String(format: "%g ms", Double($0) / 1000)) }
+        if usbUs == 0 { return [] }
+        let name = { (us: Int) in String(format: "%g ms", Double(us) / 1000) }
+        let fit = [125, 250, 500, 1_000, 2_000, 5_000, 10_000].filter { us in
+            if !usbAuto && us == usbUs { return true }
+            return us <= usbMost && 2 * us <= bufferUs && bufferUs % us == 0
+        }
+        return [(0, usbAuto ? "Automatic (now \(name(usbUs)))" : "Automatic")] + fit.map { ($0, name($0)) }
     }
     func usbCommand(_ us: Int) -> String { us == 0 ? "rx usb auto" : String(format: "rx usb %g", Double(us) / 1000) }
+    func setBuffer(_ us: Int) { want = nil; p.run(String(format: "rx buffer %g", Double(us) / 1000)) }
+    func setCycle(_ us: Int) { want = nil; p.run("cycle \(us)") }
+    /// The send cycles that fit the buffer: at least two in it, and whole ones. The one in use stays in the list.
+    var cycleRows: [(Int, String)] {
+        let rows = Self.cycles.filter { (2 * $0.0 <= bufferUs && bufferUs % $0.0 == 0) || $0.0 == cycleUs }
+        return (rows.contains { $0.0 == cycleUs } ? rows : rows + [(cycleUs, String(format: "%g ms", Double(cycleUs) / 1000))]).sorted { $0.0 < $1.0 }
+    }
+    /// The picture is shown, and its rows are the menus of the buffer, the send cycle and the USB cycle.
+    var pictured: Bool { readings && (usbUs > 0 || minUs < 10_000) }
     @ViewBuilder var readingRows: some View {
         Toggle("Show readings and USB cycle", isOn: $readings)
         if readings {
-            if usbUs > 0 || minUs < 10_000 {
-                PathPicture(fit: Fit(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, usb: usbUs), level: n("level_ms").map { $0 * 1000 } ?? 0)
+            if pictured {
+                PathPicture(fit: Fit(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, usb: usbUs), level: n("level_ms").map { $0 * 1000 } ?? 0,
+                            cycles: Values(rows: cycleRows, now: cycleUs, set: setCycle),
+                            buffers: Values(rows: bufferRows, now: bufferUs, set: setBuffer),
+                            usbs: Values(rows: usbRows.map { ($0.us, $0.name) }, now: usbAuto ? 0 : usbUs) { p.run(usbCommand($0)) })
+                Text("Click a value to change it. Sizes that don't fit the others are left out. A change stops the music for a moment." + (usbUs > 0 ? " USB is automatic again when the receiver restarts." : "")).font(.caption).foregroundStyle(.secondary)
             }
             let rows = counts
             ForEach(rows, id: \.name) { LabeledContent($0.name, value: $0.value) }
-            let usb = usbRows
-            if !usb.isEmpty {
-                Picker("USB cycle", selection: Binding(get: { usbAuto ? 0 : usbUs }, set: { p.run(usbCommand($0)) })) {
-                    ForEach(usb, id: \.us) { Text($0.name).tag($0.us) }
-                }
-                Text("For trying things out: a change stops the music for a moment. Automatic again when the receiver restarts.").font(.caption).foregroundStyle(.secondary)
-            }
-            if rows.isEmpty && usb.isEmpty { Text("This receiver has none. Lyte OS and βETA OS do.").font(.caption).foregroundStyle(.secondary) }
+            if rows.isEmpty && !pictured { Text("This receiver has none. Lyte OS and βETA OS do.").font(.caption).foregroundStyle(.secondary) }
         }
     }
 
     @ViewBuilder func expert(_ paired: Bool) -> some View {
-        Picker("Receiver buffer", selection: Binding(get: { bufferUs }, set: { want = nil; p.run(String(format: "rx buffer %g", Double($0) / 1000)) })) {
-            ForEach(bufferRows, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
-        }.disabled(!paired)
-        Picker("Send cycle", selection: Binding(get: { cycleUs }, set: { want = nil; p.run("cycle \($0)") })) {
-            ForEach(Self.cycles, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
-            if !Self.cycles.contains(where: { $0.0 == cycleUs }) { Text(String(format: "%g ms", Double(cycleUs) / 1000)).tag(cycleUs) }
+        if !pictured {
+            Picker("Receiver buffer", selection: Binding(get: { bufferUs }, set: setBuffer)) {
+                ForEach(bufferRows, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
+            }.disabled(!paired)
+            Picker("Send cycle", selection: Binding(get: { cycleUs }, set: setCycle)) {
+                ForEach(cycleRows, id: \.0) { Text(size($0.0, $0.1)).tag($0.0) }
+            }
         }
         LabeledContent("Each block", value: Blocks(us: bufferUs, cycle: cycleUs, mode: mode).name)
         if let rate { LabeledContent("Samples in the buffer", value: "\(Self.samples(bufferUs, rate)) at \(rateName)") }
@@ -477,25 +492,28 @@ struct Fit: Equatable {
     }
 }
 
+/// What a row of the picture can be set to, in us.
+struct Values { let rows: [(Int, String)], now: Int, set: (Int) -> Void }
+
 /// The way of the sound inside the receiver: from the network, through its memory, to USB.
 struct PathPicture: View {
-    let fit: Fit, level: Double
+    let fit: Fit, level: Double, cycles: Values, buffers: Values, usbs: Values
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            row("Network", "arrow.down.circle.fill", ms(fit.cycle) + " a send", fit.cycle, .blue, fit.networkBad || fit.buffer % fit.cycle != 0)
-            row("Memory", "memorychip", "\(ms(fit.buffer)) buffer", 0, .purple, fit.memoryBad)
-            if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb) + " a piece", fit.usb, .green, fit.usbBad || fit.buffer % fit.usb != 0) }
+            row("Network", "arrow.down.circle.fill", ms(fit.cycle) + " a send", fit.cycle, .blue, cycles, fit.networkBad || fit.buffer % fit.cycle != 0)
+            row("Memory", "memorychip", "\(ms(fit.buffer)) buffer", 0, .purple, buffers, fit.memoryBad)
+            if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb) + " a piece", fit.usb, .green, usbs, fit.usbBad || fit.buffer % fit.usb != 0) }
             if let p = fit.problem { Label(p, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             else { Label("These settings fit together", systemImage: "checkmark.circle").foregroundStyle(.green) }
             Text("Pieces are drawn over the same \(ms(fit.window)). Memory shows how full it is now.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }.font(.caption).padding(.vertical, 4).accessibilityElement(children: .combine)
+        }.font(.caption).padding(.vertical, 4)
     }
 
     func ms(_ us: Int) -> String { String(format: "%g ms", Double(us) / 1000) }
 
     /// piece 0: one bar, as full as the memory is.
-    func row(_ name: String, _ icon: String, _ size: String, _ piece: Int, _ color: Color, _ bad: Bool) -> some View {
+    func row(_ name: String, _ icon: String, _ size: String, _ piece: Int, _ color: Color, _ values: Values, _ bad: Bool) -> some View {
         HStack(spacing: 8) {
             Label(name, systemImage: icon).frame(width: 82, alignment: .leading)
             Canvas { g, s in
@@ -510,7 +528,10 @@ struct PathPicture: View {
                     while x < s.width - 0.5 { bar(x, Swift.min(w, s.width - x) - gap, c); x += w }
                 }
             }.frame(height: 18).accessibilityHidden(true)
-            Text(size).monospacedDigit().foregroundStyle(.secondary).frame(width: 88, alignment: .trailing)
+            Menu {
+                Picker(name, selection: Binding(get: { values.now }, set: values.set)) { ForEach(values.rows, id: \.0) { Text($0.1).tag($0.0) } }.pickerStyle(.inline).labelsHidden()
+            } label: { Text(size).monospacedDigit() }
+                .fixedSize().frame(width: 126, alignment: .trailing).accessibilityLabel("\(name), \(size)")
         }
     }
 }

@@ -55,6 +55,7 @@ static struct {
     uint32_t buffer_us, buffer_min_us;   /* the receiver's buffer level, CAPS BUFFER_MS or BUFFER_US (SPEC 1.4, 1.12), and its smallest */
     uint32_t block_us;                /* its USB block, CAPS BLOCK_US (SPEC 1.13); 0 = it doesn't say */
     bool block_auto;
+    uint32_t block_most;              /* the largest it takes, us (BLOCK_MAX_US, SPEC 1.18) */
     struct { char id[65], name[41]; bool cur, leader; } rx_out[8];   /* its playback devices, CAPS OUTPUTS (SPEC 1.5; leader: 1.10) */
     int n_rx_out;
     struct { char id[2 * ETA_DEVID_LEN + 1], name[41]; } rx_wait[4];   /* senders waiting to pair, CAPS WAITING (revision 1.8) */
@@ -1100,6 +1101,7 @@ static void on_caps(const uint8_t *b, size_t len, const eta_tlv_index *t, int if
     const uint8_t *bl = t->n[ETA_TAG_BLOCK_US] == 8 ? t->v[ETA_TAG_BLOCK_US] : NULL;   /* revision 1.13 */
     c.block_us = bl ? eta_get32(bl) : 0;
     c.block_auto = bl && !eta_get32(bl + 4);
+    c.block_most = !bl ? 0 : t->n[ETA_TAG_BLOCK_MAX_US] == 4 ? eta_get32(t->v[ETA_TAG_BLOCK_MAX_US]) : 2000;
     if (bm != c.buffer_us) {
         c.buffer_us = bm;
         uint32_t gb = ng > 1 ? group_buffer_us() : bm;   /* a group: the largest level any member asked for (SPEC 11.4) */
@@ -2594,6 +2596,7 @@ int control_rx_block(uint32_t us, const char **err)
     dispatch_sync(q, ^{
         if (!c.pr.paired || atomic_load(&c.pinned) < 0) { e = "no receiver connected"; return; }
         if (!c.block_us) { e = "this receiver can't change its USB blocks"; return; }
+        if (us > c.block_most) { e = "this receiver takes USB blocks of 2 ms at most"; return; }
         if (2 * us > c.buffer_us) { e = "a USB block can be half the buffer at most"; return; }
         uint8_t v[4];
         eta_put32(v, us);
@@ -2907,14 +2910,14 @@ char *control_status_json(void)
             "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"switched_from\":%s,\"notice\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"dsd\":\"%s\",\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
             "\"device_format\":\"%s\",\"rate\":%u,\"sender_mode\":\"%s\",\"auto_switch\":%s,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
-            "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"usb_block_ms\":%g,\"usb_block_auto\":%s,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
+            "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"usb_block_ms\":%g,\"usb_block_auto\":%s,\"usb_block_max_ms\":%g,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
             "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx_waiting\":%s,\"rx_system\":\"%s\",\"rx_version\":\"%s\",\"update\":%s,\"group\":%s,\"rx\":",
             stname[sm ? sm->st : c.st], sm && sm->ifi >= 0 ? c.ifs[sm->ifi].name : pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, sf, nt, c.pr.paired ? "true" : "false", pmac[0], pmac[1], pmac[2], pmac[3],
             pmac[4], pmac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], paths, b, a, phys_name(phys), rate, sender_modes[atomic_load(&smode)], no_switch ? "false" : "true",
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
             atomic_load(&s->bit_perfect) && phys != ETA_SHM_PHYS_F32 ? "true" : "false",
             live ? wire_name(c.sp.wire) : "", live ? (sm ? sm->max_packet : c.max_packet) : 0, live ? (sm ? sm->ppc : c.sp.ppc) : 0, live ? (sm ? sm->gen : c.sp.gen) : 0,
-            atomic_load(&s->rate_offset_ppb) / 1000.0, level, (c.buffer_us ? c.buffer_us : ETA_TARGET_MS * 1000) / 1000.0, group_min_us() / 1000.0, c.block_us / 1000.0, c.block_auto ? "true" : "false",
+            atomic_load(&s->rate_offset_ppb) / 1000.0, level, (c.buffer_us ? c.buffer_us : ETA_TARGET_MS * 1000) / 1000.0, group_min_us() / 1000.0, c.block_us / 1000.0, c.block_auto ? "true" : "false", c.block_most / 1000.0,
             live ? c.sp.cycle_us : (c.cycle_fallback ? ETA_CYCLE_US : c.cycle_us), c.cycle_us, (unsigned long long)atomic_load(&W.gaps),
             (unsigned long long)atomic_load(&W.late_cycles), (unsigned long long)atomic_load(&W.underruns),
             (unsigned long long)atomic_load(&W.packets), (unsigned long long)atomic_load(&s->overwrites),

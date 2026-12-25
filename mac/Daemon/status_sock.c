@@ -99,7 +99,7 @@ static char *reply_for(char *cmd)
             return strdup("{\"ok\":true}\n");
     } else if (!strncmp(cmd, "rx usb ", 7)) {   /* revision 1.13, for tests: the receiver's USB block */
         int us = eta_block_parse(cmd + 7);
-        if (us < 0) err = "rx usb takes auto, 0.125, 0.25, 0.5, 1 or 2 (ms)";
+        if (us < 0) err = "rx usb takes auto, 0.125, 0.25, 0.5, 1, 2, 5 or 10 (ms)";
         else if (control_rx_block((uint32_t)us, &err) == 0) return strdup("{\"ok\":true}\n");
     } else if (!strncmp(cmd, "rx pair ", 8)) {   /* revision 1.8: let a waiting sender in */
         if (control_rx_pair(cmd + 8, &err) == 0) return strdup("{\"ok\":true}\n");
