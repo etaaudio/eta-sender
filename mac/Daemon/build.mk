@@ -8,7 +8,7 @@ UPDATE_INC := -I../eta-protocol/third_party/monocypher -I../eta-protocol/third_p
 
 daemon: $(OUT)/etad
 
-$(OUT)/etad: $(ETAD_SRC) Daemon/etad.h ../linux/eta-send/switch.h Shared/eta_shm.h Shared/eta_xpc.h $(wildcard $(COMMON)/*.h)
+$(OUT)/etad: $(ETAD_SRC) Daemon/etad.h Daemon/etad_log.h ../linux/eta-send/switch.h Shared/eta_shm.h Shared/eta_xpc.h $(wildcard $(COMMON)/*.h)
 	@mkdir -p $(OUT)
 	$(CC) $(CFLAGS) -IDaemon $(UPDATE_INC) $(ETAD_SRC) -framework CoreFoundation -framework SystemConfiguration -framework AudioToolbox -o $@
 	codesign -s - -f $@
@@ -16,6 +16,8 @@ $(OUT)/etad: $(ETAD_SRC) Daemon/etad.h ../linux/eta-send/switch.h Shared/eta_shm
 # etad tests (tests/test_etad_*.c), under ASan/UBSan. No root needed.
 test-etad:
 	@mkdir -p $(OUT)
+	$(CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all ../tests/test_etad_log.c -o $(OUT)/test_etad_log
+	$(OUT)/test_etad_log
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon \
 	    ../tests/test_etad_sender.c Daemon/sender.c Daemon/caps.c $(COMMON)/eta_proto.c $(COMMON)/eta_timeline.c \
 	    $(COMMON)/eta_format.c $(COMMON)/eta_histo.c -o $(OUT)/test_etad_sender

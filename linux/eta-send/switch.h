@@ -45,6 +45,25 @@ static inline int switch_pick(const switch_seen *o, int n, uint64_t lost_at, uin
     return can == 1 ? only : used;   /* several, none played to before: the user picks */
 }
 
+/* Two receiver programs at one address (a test beside the installed one) answer in turn. A receiver that restarted never
+ * comes back with its last epoch, so that one is the other program: keep to the newer while it answers, else each answer
+ * looks like a restart, whose HELLO both answer again, without end. */
+typedef struct { uint16_t old; bool have_old, told; uint64_t heard; } epoch_watch;   /* heard: any packet of the one we keep to */
+
+static inline void epoch_changed(epoch_watch *w, uint16_t was) { w->old = was; w->have_old = true; w->told = false; }
+
+/* A packet with this epoch is the other program's: leave it. cur: the one we keep to, if have. */
+static inline bool epoch_stray(epoch_watch *w, bool have, uint16_t cur, uint16_t epoch, uint64_t now, const char *who)
+{
+    if (!have) w->have_old = false;
+    if (w->have_old && epoch == w->old && epoch != cur && now - w->heard < SWITCH_HEARD) {
+        if (!w->told) fprintf(stderr, "%s: two receivers answer at one address; keeping to the one that came last\n", who);
+        return w->told = true;
+    }
+    w->heard = now;
+    return false;
+}
+
 /* The receivers this sender played to, the last one first. Kept in the file "known": 16 bytes of DEVICE_ID each. */
 typedef struct { uint8_t id[16][16]; int n; } known_rx;
 

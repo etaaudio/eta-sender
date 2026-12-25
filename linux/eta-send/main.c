@@ -100,6 +100,7 @@ typedef struct {
     char sel[65];                /* --receivers / `group`: a receiver NAME or DEVICE_ID hex; "" = whoever answers first */
     enum st st;
     bool paired, have_peer_epoch, pair_ok;
+    epoch_watch ew;
     net_addr peer;
     uint16_t peer_epoch, gen;
     uint8_t peer_id[ETA_DEVID_LEN];   /* SPEC 11.1 */
@@ -694,10 +695,12 @@ static const char *fmt_name(uint8_t f)
 static bool new_epoch(member *m, uint16_t epoch)
 {
     bool changed = m->have_peer_epoch && epoch != m->peer_epoch;
+    uint16_t was = m->peer_epoch;
     m->have_peer_epoch = true;
     m->peer_epoch = epoch;
     if (changed) {
         fprintf(stderr, "%s: receiver restarted (new epoch)\n", who(m));
+        epoch_changed(&m->ew, was);
         m->max_packet = 0;
     }
     return changed;
@@ -1147,6 +1150,7 @@ static void on_packet(const uint8_t *b, int len, const net_addr *src, uint64_t n
         if (!m && has(&t, ETA_TAG_NAME, 0)) note_seen(&t, src, now);
     }
     if (!m) { s.dropped++; return; }
+    if (epoch_stray(&m->ew, m->paired && m->have_peer_epoch, m->peer_epoch, h.epoch, now, who(m))) return;
     m->peer.port = src->port;   /* UDP: answer the port it last used; identity ignores it */
     switch (h.type) {
     case ETA_T_CAPS:
@@ -1751,7 +1755,7 @@ static void member_timers(member *m, uint64_t now, bool want)
     }
     bool live = m->st == READY || m->st == PROBING || m->st == OPENING || m->st == STREAMING || m->st == CLOSING;
     if (live && m->status_armed && now - m->last_status > ETA_STATUS_TIMEOUT_NS) {
-        fprintf(stderr, "%s: no STATUS for 500 ms\n", who(m));
+        fprintf(stderr, "%s: no STATUS for 500 ms; last packet %llu ms ago\n", who(m), (unsigned long long)((now - m->ew.heard) / 1000000));
         if (ng == 1 && m->st == OPENING) try_failed(&s.trial);
         if (m->st == STREAMING) member_stop(m, now, FAULT);
         else go(m, FAULT);
