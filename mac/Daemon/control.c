@@ -68,7 +68,7 @@ static struct {
     double saved_integral;
     uint32_t rx_underruns_seen;
     uint64_t snd_underruns_seen;
-    struct { bool have; uint8_t state, running; uint64_t played; uint32_t delay, ring, counters[6]; uint16_t arr[4], wr[4]; } rx;
+    struct { bool have; uint8_t state, running; uint16_t gen; uint64_t played; uint32_t delay, ring, counters[6]; uint16_t arr[4], wr[4]; } rx;
     uint64_t dropped;
     bool mode_auto;                   /* auto: wired first, Wi-Fi if no wired path answers; else mode_name only */
     char mode_name[16];
@@ -116,6 +116,7 @@ typedef struct {
     eta_caps caps;
     char rx_name[64], dac_name[64], last_error[96];
     uint8_t rstate;
+    uint16_t rgen;      /* the stream it says it plays */
     bool running;
     uint32_t counters[6], underruns_seen;
     /* SPEC 11.6, member 0 too: */
@@ -1160,6 +1161,7 @@ static void on_status(const eta_tlv_index *t, uint16_t epoch, uint64_t now)
                        HAS(ETA_TAG_OUTPUT_DELAY, 4) && HAS(ETA_TAG_RING_LEVEL, 4))) { c.dropped++; return; }
     c.rx.have = true;
     c.rx.state = state;
+    if (streaming) c.rx.gen = eta_get16(t->v[ETA_TAG_GENERATION]);
     c.rx.running = t->v[ETA_TAG_OUTPUT_RUNNING][0];
     if (streaming) {
         c.rx.played = eta_get64(t->v[ETA_TAG_PLAYED_POS]);
@@ -1433,6 +1435,7 @@ static void mstatus(member *m, const eta_tlv_index *t, uint16_t epoch, uint64_t 
     if (streaming && !(HAS(ETA_TAG_GENERATION, 2) && HAS(ETA_TAG_PLAYED_POS, 8) && HAS(ETA_TAG_COUNTERS, 24) &&
                        HAS(ETA_TAG_OUTPUT_DELAY, 4) && HAS(ETA_TAG_RING_LEVEL, 4))) { c.dropped++; return; }
     m->rstate = state;
+    if (streaming) m->rgen = eta_get16(t->v[ETA_TAG_GENERATION]);
     m->running = t->v[ETA_TAG_OUTPUT_RUNNING][0];
     m->status_armed = true;
     m->last_status = now;
@@ -1874,7 +1877,7 @@ static void member_tick(member *m, uint64_t now, bool open)
         break;
     case READY:
         if (!open || !m->caps.n || now < m->busy_until) break;
-        if (m->status_armed && m->rstate == ETA_ST_STREAMING && now - c.sound_since < TAKEOVER_SOUND_NS) break;
+        if (m->status_armed && m->rstate == ETA_ST_STREAMING && m->rgen != m->gen && now - c.sound_since < TAKEOVER_SOUND_NS) break;
         if (!m->max_packet) mprobe(m, now);
         else mopen(m, now);
         break;
@@ -2028,8 +2031,9 @@ static void tick(void)
             c.next_hello = now + 2000 * MS;
         }
         if (!want || !sound || !c.caps.n || now < c.busy_until) break;   /* open only for sound (SPEC 11) */
-        /* the receiver plays from another sender: a short sound (a notification) mustn't cut it off */
-        if (c.rx.have && c.rx.state == ETA_ST_STREAMING && now - c.sound_since < TAKEOVER_SOUND_NS) break;
+        /* the receiver plays from another sender: a short sound (a notification) mustn't cut it off.
+         * Our own last stream, still open there after a dropout, is no reason to wait. */
+        if (c.rx.have && c.rx.state == ETA_ST_STREAMING && c.rx.gen != c.sp.gen && now - c.sound_since < TAKEOVER_SOUND_NS) break;
         if (!c.max_packet) start_probe(now);
         else start_open(now);
         break;

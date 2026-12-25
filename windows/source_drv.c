@@ -129,7 +129,6 @@ static void open_kernel(void)
         if (n < 12 || _wcsicmp(u.det.DevicePath + n - 12, L"\\wavespeaker")) continue;
         HANDLE c = CreateFileW(u.det.DevicePath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
         if (c == INVALID_HANDLE_VALUE) continue;
-        h = c;
         struct { ksprop p; uint64_t from; } in = { { ETA_SET, ETA_PROP_READ, KSPROPERTY_TYPE_GET_ }, UINT64_MAX };
         eta_drv_read r;
         DWORD got = 0;
