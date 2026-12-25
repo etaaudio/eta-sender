@@ -66,14 +66,24 @@ static void deliver(int ifi, const uint8_t *b, int len, const uint8_t mac[6])
     memcpy(a.mac, mac, 6);
     on_packet(b, len, &a, T);
 }
-static void tick_sender(void) { if (s.streaming && music) heard(T); timers(T); }   /* send_cycle hears the music */
-static const char *playing_to(void) { return answers(shown()) ? shown()->rx_name : ""; }
+static void tick_sender(void) { if (s.streaming && music) heard(T); timers(T); lead_ns = s.lead * 1e9 / 48000; }   /* send_cycle hears the music */
+static const char *playing_to(void) { for (int i = 0; i < ng; i++) if (answers(&g[i])) return g[i].rx_name; return ""; }
 static bool says_error(const char *part) { return strstr(g[0].last_error, part); }
 static void choose(const char *list) { snprintf(pending, sizeof pending, "%s", list); }
 static int chosen(void) { return ng; }
 static const char *peers_text(void) { return shown_peers; }
 static known_rx *known(void) { return &s.known; }
 static const char *known_file(void) { return state_path("known"); }
+static const char *taken_out_file(void) { return state_path("taken_out"); }
+static void wifi_checks(void)
+{
+    assert(s.level_us == GROUP_WIFI_US && s.lead == (200 - 50) * 48 && strstr(says_notice(), "Kitchen joined; the buffer is 200 ms"));
+    puts("     it leaves: the buffer stays until the next song");
+    choose(BETA); run(10); assert(s.level_us == GROUP_WIFI_US && R[OLD].opens == 1);
+    music = false; run(12); music = true; run(8); assert(s.level_us == 50000 && !s.lead && R[OLD].playing);
+    puts("     a group with it starts at the larger buffer");
+    choose(BETA "," KITCHEN); run(10); music = false; run(12); music = true; run(10); assert(R[D].playing && R[OLD].playing && s.lead == 200 * 48 && s.level_us == GROUP_WIFI_US);
+}
 static uint32_t cycle_now(void) { return cfg.cycle_us; }
 static void settings(uint32_t us) { cfg.cycle_us = us; }
 static const char *field(const char *key)
@@ -156,6 +166,7 @@ int main(void)
     remove(state_path("group"));
     remove(state_path("known"));
     remove(state_path("auto_switch"));
+    remove(state_path("taken_out"));
     rmdir(host_state_dir());
     rmdir(dir);
     printf("ok   eta-send: a new receiver in the place of one that is gone\n");
