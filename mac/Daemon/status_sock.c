@@ -58,6 +58,8 @@ static char *reply_for(char *cmd)
     } else if (!strcmp(cmd, "interfaces")) {
         if ((o = control_interfaces_json())) return o;
         err = "interfaces unavailable";
+    } else if (control_updating() && strcmp(cmd, "peers")) {
+        err = "the receiver is being updated: wait until that is done";
     } else if (!strncmp(cmd, "interface ", 10)) {
         if (control_set_interface(cmd + 10, &err) == 0) return strdup("{\"ok\":true}\n");
     } else if (!strcmp(cmd, "peers")) {

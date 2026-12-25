@@ -198,7 +198,7 @@ static bool candidate(int i)
 static bool upgrade_wanted(void)
 {
     int pin = atomic_load(&c.pinned);
-    return c.mode_auto && (c.st == READY || c.st == STREAMING) && pin >= 0 && c.ifs[pin].wifi && c.pr.paired && c.pr.has_id;
+    return !control_updating() && c.mode_auto && (c.st == READY || c.st == STREAMING) && pin >= 0 && c.ifs[pin].wifi && c.pr.paired && c.pr.has_id;
 }
 
 static void set_error(const char *fmt, const uint8_t mac[6])
@@ -585,8 +585,30 @@ int control_set_autoswitch(const char *how, const char **err)
     return r;
 }
 
+static update_run upd;   /* q: an update file to the receiver (SPEC 7.5) */
+static _Atomic bool updating;
+static char rx_system[ETA_UPD_NAME], rx_version[ETA_UPD_VER];   /* q: from its CAPS, checked; empty: it can't be updated */
+bool control_updating(void) { return atomic_load(&updating); }
+
+static void update_pump(uint64_t now)
+{
+    if (upd.st == UPD_NONE) return;
+    if (update_active(&upd) && atomic_load(&c.pinned) >= 0) {   /* while the receiver restarts its cable may be dead: nothing goes out, the time runs on */
+        size_t n = update_next(&upd, now, c.epoch, cbuf, sizeof cbuf);
+        if (n) send_pinned(c.pr.mac, cbuf, n);
+    } else update_next(&upd, now, c.epoch, cbuf, sizeof cbuf);
+    static int was;
+    if (upd.st != was) {
+        static const char *const say[] = { "", "asking the receiver", "sending", "the receiver writes its card", "waiting for the new version", "keeping the new version", "done", "failed" };
+        fprintf(stderr, "etad: update to %s %s: %s%s%s\n", upd.u.system, upd.u.version, say[upd.st], upd.st == UPD_FAILED ? ": " : "", upd.st == UPD_FAILED ? upd.error : "");
+        was = upd.st;
+    }
+    atomic_store(&updating, update_active(&upd));
+}
+
 static bool wants_stream(void)
 {
+    if (update_active(&upd)) return false;
     if (atomic_load(&smode) == SENDER_STANDBY) return false;
     /* eta play paused: close the stream, reopen on resume. Before its first format is published (the file
      * still loading into RAM) nothing opens: the device's old format would open a stream for nothing. */
@@ -1099,6 +1121,8 @@ static void on_caps(const uint8_t *b, size_t len, const eta_tlv_index *t, int if
     c.last_status = now;   /* CAPS re-arms T_STATUS like STATUS */
     bool lost = c.st == STREAMING && (!c.caps.n || (ng > 1 ? !lists(&c.caps, c.sp.wire, c.sp.rate)
                                                            : !eta_choose_wire(phys_of(c.sp.phys), c.sp.rate, &c.caps)));
+    if (!t->v[ETA_TAG_SYSTEM] || eta_system_parse(t->v[ETA_TAG_SYSTEM], t->n[ETA_TAG_SYSTEM], rx_system, rx_version)) rx_system[0] = rx_version[0] = 0;
+    update_caps(&upd, rx_system, rx_version, c.caps.n > 0, eta_get16(b + 4));
     if (restarted) send_hello();   /* a restarted receiver relearns our name and HOST_ID (revision 1.8) only from HELLO */
     if (restarted || lost || moved) {
         if (c.st == STREAMING) leave(now);
@@ -1610,6 +1634,10 @@ static void on_packet(int ifi, const uint8_t *b, int len, const uint8_t src[6], 
         if (c.st == OPENING && t.v[ETA_TAG_GENERATION] && t.n[ETA_TAG_GENERATION] == 2 &&
             eta_get16(t.v[ETA_TAG_GENERATION]) == c.sp.gen) begin_streaming(now);
         break;
+    case ETA_T_UPDATE_STATE:
+        update_answer(&upd, &t, now);
+        update_pump(now);
+        break;
     case ETA_T_ERROR:
         on_error(&t, src, now);
         break;
@@ -1943,12 +1971,13 @@ static void group_tick(uint64_t now, bool want, bool sound)
 static void tick(void)
 {
     uint64_t now = etad_now_ns();
+    update_pump(now);
     adapters_changed(now);
     gone_tick(now);
     bool want = wants_stream();
     /* The plug-in's IO stopped a moment ago (Chrome between videos): one receiver alone keeps its
      * stream, silent, for ETA_IO_HOLD_NS. Closing and reopening restarts the receiver's DAC: a glitch. */
-    bool held = !want && atomic_load(&smode) != SENDER_STANDBY && c.st == STREAMING && ng == 1 && !play_active() && now - c.want_at < ETA_IO_HOLD_NS;
+    bool held = !want && !update_active(&upd) && atomic_load(&smode) != SENDER_STANDBY && c.st == STREAMING && ng == 1 && !play_active() && now - c.want_at < ETA_IO_HOLD_NS;
     if (want) { c.want_at = now; listen_ring(now); }
     else if (!held) { c.last_sound = 0; c.yielded = false; }   /* IO stopped: the next start is new audio */
     if (c.yielded && (!c.last_sound || now - c.last_sound > QUIET_ANEW_NS)) c.yielded = false;
@@ -1969,7 +1998,7 @@ static void tick(void)
                 c.next_hello = 0;
             }
         }
-        if (now >= c.next_hello && !switch_receiver(now)) {
+        if (now >= c.next_hello && (update_active(&upd) || !switch_receiver(now))) {   /* it restarts for its update: not gone */
             c.lost_rounds++;
             send_hello();
             c.next_hello = now + 1000 * MS;
@@ -2150,7 +2179,7 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
     set_tick(2);
     dispatch_source_set_event_handler(ticker, ^{
         tick();
-        bool busy = c.sp.live || grp.first_ok;   /* a stream or a group starting */
+        bool busy = c.sp.live || grp.first_ok || update_active(&upd);   /* a stream or a group starting */
         for (int i = 0; i < ng; i++) {
             enum st st = mstate(i);
             busy |= st == PROBING || st == OPENING || st == STREAMING || st == CLOSING;
@@ -2487,6 +2516,28 @@ int control_set_group(const char *list, const char **err)
 /* ---- path selection (docs/status-socket.md: interfaces, interface, failover) ---- */
 
 /* SPEC 11.2: failover works within `interface auto`; a pinned interface is the only path. */
+int control_update(uint8_t *file, size_t size, eta_update *what, const char **err)
+{
+    __block const char *e = NULL;
+    dispatch_sync(q, ^{
+        uint64_t now = etad_now_ns();
+        int pin = atomic_load(&c.pinned);
+        if (!c.pr.paired || pin < 0 || c.st == DISCOVERING || c.st == FAULT) e = "No receiver is connected.";
+        else if (ng > 1) e = "Choose one receiver first: a group can't be updated at once.";
+        if (!e && what) e = update_check(file, size, rx_system, rx_version, what);
+        if (e || what) { free(file); return; }
+        uint32_t room = c.caps_max_packet < c.ifs[pin].mtu ? c.caps_max_packet : c.ifs[pin].mtu;
+        if (is_udp(c.pr.mac)) room -= 48;   /* IPv6 and UDP headers */
+        e = update_start(&upd, file, size, rx_system, rx_version, c.caps.n > 0, c.peer_epoch, room, now);
+        if (e) return;
+        play_stop();   /* its music would start again by itself after the update */
+        if (c.st == STREAMING) stop_stream(now, true);
+        update_pump(now);
+    });
+    *err = e;
+    return e ? -1 : 0;
+}
+
 int control_rx_set(uint32_t buffer_us, const char *output_id, const char **err)
 {
     __block int r = 0;
@@ -2809,6 +2860,11 @@ char *control_status_json(void)
                      ps.paused ? "paused" : "playing", tn, ps.index + 1, ps.count, phys_name(ps.phys), ps.rate,
                      ps.dsd_rate, ps.dop ? "true" : "false", ps.position_s, ps.duration_s);
         }
+        static const char *const upn[] = { "", "asking", "sending", "writing", "restarting", "keeping", "done", "failed" };
+        char up[420] = "null", ue[200] = "null";   /* SPEC 7.5 */
+        if (upd.st == UPD_FAILED && json_str(ue, sizeof ue, upd.error, false) < 0) strcpy(ue, "\"failed\"");
+        if (upd.st) snprintf(up, sizeof up, "{\"state\":\"%s\",\"system\":\"%s\",\"version\":\"%s\",\"percent\":%d,\"error\":%s}",
+                             upn[upd.st], upd.u.system, upd.u.version, update_percent(&upd), ue);
         char *grs = group_json(etad_now_ns());
         if (!grs) { free(o); return; }
         int n = snprintf(o, cap,
@@ -2816,7 +2872,7 @@ char *control_status_json(void)
             "\"device_format\":\"%s\",\"rate\":%u,\"sender_mode\":\"%s\",\"auto_switch\":%s,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
             "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
-            "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx_waiting\":%s,\"group\":%s,\"rx\":",
+            "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx_waiting\":%s,\"rx_system\":\"%s\",\"rx_version\":\"%s\",\"update\":%s,\"group\":%s,\"rx\":",
             stname[sm ? sm->st : c.st], sm && sm->ifi >= 0 ? c.ifs[sm->ifi].name : pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, sf, nt, c.pr.paired ? "true" : "false", pmac[0], pmac[1], pmac[2], pmac[3],
             pmac[4], pmac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], paths, b, a, phys_name(phys), rate, sender_modes[atomic_load(&smode)], no_switch ? "false" : "true",
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
@@ -2826,7 +2882,7 @@ char *control_status_json(void)
             live ? c.sp.cycle_us : (c.cycle_fallback ? ETA_CYCLE_US : c.cycle_us), c.cycle_us, (unsigned long long)atomic_load(&W.gaps),
             (unsigned long long)atomic_load(&W.late_cycles), (unsigned long long)atomic_load(&W.underruns),
             (unsigned long long)atomic_load(&W.packets), (unsigned long long)atomic_load(&s->overwrites),
-            (unsigned long long)atomic_load(&s->late_io), (unsigned long long)c.dropped, player, rxo, rxw, grs);
+            (unsigned long long)atomic_load(&s->late_io), (unsigned long long)c.dropped, player, rxo, rxw, rx_system, rx_version, up, grs);
         free(grs);
         if (n < 0 || (size_t)n >= cap) { free(o); return; }
         if (sm)

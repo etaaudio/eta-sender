@@ -1,0 +1,249 @@
+/* An update file from the Mac to a receiver (SPEC 7.5): control.c and update.c themselves, on a pretend clock, against a pretend
+ * receiver that keeps the rules, over a network that loses and repeats packets. make -C mac test-etad
+ * SPDX-License-Identifier: MIT */
+#define etad_now_ns pretend_now_ns
+#include "../mac/Daemon/control.c"
+#include "sha-256.h"
+#include <assert.h>
+static uint64_t T = 1000000000000ull;
+uint64_t pretend_now_ns(void) { return T; }
+etad_t W;
+_Atomic int sender_pace;
+const uint8_t etad_broadcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+static const uint8_t mac[6] = { 2, 0, 0, 0, 0, 1 };
+static bpf_if ifs[1] = { { .fd = 1, .name = "en3", .mtu = 1500, .ufd = -1 } };
+static disc_rec none[DISC_MAX];
+int bpf_set_peer(bpf_if *t, const uint8_t m[6]) { (void)t; (void)m; return 0; }
+int bpf_recv(bpf_if *t, uint8_t *b, size_t n, uint8_t s[6]) { (void)t; (void)b; (void)n; (void)s; return 0; }
+int iface_scan(iface_info *o, int max) { (void)max; o[0] = (iface_info){ .link = true, .mtu = 1500 }; strcpy(o[0].name, "en3"); return 1; }
+void iface_refresh(const char *n, bool *l, uint32_t *m) { (void)n; *l = true; *m = 1500; }
+int dnssd_start(dispatch_queue_t x) { (void)x; return 0; }
+const disc_rec *dnssd_table(void) { return none; }
+bool eui64_mac(const struct in6_addr *a, uint8_t m[6]) { (void)a; (void)m; return false; }
+void stream_publish(const stream_params *p) { atomic_store(&W.started_epoch, p->epoch); }
+static bool music, stopped;
+bool play_active(void) { return music; }
+bool play_ready(void) { return music; }
+bool play_paused(void) { return false; }
+void play_stop(void) { stopped = true; music = false; }
+void play_info(play_status *o) { memset(o, 0, sizeof *o); }
+
+/* ---- the receiver ---- */
+enum { GOOD, REVERTS, NO_DAC_THEN, NEVER_BACK, WRITTEN_LOST, KEPT_LOST, DIES, FORGETS, BAD_CARD, OLD_CARD };
+enum { LEN = 200000 };
+static struct {
+    int how, step, keeps; bool on, playing, begun; uint16_t epoch, gen; char ver[32]; bool dac;
+    uint32_t place; uint64_t back, wrote; uint8_t hdr[ETA_UPD_HDR]; int pieces, ends;
+} R;
+static uint8_t file[ETA_UPD_HDR + LEN], got[LEN];
+static struct { uint8_t b[600]; int n; uint64_t at; } net[64];
+static int nnet, loss, twice;
+static bool chance(int percent) { return percent && random() % 100 < percent; }
+static void out(int n, const uint8_t *b)
+{
+    for (int k = 0; k < (chance(twice) ? 2 : 1); k++) if (!chance(loss) && nnet < 64) { memcpy(net[nnet].b, b, (size_t)n); net[nnet].n = n; net[nnet++].at = T + 1 * MS + (uint64_t)k * MS; }
+}
+static void state(int st, int why)
+{
+    uint8_t b[64], r[2] = { (uint8_t)st, (uint8_t)why }, p[4];
+    eta_ctrl_begin(b, sizeof b, ETA_T_UPDATE_STATE, R.epoch);
+    eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_UPDATE_RESULT, r, 2);
+    eta_put32(p, R.place);
+    if (st == ETA_UPD_RECEIVING) eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_UPDATE_PLACE, p, 4);
+    out(eta_ctrl_finish(b), b);
+}
+static void caps_status(bool caps)
+{
+    uint8_t b[600], v = ETA_VERSION, st = R.playing ? ETA_ST_STREAMING : ETA_ST_IDLE, id[ETA_DEVID_LEN], f[5] = { ETA_FMT_S16_LE }, p[2], run = R.playing, z[24] = { 0 };
+    memset(id, 0xb1, sizeof id);
+    eta_put32(f + 1, 48000);
+    eta_ctrl_begin(b, sizeof b, caps ? ETA_T_CAPS : ETA_T_STATUS, R.epoch);
+#define TLV(t, x, n) eta_ctrl_add_tlv(b, sizeof b, t, x, n)
+    TLV(ETA_TAG_STATE, &st, 1);
+    if (caps) {
+        char sys[64];
+        eta_put16(p, 1500);
+        TLV(ETA_TAG_VERSIONS, &v, 1); TLV(ETA_TAG_NAME, "Beta-OS", 7); TLV(ETA_TAG_FORMATS, f, R.dac ? 5 : 0); TLV(ETA_TAG_MAX_PACKET, p, 2); TLV(ETA_TAG_DEVICE_ID, id, sizeof id);
+        if (R.how != OLD_CARD) TLV(ETA_TAG_SYSTEM, sys, (uint8_t)snprintf(sys, sizeof sys, "beta-os %s", R.ver));
+    } else {
+        TLV(ETA_TAG_OUTPUT_RUNNING, &run, 1);
+        eta_put16(p, R.gen);
+        if (R.playing) { TLV(ETA_TAG_GENERATION, p, 2); TLV(ETA_TAG_PLAYED_POS, z, 8); TLV(ETA_TAG_COUNTERS, z, 24); TLV(ETA_TAG_OUTPUT_DELAY, z, 4); TLV(ETA_TAG_RING_LEVEL, z, 4); }
+    }
+    out(eta_ctrl_finish(b), b);
+}
+static void restart(const char *v, bool dac) { strcpy(R.ver, v); R.dac = dac; R.on = false; R.back = T + 20000 * MS; R.epoch += 7; R.begun = R.playing = false; }
+int bpf_send(bpf_if *t, const uint8_t dst[6], const void *buf, size_t len)
+{
+    (void)t; (void)dst;
+    const uint8_t *b = buf;
+    eta_ctrl_hdr h;
+    eta_tlv_index x;
+    if (!R.on || chance(loss) || eta_ctrl_hdr_read(b, len, &h) || eta_tlv_index_build(b, len, &x) < 0) return 0;
+    if (h.type == ETA_T_HELLO) caps_status(true);
+    if (h.type == ETA_T_CLOSE) R.playing = false;
+    if (h.type == ETA_T_PROBE || h.type == ETA_T_OPEN) {
+        uint8_t o[64], tag = h.type == ETA_T_OPEN ? ETA_TAG_GENERATION : ETA_TAG_PROBE_SIZE;
+        if (h.type == ETA_T_OPEN) { assert(!R.begun); R.playing = true; R.gen = eta_get16(x.v[tag]); }   /* no music may be opened during an update */
+        eta_ctrl_begin(o, sizeof o, h.type == ETA_T_OPEN ? ETA_T_OPEN_OK : ETA_T_PROBE_OK, R.epoch);
+        eta_ctrl_add_tlv(o, sizeof o, tag, x.v[tag], 2);
+        out(eta_ctrl_finish(o), o);
+    }
+    if (h.type != ETA_T_UPDATE) return 0;
+    assert(len <= 1302 && R.how != OLD_CARD);
+    if (R.how == DIES && R.pieces == 50) { R.on = false; R.back = ~0ull; return 0; }
+    switch (x.v[ETA_TAG_UPDATE_STEP][0]) {
+    case ETA_UPD_BEGIN:
+        if (R.playing) { state(ETA_UPD_REFUSED, ETA_UPD_EBUSY); break; }
+        if (memcmp(R.hdr, x.v[ETA_TAG_UPDATE_HEADER], ETA_UPD_HDR)) { memcpy(R.hdr, x.v[ETA_TAG_UPDATE_HEADER], ETA_UPD_HDR); R.place = 0; }
+        R.begun = true;
+        state(ETA_UPD_RECEIVING, 0);
+        break;
+    case ETA_UPD_PIECE: {
+        uint8_t d[1300];
+        int n = eta_tlv_join(b, len, ETA_TAG_UPDATE_DATA, d, sizeof d);
+        if (R.how == FORGETS && R.pieces == 60) { R.begun = false; R.pieces++; }   /* its program restarted; it still has the pieces */
+        if (!R.begun) { state(ETA_UPD_REFUSED, ETA_UPD_ENOTBEGUN); break; }
+        if (n > 0 && eta_get32(x.v[ETA_TAG_UPDATE_PLACE]) == R.place && R.place + (uint32_t)n <= LEN) { memcpy(got + R.place, d, (size_t)n); R.place += (uint32_t)n; }
+        R.pieces++;
+        state(ETA_UPD_RECEIVING, 0);
+        break;
+    }
+    case ETA_UPD_END:
+        if (!R.begun || R.place != LEN) { state(R.begun ? ETA_UPD_RECEIVING : ETA_UPD_REFUSED, ETA_UPD_ENOTBEGUN); break; }
+        if (!R.wrote) R.wrote = T + 5000 * MS;
+        if (T < R.wrote) { state(ETA_UPD_WRITING, 0); break; }
+        if (R.how == BAD_CARD) { state(ETA_UPD_REFUSED, ETA_UPD_EWRITE); break; }
+        if (R.how != WRITTEN_LOST) state(ETA_UPD_WRITTEN, 0);
+        if (R.how == NEVER_BACK) { R.on = false; R.back = ~0ull; }
+        else restart(R.how == REVERTS ? "1.2.0" : "1.3.0-beta.1", R.how != NO_DAC_THEN);
+        break;
+    case ETA_UPD_KEEP:
+        assert(!strcmp(R.ver, "1.3.0-beta.1") && R.dac && x.n[ETA_TAG_SYSTEM] == 20 && !memcmp(x.v[ETA_TAG_SYSTEM], "beta-os 1.3.0-beta.1", 20));
+        R.keeps++;
+        if (R.how == KEPT_LOST && R.keeps < 5) break;
+        state(ETA_UPD_KEPT, 0);
+    }
+    return 0;
+}
+static void run(double s)
+{
+    for (int k = 0; k < (int)(s * 500); k++) {
+        T += 2 * MS;
+        if (!R.on && T >= R.back) R.on = true;
+        for (int i = 0; i < nnet;) {
+            if (net[i].at > T) { i++; continue; }
+            uint8_t b[600]; int n = net[i].n;
+            memcpy(b, net[i].b, (size_t)n);
+            net[i] = net[--nnet];
+            on_packet(0, b, n, mac, T);
+        }
+        if (R.on && k % 50 == 0) caps_status(false);
+        tick();
+    }
+}
+static char dir[] = "/tmp/eta-update-XXXXXX";
+static void begin(const char *what, int how)
+{
+    printf("     %s\n", what);
+    memset(&c, 0, sizeof c);
+    memset(g, 0, sizeof g);
+    memset(&R, 0, sizeof R);
+    memset(got, 0, sizeof got);
+    free(upd.file);
+    memset(&upd, 0, sizeof upd);
+    atomic_store(&updating, false);
+    ng = 1; nnet = 0; music = stopped = false;
+    c.pinned = -1; c.mode_auto = true; c.state_dir = dir; c.ifs = ifs; c.nifs = 1; c.cycle_us = 500;
+    eta_clock_init(&c.clk, 48000, 0, 0);
+    R.how = how; R.on = R.dac = true; R.epoch = 100;
+    strcpy(R.ver, "1.2.0");
+    run(3);
+    assert(c.st == READY);
+}
+static void make(const char *system, const char *version)
+{
+    eta_update u = { .length = LEN };
+    strcpy(u.system, system); strcpy(u.board, "pi4"); strcpy(u.version, version);
+    calc_sha_256(u.sha256, file + ETA_UPD_HDR, LEN);
+    assert(!eta_update_write(file, &u));
+}
+static const char *send_file(size_t n)
+{
+    uint8_t *f = malloc(n);
+    const char *err;
+    memcpy(f, file, n);
+    int r = control_update(f, n, NULL, &err);
+    assert((r == 0) == !err);
+    return err;
+}
+#define SAYS(e, part) do { const char *e_ = (e); if (!e_ || !strstr(e_, part)) { printf("FAIL line %d: says \"%s\"\n", __LINE__, e_ ? e_ : "nothing"); return 1; } } while (0)
+#define IS(what) do { if (upd.st != (what)) { printf("FAIL line %d: state %d (%s), place %u\n", __LINE__, upd.st, upd.error, upd.place); return 1; } } while (0)
+
+int main(void)
+{
+    freopen("/tmp/eta-test-update.log", "w", stderr);
+    assert(mkdtemp(dir));
+    W.shm = calloc(1, sizeof *W.shm);
+    W.shm->ring_bytes = ETA_SHM_RING_BYTES; W.shm->phys = ETA_SHM_PHYS_S16; W.shm->rate = 48000; W.shm->bytes_per_frame = 4;
+    q = dispatch_queue_create("test", DISPATCH_QUEUE_SERIAL);
+    for (int i = 0; i < LEN; i++) file[ETA_UPD_HDR + i] = (uint8_t)random();
+    make("beta-os", "1.3.0-beta.1");
+
+    begin("an update, start to end; the status tells how far it is", GOOD);
+    char *j = control_status_json();
+    eta_update what;
+    const char *no;
+    uint8_t *f = malloc(sizeof file);
+    memcpy(f, file, sizeof file);
+    assert(!control_update(f, sizeof file, &what, &no) && !strcmp(what.version, "1.3.0-beta.1") && !control_updating());   /* only asking */
+    assert(strstr(j, "\"rx_system\":\"beta-os\",\"rx_version\":\"1.2.0\",\"update\":null")); free(j);
+    assert(!send_file(sizeof file)); assert(control_updating());
+    SAYS(send_file(sizeof file), "already running");
+    run(.1); IS(UPD_SENDING); j = control_status_json(); assert(strstr(j, "\"update\":{\"state\":\"sending\",\"system\":\"beta-os\",\"version\":\"1.3.0-beta.1\",\"percent\":")); free(j);
+    run(2); IS(UPD_WRITING); assert(!memcmp(got, file + ETA_UPD_HDR, LEN)); assert(R.pieces == (LEN + 1274) / 1275);
+    run(6); IS(UPD_RESTARTING); run(25); IS(UPD_DONE); assert(R.keeps == 1 && !control_updating() && c.st == READY && !strcmp(rx_version, "1.3.0-beta.1"));
+    SAYS(send_file(sizeof file), "already has this version");
+
+    begin("while music plays: it stops, the update goes, and music can play afterwards", GOOD);
+    music = true; run(2); assert(R.playing); assert(!send_file(sizeof file)); assert(stopped);
+    music = true;   /* somebody presses play meanwhile */
+    run(40); IS(UPD_DONE); run(2); assert(R.playing); music = false; run(1);
+
+    for (int l = 5; l <= 30; l += 25) {
+        begin(l == 5 ? "a network that loses 5% and repeats 10%" : "a network that loses 30% and repeats 10%", GOOD);
+        loss = l; twice = 10; assert(!send_file(sizeof file)); run(l == 5 ? 60 : 150); loss = twice = 0; run(30); IS(UPD_DONE); assert(!memcmp(got, file + ETA_UPD_HDR, LEN));
+        assert(R.pieces < (l == 5 ? 210 : 450));   /* 174 and 320 on average: a repeated answer doesn't double what follows */
+    }
+    begin("its program restarts on the way: it goes on where it was", FORGETS);
+    assert(!send_file(sizeof file)); run(40); IS(UPD_DONE); assert(R.pieces < 170 && !memcmp(got, file + ETA_UPD_HDR, LEN));
+    begin("the answer \"written\" gets lost", WRITTEN_LOST);
+    assert(!send_file(sizeof file)); run(60); IS(UPD_DONE);
+    begin("the answer \"kept\" gets lost four times", KEPT_LOST);
+    assert(!send_file(sizeof file)); run(60); IS(UPD_DONE); assert(R.keeps == 5);
+    begin("the new version doesn't work: it comes back with the old one", REVERTS);
+    assert(!send_file(sizeof file)); run(60); IS(UPD_FAILED); SAYS(upd.error, "went back to the old one"); assert(!R.keeps);
+    begin("the new version finds no DAC: not kept", NO_DAC_THEN);
+    assert(!send_file(sizeof file)); run(60); IS(UPD_RESTARTING); assert(!R.keeps); R.dac = true; caps_status(true); run(1); IS(UPD_DONE);
+    begin("it still finds none", NO_DAC_THEN);
+    assert(!send_file(sizeof file)); run(320); IS(UPD_FAILED); SAYS(upd.error, "found no DAC"); assert(!R.keeps);
+    begin("it never comes back", NEVER_BACK);
+    assert(!send_file(sizeof file)); run(320); IS(UPD_FAILED); SAYS(upd.error, "didn't come back"); assert(!control_updating());
+    begin("the power goes while it is sent; the next try goes on from there", DIES);
+    assert(!send_file(sizeof file)); run(12); IS(UPD_FAILED); SAYS(upd.error, "stopped answering");
+    R.on = true; R.how = GOOD; run(3); assert(!send_file(sizeof file)); run(40); IS(UPD_DONE); assert(R.pieces < 160);
+    begin("the card can't be written", BAD_CARD);
+    assert(!send_file(sizeof file)); run(20); IS(UPD_FAILED); SAYS(upd.error, "couldn't write its card");
+    begin("a card from before updates", OLD_CARD);
+    SAYS(send_file(sizeof file), "by hand once");
+
+    begin("files that are refused before anything is sent", GOOD);
+    SAYS(send_file(100), "isn't an update file"); SAYS(send_file(sizeof file - 1), "damaged or incomplete");
+    file[5000] ^= 1; SAYS(send_file(sizeof file), "damaged or incomplete"); file[5000] ^= 1;
+    make("lyte-os", "1.3.0"); SAYS(send_file(sizeof file), "another system");
+    make("beta-os", "1.1.9"); SAYS(send_file(sizeof file), "newer");
+    file[0] = 'x'; SAYS(send_file(sizeof file), "isn't an update file");
+    assert(!R.begun && !control_updating());
+    puts("ok   updating the receiver: every case");
+    return 0;
+}
