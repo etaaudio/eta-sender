@@ -107,6 +107,7 @@ static bool autoswitch_kept(bool on)
 static const char *says_switched(void) { return field("\"switched_from\":\""); }
 static const char *says_notice(void) { return field("\"notice\":\""); }
 static void set_wifi(bool on) { s.wifi = on; }
+static void hop(int i, bool wifi) { (void)i; s.wifi = wifi; }
 static void start(const char *chosen)
 {
     memset(&s, 0, sizeof s);

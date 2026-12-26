@@ -36,9 +36,9 @@ struct EtaPanel: View {
     var cycleUs: Int { p.status["cycle_setting_us"] as? Int ?? 500 }
     var minUs: Int { Int(((n("buffer_min_ms") ?? 10) * 1000).rounded()) }
     /// The mode that plays, or the one just picked; nil: the user's own values.
-    var mode: PlayMode? { PlayMode.of(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, min: minUs) }
+    var mode: PlayMode? { PlayMode.of(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, min: minUs, wifi: wifi == true) }
     func pick(_ m: PlayMode) {
-        want = Want(buffer: m.buffer(min: minUs), cycle: m.cycle, until: ProcessInfo.processInfo.systemUptime + 8)
+        want = Want(buffer: m.buffer(min: minUs, wifi: wifi == true), cycle: m.cycle(wifi: wifi == true), until: ProcessInfo.processInfo.systemUptime + 8)
         pursue(bufferUs, cycleUs)
     }
     func pursue(_ buffer: Int, _ cycle: Int) {
@@ -478,19 +478,20 @@ enum PlayMode: CaseIterable {
     var about: String {
         switch self {
         case .quick: "For video and games. Shortest delay, best with a cable."
-        case .everyday: "For music on most networks. The normal choice."
-        case .smooth: "For music over Wi-Fi. Starts half a second later, so not for video."
+        case .everyday: "For music. The normal choice, fitted to your cable or Wi-Fi."
+        case .smooth: "For weak Wi-Fi. Starts half a second later, so not for video."
         }
     }
     var color: Color { switch self { case .quick: Tone.purple; case .everyday: Tone.blue; case .smooth: Tone.green } }
-    var cycle: Int { self == .smooth ? 1_000 : 500 }
+    /// Everyday on Wi-Fi: WIFI_CYCLE_US and WIFI_BUFFER_US of eta-send/switch.h, which etad also sets by itself.
+    func cycle(wifi: Bool) -> Int { self == .smooth ? 1_000 : self == .everyday && wifi ? 4_000 : 500 }
     /// us; the shortest one the receiver allows, in whole sends, if it can't go this low
-    func buffer(min: Int) -> Int {
-        let us = switch self { case .quick: 5_000; case .everyday: 20_000; case .smooth: 500_000 }
+    func buffer(min: Int, wifi: Bool) -> Int {
+        let cycle = cycle(wifi: wifi), us = switch self { case .quick: 5_000; case .everyday: wifi ? 200_000 : 20_000; case .smooth: 500_000 }
         return Swift.max(us, (min + cycle - 1) / cycle * cycle)
     }
-    static func of(buffer: Int, cycle: Int, min: Int) -> PlayMode? {
-        [.everyday, .smooth, .quick].first { $0.cycle == cycle && $0.buffer(min: min) == buffer }
+    static func of(buffer: Int, cycle: Int, min: Int, wifi: Bool) -> PlayMode? {
+        [.everyday, .smooth, .quick].first { $0.cycle(wifi: wifi) == cycle && $0.buffer(min: min, wifi: wifi) == buffer }
     }
 }
 

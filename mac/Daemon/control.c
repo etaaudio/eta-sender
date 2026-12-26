@@ -89,6 +89,7 @@ static struct {
     gone_rx gone[GONE_MAX];           /* SPEC 11.6: switched off, not answering */
     uint64_t next_gone, next_ask;
     try_set trial;                    /* SPEC 11.7 */
+    int on_wifi;                      /* how the receiver was reached last: 0 cable, 1 Wi-Fi, -1 not known */
     char notice[96];                  /* what we did about it, for the apps */
     uint64_t notice_at;
     bool mac_on_ok[ETAD_MAX_IF];      /* the paired receiver's MAC on each interface, from CAPS this run */
@@ -1103,6 +1104,7 @@ static void on_caps(const uint8_t *b, size_t len, const eta_tlv_index *t, int if
         strlcpy(c.pr.ifname, c.ifs[ifi].name, sizeof c.pr.ifname);
         save_pair();
         c.trial.st = ng == 1 ? TRY_WATCH : TRY_OFF;
+        if (c.on_wifi == 1) c.on_wifi = -1;   /* a new receiver: it needs the sizes for Wi-Fi too */
     } else {
         int m = pair_match(&c.pr, src, c.ifs[ifi].name, devid);
         if (m == PM_STRANGER) return;   /* on_packet filtered these; never pair over a stranger */
@@ -2038,19 +2040,46 @@ static bool switch_receiver(uint64_t now)
     return true;
 }
 
+static int save_cycle(void);
+
+static void ask_buffer(uint32_t us)
+{
+    uint8_t bv[4], tag, bn = (uint8_t)eta_buffer_set(us, bv, &tag);
+    eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, c.epoch);
+    ADD(tag, bv, bn);
+    send_ctrl(c.pr.mac);
+}
+
+/* From the cable to Wi-Fi or back: ETA's defaults for it, before the next stream. True if they were asked for. */
+static bool path_settings(uint64_t now)
+{
+    int pin = atomic_load(&c.pinned), was = c.on_wifi;
+    uint32_t buffer = c.buffer_us, had = buffer;
+    if (pin < 0) return false;
+    bool change = path_step(&c.on_wifi, c.ifs[pin].wifi, &c.cycle_us, &buffer, c.buffer_min_us);
+    if (c.on_wifi != was) {
+        char p[512];
+        path(p, sizeof p, "on_wifi");
+        eta_state_save(p, c.on_wifi ? "1\n" : "0\n", 2);
+    }
+    if (!change) return false;
+    save_cycle();
+    c.cycle_fallback = false;
+    if (buffer != had) ask_buffer(buffer), ask_buffer(buffer);   /* twice: Wi-Fi may lose one */
+    c.busy_until = now + 500 * MS;   /* its CAPS comes first */
+    fprintf(stderr, "etad: the receiver is on %s: ETA's defaults for it, %g ms, %g ms\n", c.on_wifi ? "Wi-Fi" : "the cable", buffer / 1000.0, c.cycle_us / 1000.0);
+    return true;
+}
+
 /* SPEC 11.7: the first stream to a new receiver failed: ETA's defaults for the next one, or back from them. */
 static void change_settings(uint64_t now)
 {
+    int pin = atomic_load(&c.pinned);
     bool undo = c.trial.st == TRY_UNDO;
     uint32_t buffer = c.buffer_us, was = buffer;
-    if (!try_step(&c.trial, &c.cycle_us, &buffer, c.buffer_min_us)) return;
+    if (!try_step(&c.trial, pin >= 0 && c.ifs[pin].wifi, &c.cycle_us, &buffer, c.buffer_min_us)) return;
     c.cycle_fallback = false;
-    if (buffer && buffer != was) {
-        uint8_t bv[4], tag, bn = (uint8_t)eta_buffer_set(buffer, bv, &tag);
-        eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, c.epoch);
-        ADD(tag, bv, bn);
-        send_ctrl(c.pr.mac);
-    }
+    if (buffer && buffer != was) ask_buffer(buffer);
     c.busy_until = now + 500 * MS;   /* its CAPS comes first */
     if (undo) say(now, "ETA's default settings didn't help; yours are back");
     else fprintf(stderr, "etad: the first stream failed; trying ETA's defaults: %g ms, %g ms\n", buffer / 1000.0, c.cycle_us / 1000.0);
@@ -2344,6 +2373,7 @@ static void tick(void)
     case READY:
         if (g[0].off) break;   /* SPEC 11.6: it came back; the user turns it on again */
         if (ng == 1 && (c.trial.st == TRY_WANT || c.trial.st == TRY_UNDO)) { change_settings(now); break; }
+        if (ng == 1 && path_settings(now)) break;
         if (upgrade_wanted() && now >= c.next_hello) {
             send_upgrade_hello();
             c.next_hello = now + 2000 * MS;
@@ -2466,6 +2496,9 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
     c.cycle_us = eta_state_load(p, cy, sizeof cy - 1) > 0 ? (uint32_t)strtoul(cy, NULL, 10) : ETA_CYCLE_US;
     if (!eta_cycle_ok(c.cycle_us)) c.cycle_us = ETA_CYCLE_US;
     fprintf(stderr, "etad: send cycle %u us\n", c.cycle_us);
+    char ow[4] = { 0 };
+    path(p, sizeof p, "on_wifi");
+    c.on_wifi = eta_state_load(p, ow, sizeof ow - 1) > 0 ? ow[0] == '1' : -1;
     char sm[16] = { 0 };
     path(p, sizeof p, "sender_mode");
     if (eta_state_load(p, sm, sizeof sm - 1) > 0)
@@ -2725,6 +2758,7 @@ static void pair_with(const peer_seen *d, const char *id, uint64_t now)
     c.last_error[0] = c.switched_from[0] = 0;
     c.lost_rounds = 0, c.lost_at = 0;
     c.trial.st = ng == 1 ? TRY_WATCH : TRY_OFF;
+    if (c.on_wifi == 1) c.on_wifi = -1;
     if (has_id) gone_del(c.gone, devid);
     go(DISCOVERING);
     send_hello();

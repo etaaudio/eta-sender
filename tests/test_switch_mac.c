@@ -67,6 +67,14 @@ static bool autoswitch_kept(bool on)
 }
 static const char *says_switched(void) { return c.switched_from[0] && T - c.switched_at < SWITCH_SHOWN ? c.switched_from : ""; }
 static void set_wifi(bool on) { for (int i = 0; on && i < 4; i++) if (i != OLD) R[i].ifi = 1; }
+static void hop(int i, bool wifi)
+{
+    R[i].ifi = wifi;
+    strlcpy(c.pr.ifname, ifs[wifi].name, sizeof c.pr.ifname);
+    c.pinned = -1;
+    go(DISCOVERING);
+    run(8);
+}
 static void start(const char *chosen)
 {
     memset(&c, 0, sizeof c);

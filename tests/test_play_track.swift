@@ -4,20 +4,21 @@
         func ck(_ ok: Bool, line: Int = #line) { if !ok { fatalError("line \(line)") } }
         ck(EtaPanel.samples(20_000, 44_100) == 882 && EtaPanel.samples(20_000, 192_000) == 3840 && EtaPanel.samples(500_000, 768_000) == 384_000)
         // modes
-        ck(PlayMode.of(buffer: 5_000, cycle: 500, min: 500) == .quick && PlayMode.of(buffer: 20_000, cycle: 500, min: 500) == .everyday && PlayMode.of(buffer: 500_000, cycle: 1_000, min: 500) == .smooth)
-        ck(PlayMode.of(buffer: 20_000, cycle: 1_000, min: 500) == nil && PlayMode.of(buffer: 300_000, cycle: 4_000, min: 500) == nil)
-        ck(PlayMode.quick.buffer(min: 10_000) == 10_000 && PlayMode.quick.buffer(min: 5_100) == 5_500 && PlayMode.of(buffer: 10_000, cycle: 500, min: 10_000) == .quick)
-        ck(PlayMode.of(buffer: 20_000, cycle: 500, min: 20_000) == .everyday)
+        ck(PlayMode.of(buffer: 5_000, cycle: 500, min: 500, wifi: false) == .quick && PlayMode.of(buffer: 20_000, cycle: 500, min: 500, wifi: false) == .everyday && PlayMode.of(buffer: 500_000, cycle: 1_000, min: 500, wifi: false) == .smooth)
+        ck(PlayMode.of(buffer: 20_000, cycle: 1_000, min: 500, wifi: false) == nil && PlayMode.of(buffer: 300_000, cycle: 4_000, min: 500, wifi: false) == nil)
+        ck(PlayMode.quick.buffer(min: 10_000, wifi: false) == 10_000 && PlayMode.quick.buffer(min: 5_100, wifi: false) == 5_500 && PlayMode.of(buffer: 10_000, cycle: 500, min: 10_000, wifi: false) == .quick)
+        ck(PlayMode.of(buffer: 20_000, cycle: 500, min: 20_000, wifi: false) == .everyday)
+        ck(PlayMode.of(buffer: 200_000, cycle: 4_000, min: 500, wifi: true) == .everyday && PlayMode.of(buffer: 20_000, cycle: 500, min: 500, wifi: true) == nil && PlayMode.of(buffer: 500_000, cycle: 1_000, min: 500, wifi: true) == .smooth)
         // from any setting to any mode, and etad never refuses: a buffer holds two sends
         for from in [(500_000, 1_000), (20_000, 500), (5_000, 500), (300_000, 4_000), (500, 250), (1_000, 125), (8_000, 4_000)] {
             for m in PlayMode.allCases {
-                var (buf, cyc) = from, w = Want(buffer: m.buffer(min: 500), cycle: m.cycle, until: 0), sent = 0
+                var (buf, cyc) = from, w = Want(buffer: m.buffer(min: 500, wifi: false), cycle: m.cycle(wifi: false), until: 0), sent = 0
                 while let c = w.next(buf, cyc) {
                     sent += 1
                     if c.hasPrefix("cycle ") { cyc = Int(c.dropFirst(6))! } else { buf = Int(Double(c.dropFirst(10))! * 1000) }
                     ck(buf >= 2 * cyc && sent <= 2)
                 }
-                ck(PlayMode.of(buffer: buf, cycle: cyc, min: 500) == m)
+                ck(PlayMode.of(buffer: buf, cycle: cyc, min: 500, wifi: false) == m)
             }
         }
         // what the real Pi played (at most a few gaps a minute) stays in the menus, what it didn't is left out
