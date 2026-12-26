@@ -1,7 +1,7 @@
 /* Sends an update file to the paired receiver (SPEC 7.5): what to send next, what the answers mean, and when to give up.
- * control.c gives it the time, the answers and each CAPS, and sends what it writes. No I/O and no clock of its own.
+ * The control loop (etad: control.c, eta-send: main.c) gives it the time, the answers and each CAPS, and sends what it writes. No I/O and no clock of its own.
  * SPDX-License-Identifier: MIT */
-#include "etad.h"
+#include "update.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,7 +11,7 @@
 static void fail(update_run *r, const char *why)
 {
     r->st = UPD_FAILED;
-    strlcpy(r->error, why, sizeof r->error);
+    snprintf(r->error, sizeof r->error, "%s", why);
     free(r->file);
     r->file = NULL;
 }

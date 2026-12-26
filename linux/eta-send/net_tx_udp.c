@@ -5,6 +5,7 @@
 #define __APPLE_USE_RFC_3542   /* macOS: expose IPV6_DONTFRAG */
 #include "net_tx.h"
 #include "eta_proto.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <net/if.h>
@@ -62,6 +63,12 @@ int net_udp_open(net_tx *n, const char *ifname)
     return 0;
 }
 
+void net_udp_close(net_tx *n)
+{
+    if (n->fd >= 0) close(n->fd);
+    n->fd = -1;
+}
+
 int net_udp_send(net_tx *n, const net_addr *dst, const void *buf, size_t len)
 {
     struct sockaddr_in6 to = { .sin6_family = AF_INET6, .sin6_port = htons(dst->port), .sin6_scope_id = dst->scope };
@@ -103,8 +110,43 @@ bool net_wifi(const char *ifname)
     if (fd >= 0) close(fd);
     return w;
 #else
-    char p[64];
+    char p[128];
     snprintf(p, sizeof p, "/sys/class/net/%s/wireless", ifname);
     return !access(p, F_OK);
 #endif
 }
+
+#ifdef __linux__
+static bool sys_net(const char *name, const char *what, char *o, size_t cap)
+{
+    char p[320];
+    snprintf(p, sizeof p, "/sys/class/net/%s/%s", name, what);
+    FILE *f = fopen(p, "r");
+    bool ok = f && fgets(o, (int)cap, f);
+    if (f) fclose(f);
+    if (ok) o[strcspn(o, "\n")] = 0;
+    return ok;
+}
+
+int net_list(net_if *out, int cap)
+{
+    DIR *d = opendir("/sys/class/net");
+    int n = 0;
+    for (struct dirent *e; d && n < cap && (e = readdir(d));) {
+        char p[320], v[32];
+        snprintf(p, sizeof p, "/sys/class/net/%s/device", e->d_name);
+        if (e->d_name[0] == '.' || access(p, F_OK) || !sys_net(e->d_name, "type", v, sizeof v) || strcmp(v, "1")) continue;   /* 1: Ethernet, or Wi-Fi */
+        net_if *i = &out[n++];
+        memset(i, 0, sizeof *i);
+        snprintf(i->name, sizeof i->name, "%.79s", e->d_name);
+        i->wifi = net_wifi(i->name);
+        snprintf(i->label, sizeof i->label, "%s", i->wifi ? "Wi-Fi" : "Ethernet");
+        i->link = sys_net(i->name, "carrier", v, sizeof v) && v[0] == '1';   /* unreadable while it is switched off */
+        i->mtu = sys_net(i->name, "mtu", v, sizeof v) ? (uint32_t)atoi(v) : 0;
+    }
+    if (d) closedir(d);
+    return n;
+}
+#else
+int net_list(net_if *out, int cap) { (void)out; (void)cap; return 0; }   /* on the Mac etad knows them */
+#endif

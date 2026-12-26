@@ -39,6 +39,13 @@ int status_take_autoswitch(void);
 /* `rx pair <id>` (revision 1.8): a waiting sender's DEVICE_ID, 32 hex digits; false if none asked. */
 bool status_take_rx_pair(char out[2 * ETA_DEVID_LEN + 1]);
 
+/* `ahead off|on` (SPEC 10.4): 0, 1; -1 when not asked. */
+int status_take_ahead(void);
+/* `interface <name>|auto`: once; false if none asked. */
+bool status_take_interface(char *out, size_t cap);
+/* Main loop: what was chosen ("auto" or a name) and the interface in use, for `interfaces`. */
+void status_interface(const char *mode, const char *name);
+
 /* Main loop: an `rx output <id> ...` a client asked for (revision 1.10: up to 4, space-separated), once; false if none. */
 bool status_take_rx_output(char *out, size_t cap);
 
