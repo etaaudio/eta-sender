@@ -23,7 +23,9 @@ int net_raw_recv(net_tx *n, uint8_t *b, size_t c, uint8_t m[6]) { (void)n; (void
 int net_udp_open(net_tx *n, const char *i) { (void)n; (void)i; return -1; }
 int net_udp_send(net_tx *n, const net_addr *d, const void *b, size_t len) { (void)n; (void)d; (void)b; (void)len; return 0; }
 int net_udp_recv(net_tx *n, uint8_t *b, size_t c, net_addr *a) { (void)n; (void)b; (void)c; (void)a; return 0; }
-bool net_wifi(const char *i) { (void)i; return false; }
+bool net_wifi(const char *i) { return i && !strncmp(i, "wlan", 4); }
+void net_udp_close(net_tx *n) { n->fd = -1; }
+int net_list(net_if *o, int cap) { (void)o; (void)cap; return 0; }
 int drv_open(void) { return 0; }
 static uint32_t device_rate = 48000;
 drv_format drv_get_format(void) { return (drv_format){ .rate = device_rate, .phys = ETA_PHYS_S16, .known = true, .running = music }; }
@@ -39,6 +41,11 @@ void player_unplayable(const char *w) { (void)w; }
 uint32_t player_read(uint8_t *o, uint32_t f) { (void)o; (void)f; return 0; }
 void player_json(char *o, size_t n) { snprintf(o, n, "null"); }
 bool player_take_started(void) { return false; }
+void player_songs_begin(eta_phys p, uint32_t r) { (void)p; (void)r; }
+void player_songs_heard(uint64_t f, bool u) { (void)f; (void)u; }
+bool player_songs_stop(void) { return false; }
+bool player_songs_jump(void) { return false; }
+void player_songs_over(uint64_t f) { (void)f; }
 static char shown_status[16384], shown_peers[8192];
 const char *status_default_path(void) { return ""; }
 int status_start(const char *p) { (void)p; return 0; }
@@ -46,6 +53,9 @@ void status_publish(const char *a, const char *b, const char *i) { (void)i; snpr
 bool status_take_unpair(void) { return false; }
 uint32_t status_take_cycle(void) { return 0; }
 int status_take_dsd(void) { return -1; }
+int status_take_ahead(void) { return -1; }
+bool status_take_interface(char *o, size_t n) { (void)o; (void)n; return false; }
+void status_interface(const char *m, const char *n) { (void)m; (void)n; }
 uint32_t status_take_rx_buffer(void) { return 0; }
 int status_take_rx_block(void) { return -1; }
 static int mode_asked = -1;

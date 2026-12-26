@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { NET_RAW = 0, NET_UDP = 1 };
@@ -48,7 +49,16 @@ int net_raw_send(net_tx *n, const uint8_t dst[6], const void *buf, size_t len);
 int net_raw_recv(net_tx *n, uint8_t *buf, size_t cap, uint8_t src[6]);
 #endif
 int net_udp_open(net_tx *n, const char *ifname);
+void net_udp_close(net_tx *n);
 bool net_wifi(const char *ifname);   /* is it a Wi-Fi interface? */
+
+/* The computer's own network interfaces, a cable's or Wi-Fi: no loopback, bridges or tunnels. Takes a few ms. */
+typedef struct {
+    char name[80], label[128];   /* what net_tx_open takes; what the user knows it by */
+    bool wifi, link;
+    uint32_t mtu;
+} net_if;
+int net_list(net_if *out, int cap);
 int net_udp_send(net_tx *n, const net_addr *dst, const void *buf, size_t len);
 int net_udp_recv(net_tx *n, uint8_t *buf, size_t cap, net_addr *src);
 
@@ -60,6 +70,13 @@ static inline int net_tx_open(net_tx *n, const char *ifname, int kind)
     if (kind == NET_RAW) return net_raw_open(n, ifname);
 #endif
     return net_udp_open(n, ifname);
+}
+
+static inline void net_tx_close(net_tx *n)
+{
+    net_udp_close(n);   /* a socket or a descriptor, whichever the binding */
+    free(n->rbuf);
+    n->rbuf = NULL;
 }
 
 static inline int net_tx_send(net_tx *n, const net_addr *dst, const void *buf, size_t len)

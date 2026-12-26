@@ -20,6 +20,9 @@ typedef struct { bool known; uint32_t uid, gid; } player_who;
 
 void player_init(void);
 
+/* A whole file, malloc'd, opened as the user who asked; NULL and *err, or over `most` bytes (0: any size). */
+uint8_t *player_read_file(const char *path, const player_who *who, size_t most, size_t *size, const char **err);
+
 /* Status socket thread: a command starting with "play". Writes a one-line JSON reply. */
 void player_command(const char *cmd, const player_who *who, char *reply, size_t cap);
 
@@ -46,5 +49,14 @@ void player_json(char *out, size_t cap);
 /* Main loop: true when the player was told to start (a new `play files`), once. Starting
  * playback is new audio: it takes the receiver from another sender (SPEC 1.7). */
 bool player_take_started(void);
+
+/* Songs sent ahead (SPEC 10.4), main loop. player_read then runs minutes ahead of the DAC; what `player_json` shows and
+ * the commands mean is what the DAC plays, which player_songs_heard says (frames of the stream; unsure: the receiver
+ * hasn't answered for a while). */
+void player_songs_begin(eta_phys phys, uint32_t rate);   /* a stream of them in this format starts with the track due */
+void player_songs_heard(uint64_t frame, bool unsure);
+bool player_songs_stop(void);   /* paused, stopped, or gone elsewhere: close it */
+bool player_songs_jump(void);   /* gone elsewhere: no need to know where the DAC stops */
+void player_songs_over(uint64_t frame);   /* it is closed, and the DAC stopped here: go on from there */
 
 #endif

@@ -1,0 +1,474 @@
+/* linux/eta-send/main.c, player.c and updates.c themselves (Linux and Windows), against a pretend receiver that stores songs
+ * (SPEC 10.4) and takes updates (SPEC 7.5), over a network that loses packets, on a pretend clock. Every frame of the files
+ * holds its own number, so what the DAC plays shows any frame lost, doubled or changed. Also: which network interface.
+ * sh tests/run.sh, on Linux. SPDX-License-Identifier: MIT */
+#define main eta_send_main
+#include "../linux/eta-send/main.c"
+#undef main
+#include "sha-256.h"
+#include <assert.h>
+#include <math.h>
+
+#define RATE 44100u
+static uint64_t T = 1000000000000ull;
+static const uint8_t RX[6] = { 2, 0, 0, 0, 0, 9 };
+static char dir[] = "/tmp/eta-ahead-XXXXXX";
+
+/* ---- the receiver ---- */
+#define PLAYED_MAX (120 * 48000)
+static uint32_t *played;   /* each frame's number, as the DAC got it */
+static uint32_t nplayed, starts[64], nstarts;   /* starts: where in it each stream begins */
+static struct {
+    bool on, link, streaming, ahead, running, closed_known;
+    uint16_t epoch, gen;
+    uint64_t store, at, last, status, back, grant;
+    double due;
+    uint32_t rate;
+    eta_ahead a;
+    uint32_t *ring;
+    int opens, aheads, takeovers;
+    char ver[32];
+    bool begun, kept, reverts;
+    uint32_t place;
+    uint64_t wrote;
+    const char *there, *too;   /* the interface it is on; another one it is on as well */
+} R = { .on = true, .link = true, .epoch = 9, .store = 1ull << 30, .ver = "1.2.4", .there = "eth0" };
+static int loss;
+static struct { uint8_t b[2000]; int n, via; uint64_t at; } net[256];
+static int nnet, via;   /* via: the socket it heard last, which it answers */
+enum { LEN = 60000, RING = 60 * 48000 };
+static uint8_t file[ETA_UPD_HDR + LEN], got[LEN];
+
+static bool lost(void) { return !R.link || (loss && random() % 100 < loss); }
+static void out(uint8_t *b)
+{
+    int n = eta_ctrl_finish(b);
+    if (lost()) return;
+    if (nnet == 256) memmove(net, net + 1, (size_t)--nnet * sizeof net[0]);   /* nobody listens there any more */
+    memcpy(net[nnet].b, b, (size_t)n);
+    net[nnet].n = n;
+    net[nnet].via = via;
+    net[nnet++].at = T + MS;
+}
+static void tell(bool caps)
+{
+    uint8_t b[1500], v = ETA_VERSION, id[ETA_DEVID_LEN], f[10] = { ETA_FMT_S16_LE }, x[24] = { 0 }, st = R.streaming ? ETA_ST_STREAMING : ETA_ST_IDLE, run = R.running;
+    char sys[64];
+    memset(id, 0xb1, sizeof id);
+    eta_put32(f + 1, RATE);
+    f[5] = ETA_FMT_S16_LE;
+    eta_put32(f + 6, 48000);
+    eta_ctrl_begin(b, sizeof b, caps ? ETA_T_CAPS : ETA_T_STATUS, R.epoch);
+#define TLV(t, p, n) assert(eta_ctrl_add_tlv(b, sizeof b, t, p, n) >= 0)
+    TLV(ETA_TAG_STATE, &st, 1);
+    if (caps) {
+        eta_put16(x, 1500);
+        TLV(ETA_TAG_VERSIONS, &v, 1); TLV(ETA_TAG_NAME, "Shelf", 5); TLV(ETA_TAG_FORMATS, f, 10); TLV(ETA_TAG_MAX_PACKET, x, 2); TLV(ETA_TAG_DEVICE_ID, id, sizeof id);
+        TLV(ETA_TAG_SYSTEM, sys, (uint8_t)snprintf(sys, sizeof sys, "beta-os %s", R.ver));
+        eta_put64(x, R.store);
+        if (R.store) TLV(ETA_TAG_AHEAD_BYTES, x, 8);
+    } else {
+        TLV(ETA_TAG_OUTPUT_RUNNING, &run, 1);
+        if (R.streaming || R.closed_known) {
+            eta_put16(x, R.gen); TLV(ETA_TAG_GENERATION, x, 2);
+            eta_put64(x, R.at); TLV(ETA_TAG_PLAYED_POS, x, 8);
+        }
+        if (R.streaming) {
+            memset(x, 0, sizeof x);
+            TLV(ETA_TAG_COUNTERS, x, 24); TLV(ETA_TAG_OUTPUT_DELAY, x, 4); TLV(ETA_TAG_RING_LEVEL, x, 4);
+            eta_put64(x, eta_ahead_arrived_to(&R.a));
+            if (R.ahead) TLV(ETA_TAG_ARRIVED_TO, x, 8);
+        }
+    }
+    out(b);
+    if (!caps && R.streaming && R.ahead && R.a.n) {
+        eta_ctrl_begin(b, sizeof b, ETA_T_NACK, R.epoch);
+        eta_put16(x, R.gen); TLV(ETA_TAG_GENERATION, x, 2);
+        assert(!eta_ahead_nack(&R.a, b, sizeof b));
+        out(b);
+    }
+}
+static void update_state(int st, int why)
+{
+    uint8_t b[64], r[2] = { (uint8_t)st, (uint8_t)why }, p[4];
+    eta_ctrl_begin(b, sizeof b, ETA_T_UPDATE_STATE, R.epoch);
+    TLV(ETA_TAG_UPDATE_RESULT, r, 2);
+    eta_put32(p, R.place);
+    if (st == ETA_UPD_RECEIVING) TLV(ETA_TAG_UPDATE_PLACE, p, 4);
+    out(b);
+}
+static void take_update(const uint8_t *b, size_t len, const eta_tlv_index *x)
+{
+    uint8_t d[1500];
+    int n;
+    switch (x->v[ETA_TAG_UPDATE_STEP][0]) {
+    case ETA_UPD_BEGIN:
+        if (R.streaming) { update_state(ETA_UPD_REFUSED, ETA_UPD_EBUSY); break; }
+        R.begun = true;
+        update_state(ETA_UPD_RECEIVING, 0);
+        break;
+    case ETA_UPD_PIECE:
+        n = eta_tlv_join(b, len, ETA_TAG_UPDATE_DATA, d, sizeof d);
+        assert(R.begun && n > 0);
+        if (eta_get32(x->v[ETA_TAG_UPDATE_PLACE]) == R.place && R.place + (uint32_t)n <= LEN) { memcpy(got + R.place, d, (size_t)n); R.place += (uint32_t)n; }
+        update_state(ETA_UPD_RECEIVING, 0);
+        break;
+    case ETA_UPD_END:
+        if (!R.wrote) R.wrote = T + 3000 * MS;
+        if (T < R.wrote) { update_state(ETA_UPD_WRITING, 0); break; }
+        update_state(ETA_UPD_WRITTEN, 0);
+        if (!R.reverts) strcpy(R.ver, "1.3.0");
+        R.on = false;
+        R.back = T + 20000 * MS;
+        R.epoch += 7;
+        break;
+    case ETA_UPD_KEEP:
+        assert(!strcmp(R.ver, "1.3.0"));
+        R.kept = true;
+        update_state(ETA_UPD_KEPT, 0);
+    }
+}
+static void arrives(const uint8_t *b, size_t len)
+{
+    eta_ctrl_hdr h;
+    eta_tlv_index x;
+    uint8_t o[64], p[4];
+    if (!R.on || lost()) return;
+    if (b[3] == ETA_T_AUDIO) {
+        eta_audio_hdr a;
+        assert(!eta_audio_hdr_read(b, len, &a));
+        if (!R.streaming || a.generation != R.gen || a.pos + a.frames > R.at + (R.ahead ? R.grant : RING)) { assert(!R.streaming || a.generation != R.gen); return; }
+        if (R.ahead && eta_ahead_add(&R.a, a.pos, a.pos + a.frames) <= 0) return;
+        for (uint32_t i = 0; i < a.frames; i++) R.ring[(a.pos + i) % RING] = eta_get32(b + ETA_AUDIO_HDR + 4 * i);
+        if (!R.ahead && a.pos + a.frames > R.a.hi) R.a.hi = a.pos + a.frames;
+        return;
+    }
+    if (eta_ctrl_hdr_read(b, len, &h) || eta_tlv_index_build(b, len, &x) < 0) return;
+    switch (h.type) {
+    case ETA_T_HELLO: tell(true); break;
+    case ETA_T_CLOSE:
+        if (R.streaming && eta_get16(x.v[ETA_TAG_GENERATION]) == R.gen) { R.streaming = R.running = false; R.closed_known = true; }
+        tell(false);
+        break;
+    case ETA_T_PROBE:
+        eta_ctrl_begin(o, sizeof o, ETA_T_PROBE_OK, R.epoch);
+        eta_ctrl_add_tlv(o, sizeof o, ETA_TAG_PROBE_SIZE, x.v[ETA_TAG_PROBE_SIZE], 2);
+        out(o);
+        break;
+    case ETA_T_OPEN:
+        assert(!R.begun);
+        if (!R.streaming || eta_get16(x.v[ETA_TAG_GENERATION]) != R.gen) {
+            R.gen = eta_get16(x.v[ETA_TAG_GENERATION]);
+            R.rate = eta_get32(x.v[ETA_TAG_RATE]);
+            R.streaming = true;
+            R.running = false;
+            R.at = 0;
+            R.due = 0;
+            R.last = T;
+            eta_ahead_reset(&R.a);
+            R.ahead = R.store && x.n[ETA_TAG_AHEAD_FRAMES] == 4;
+            R.grant = RING;
+            if (nstarts < 64) starts[nstarts++] = nplayed;
+            R.opens++;
+            R.aheads += R.ahead;
+        }
+        eta_ctrl_begin(o, sizeof o, ETA_T_OPEN_OK, R.epoch);
+        eta_ctrl_add_tlv(o, sizeof o, ETA_TAG_GENERATION, x.v[ETA_TAG_GENERATION], 2);
+        eta_put32(p, (uint32_t)R.grant);
+        if (R.ahead) eta_ctrl_add_tlv(o, sizeof o, ETA_TAG_AHEAD_FRAMES, p, 4);
+        out(o);
+        break;
+    case ETA_T_UPDATE: take_update(b, len, &x);
+    }
+}
+static void receiver(void)
+{
+    if (!R.on && R.back && T >= R.back) { R.on = true; R.back = 0; R.begun = false; R.status = T; tell(false); }
+    if (!R.on) return;
+    if (R.streaming) {
+        uint64_t to = R.ahead ? eta_ahead_arrived_to(&R.a) : R.a.hi;
+        if (!R.running && to > R.rate / 20) R.running = true;
+        if (R.running) R.due += (double)(T - R.last) * R.rate / 1e9;
+        for (; R.due >= 1; R.due--) {
+            if (R.at >= to) { R.due = 0; break; }
+            assert(nplayed < PLAYED_MAX);
+            played[nplayed++] = R.ring[R.at++ % RING];
+        }
+        if (R.ahead) eta_ahead_pass(&R.a, R.at);
+    }
+    R.last = T;
+    if (T >= R.status) { tell(false); R.status = T + 100 * MS; }
+}
+
+/* ---- what main.c asks for ---- */
+static char ifname[80] = "eth0";
+static struct { const char *name; bool wifi, link; } ifs[3] = { { "eth0", false, true }, { "eth1", false, false }, { "wlan0", true, true } };
+static bool open_fails;
+int net_raw_open(net_tx *n, const char *i)
+{
+    if (open_fails) return -1;
+    n->kind = NET_RAW;
+    n->mtu = n->max_packet = 1500;
+    n->fd = i[0] == 'w' ? 102 : i[3] == '1' ? 101 : 100;
+    snprintf(ifname, sizeof ifname, "%s", i);
+    return 0;
+}
+static const char *if_of(const net_tx *n) { return n->fd == 102 ? "wlan0" : n->fd == 101 ? "eth1" : "eth0"; }
+static bool at_it(const net_tx *n) { return !strcmp(if_of(n), R.there) || (R.too && !strcmp(if_of(n), R.too)); }
+int net_raw_send(net_tx *n, const uint8_t d[6], const void *b, size_t len) { (void)d; if (at_it(n)) { via = n->fd; arrives(b, len); } return 0; }
+int net_raw_recv(net_tx *n, uint8_t *b, size_t c, uint8_t m[6])
+{
+    if (!at_it(n)) return 0;
+    for (int i = 0; i < nnet; i++) {
+        if (net[i].at > T || net[i].via != n->fd) continue;
+        int len = net[i].n;
+        assert((size_t)len <= c);
+        memcpy(b, net[i].b, (size_t)len);
+        memcpy(m, RX, 6);
+        memmove(&net[i], &net[i + 1], (size_t)(--nnet - i) * sizeof net[0]);
+        return len;
+    }
+    return 0;
+}
+int net_udp_open(net_tx *n, const char *i) { (void)n; (void)i; return -1; }
+int net_udp_send(net_tx *n, const net_addr *d, const void *b, size_t len) { (void)n; (void)d; (void)b; (void)len; return 0; }
+int net_udp_recv(net_tx *n, uint8_t *b, size_t c, net_addr *a) { (void)n; (void)b; (void)c; (void)a; return 0; }
+void net_udp_close(net_tx *n) { n->fd = -1; }
+bool net_wifi(const char *i) { return i[0] == 'w'; }
+int net_list(net_if *o, int cap)
+{
+    assert(cap >= 3);
+    memset(o, 0, 3 * sizeof *o);
+    for (int i = 0; i < 3; i++) { strcpy(o[i].name, ifs[i].name); o[i].wifi = ifs[i].wifi; o[i].link = ifs[i].link; }
+    return 3;
+}
+int drv_open(void) { return 0; }
+drv_format drv_get_format(void) { return (drv_format){ 0 }; }
+void drv_read(eta_format w, uint8_t *o, uint32_t f, uint32_t owed) { (void)w; (void)o; (void)f; (void)owed; }
+void drv_set_ppb(int64_t p) { (void)p; }
+drv_stats drv_get_stats(void) { return (drv_stats){ 0 }; }
+static char shown_status[16384], if_mode[80];
+static int ahead_req = -1;
+static char if_req[80];
+const char *status_default_path(void) { return ""; }
+int status_start(const char *p) { (void)p; return 0; }
+void status_publish(const char *a, const char *b, const char *i) { (void)b; (void)i; snprintf(shown_status, sizeof shown_status, "%s", a); }
+bool status_take_unpair(void) { return false; }
+uint32_t status_take_cycle(void) { return 0; }
+int status_take_dsd(void) { return -1; }
+uint32_t status_take_rx_buffer(void) { return 0; }
+int status_take_rx_block(void) { return -1; }
+int status_take_mode(void) { return -1; }
+int status_take_autoswitch(void) { return -1; }
+int status_take_ahead(void) { int v = ahead_req; ahead_req = -1; return v; }
+bool status_take_interface(char *o, size_t n) { bool any = if_req[0]; if (any) snprintf(o, n, "%s", if_req); if_req[0] = 0; return any; }
+void status_interface(const char *m, const char *n) { (void)n; snprintf(if_mode, sizeof if_mode, "%s", m); }
+bool status_take_rx_pair(char o[2 * ETA_DEVID_LEN + 1]) { (void)o; return false; }
+bool status_take_rx_output(char *o, size_t n) { (void)o; (void)n; return false; }
+bool status_take_group(char *o, size_t n) { (void)o; (void)n; return false; }
+
+/* ---- driving it ---- */
+static bool loading(void) { eta_phys p; uint32_t r; char j[1200]; if (player_want(&p, &r)) return false; player_json(j, sizeof j); return strstr(j, "\"loading\""); }
+static void run(double sec)
+{
+    for (int k = 0; k < (int)(sec * 500); k++) {   /* 2 ms: a stream sent ahead has its round every other time */
+        T += 2 * MS;
+        uint8_t b[2000];
+        net_addr a;
+        int n;
+        if (songs_streaming()) { if (k & 1) songs_send(T); }
+        else if (s.streaming) send_cycle(T);
+        while ((n = net_tx_recv(&s.net, b, sizeof b, &a)) > 0) on_packet(b, n, &a, T);
+        timers(T);
+        receiver();
+        for (int w = 0; w < 1000 && loading(); w++) usleep(1000);   /* the loader is a real thread: this clock waits for it */
+    }
+}
+static double shown_pos(void) { const char *p = strstr(shown_status, "\"position_s\":"); return p ? atof(p + 13) : -1; }
+static int track(void) { const char *p = strstr(shown_status, "\"index\":"); return p ? atoi(p + 8) : -1; }
+static bool says(const char *x) { return strstr(shown_status, x); }
+static void cmd(const char *c) { player_who w = { 0 }; char o[300]; player_command(c, &w, o, sizeof o); if (!strstr(o, "\"ok\":true")) { printf("%s: %s\n", c, o); abort(); } usleep(50000); }
+static void must(bool ok, const char *what) { if (!ok) { printf("FAIL %s\n%s\nplayed %u, streams %d\n", what, shown_status, nplayed, R.opens); exit(1); } printf("     %s\n", what); }
+/* A frame's number: which file, and where in it */
+static uint32_t num(int f, uint32_t i) { return ((uint32_t)f + 1) << 26 | i; }
+static bool counts(uint32_t from, uint32_t to)   /* played[from..to] is one unbroken run */
+{
+    for (uint32_t i = from + 1; i < to; i++) if (played[i] != played[i - 1] + 1) { printf("     at %u: %08x after %08x\n", i, played[i], played[i - 1]); return false; }
+    return to > from;
+}
+static char files[3][64];
+static void wav(int f, uint32_t rate, uint32_t frames)
+{
+    uint8_t h[44] = "RIFF\0\0\0\0WAVEfmt ", v[4];
+    snprintf(files[f], sizeof files[f], "%s/%d.wav", dir, f);
+    FILE *o = fopen(files[f], "wb");
+    eta_put32(h + 4, 36 + frames * 4); eta_put32(h + 16, 16); eta_put16(h + 20, 1); eta_put16(h + 22, 2); eta_put32(h + 24, rate);
+    eta_put32(h + 28, rate * 4); eta_put16(h + 32, 4); eta_put16(h + 34, 16); memcpy(h + 36, "data", 4); eta_put32(h + 40, frames * 4);
+    fwrite(h, 1, 44, o);
+    for (uint32_t i = 0; i < frames; i++) { eta_put32(v, num(f, i)); fwrite(v, 1, 4, o); }
+    fclose(o);
+}
+static void play(int a, int b)
+{
+    char c[200];
+    int n = snprintf(c, sizeof c, "play files 0\t%s", files[a]);
+    if (b >= 0) snprintf(c + n, sizeof c - (size_t)n, "\t%s", files[b]);
+    nplayed = nstarts = 0;
+    R.opens = R.aheads = 0;
+    cmd(c);
+}
+static uint8_t *update_file(void)
+{
+    uint8_t *f = malloc(sizeof file);
+    memcpy(f, file, sizeof file);
+    return f;
+}
+static void ask_update(void)
+{
+    char p[80], c[120], o[300];
+    player_who w = { 0 };
+    snprintf(p, sizeof p, "%s/x.update", dir);
+    FILE *f = fopen(p, "wb");
+    uint8_t *b = update_file();
+    fwrite(b, 1, sizeof file, f);
+    fclose(f);
+    free(b);
+    snprintf(c, sizeof c, "rx update-check %s", p);
+    updates_command(c, &w, o, sizeof o);
+    assert(strstr(o, "\"version\":\"1.3.0\""));
+    snprintf(c, sizeof c, "rx update %s", p);
+    updates_command(c, &w, o, sizeof o);
+    if (!strstr(o, "\"ok\":true")) { puts(o); abort(); }
+    updates_command(c, &w, o, sizeof o);
+    assert(strstr(o, "already running") && updates_running());
+}
+
+int main(void)
+{
+    if (!mkdtemp(dir)) return 1;
+    char d[80];
+    snprintf(d, sizeof d, "%s/eta", dir);
+    mkdir(d, 0700);
+    setenv("XDG_STATE_HOME", dir, 1);
+    snprintf(d, sizeof d, "%s/log", dir);
+    if (!freopen(d, "w", stderr)) return 1;
+    played = malloc(PLAYED_MAX * sizeof *played);
+    R.ring = calloc(RING, 4);
+    wav(0, RATE, 6 * RATE);
+    wav(1, RATE, 40 * RATE);
+    wav(2, 48000, 5 * 48000);
+    cfg.player_only = true;
+    cfg.iface = iface_given = "eth0";
+    cfg.fmt = ETA_FMT_S16_LE;
+    cfg.rate = RATE;
+    cfg.cycle_us = cfg.cycle_set = 2000;
+    s.bpf = 4;
+    s.epoch = 7;
+    s.next_gen = 100;
+    s.leader = s.on_wifi = -1;
+    assert(!net_tx_open(&s.net, "eth0", NET_RAW));
+    player_init();
+    updates_init();
+    run(2);
+
+    puts("songs sent ahead");
+    ahead_req = 1; run(.5);
+    must(says("\"ahead\":true,\"ahead_can\":true,\"ahead_why\":null"), "it can, and says so");
+    play(0, 1); run(4);
+    must(R.aheads == 1 && says("\"state\":\"playing\"") && track() == 0 && shown_pos() < 4.5 && songs_stored_s(&s.songs, T) > 7, "the second song is stored while the first is heard");
+    run(5);
+    must(track() == 1 && counts(0, 6 * RATE) && counts(6 * RATE, nplayed) && played[0] == num(0, 0) && played[6 * RATE] == num(1, 0), "one song follows the other without a gap");
+    cmd("play pause"); run(1);
+    uint32_t at = nplayed;
+    double pos = shown_pos();
+    must(!R.streaming && says("\"state\":\"paused\"") && track() == 1 && fabs(pos - (at - 6.0 * RATE) / RATE) < .06, "pause: it stops, and shows where");
+    run(2); must(nplayed == at && shown_pos() == pos, "it stays there");
+    cmd("play resume"); run(2);
+    must(nplayed > at && counts(6 * RATE, nplayed), "it goes on at the very next frame");
+    loss = 20; run(5); loss = 0;
+    must(counts(6 * RATE, nplayed), "a network that loses every fifth packet isn't heard");
+    at = nplayed;
+    R.link = false; run(6);
+    must(nplayed - at > 5 * RATE && R.opens == 2 && shown_pos() > 12, "nor six seconds without a network");
+    cmd("play pause"); run(2);
+    must(says("\"state\":\"pausing\"") && R.streaming, "paused meanwhile: it says that the receiver doesn't know yet");
+    R.link = true; run(2);
+    must(!R.streaming && says("\"state\":\"paused\"") && counts(6 * RATE, nplayed), "it hears of it once the network is back");
+    cmd("play resume"); run(2);
+    must(counts(6 * RATE, nplayed) && shown_pos() > 14, "and goes on where the DAC stopped");
+    cmd("play seek 30"); run(2);
+    must(played[starts[nstarts - 1]] == num(1, 30 * RATE) && counts(starts[nstarts - 1], nplayed) && shown_pos() >= 30, "seek");
+    cmd("play prev"); run(1);
+    cmd("play prev"); run(2);
+    must(track() == 0 && played[starts[nstarts - 1]] == num(0, 0), "back to the song before");
+    cmd("play next"); run(1);
+    must(track() == 1 && played[starts[nstarts - 1]] == num(1, 0), "and to the next");
+    at = nplayed;
+    ahead_req = 0; run(2);
+    must(!R.ahead && R.streaming && shown_pos() > 1 && played[starts[nstarts - 1]] == played[starts[nstarts - 1] - 1] + 1 && !s.songs.ring, "turned off: it goes on live, at the next frame");
+    ahead_req = 1; run(2);
+    must(R.ahead && counts(starts[nstarts - 1], nplayed), "and on again");
+    R.streaming = R.running = false; R.closed_known = false; R.epoch++; R.store = 0; run(3);
+    must(R.streaming && !R.ahead && says("the receiver can't store songs"), "a receiver that can't store: it plays live");
+    R.store = 1ull << 30; cmd("play stop"); run(2);
+    must(!R.streaming && says("\"player\":null"), "stop");
+    R.epoch++; run(1);
+    play(0, 2); run(9);
+    must(R.opens == 2 && R.rate == 48000 && counts(0, 6 * RATE) && starts[1] == 6 * RATE && played[6 * RATE] == num(2, 0), "a song at another rate waits until the first has been heard");
+    run(6);
+    must(says("\"player\":null") && !R.streaming && nplayed == 6 * RATE + 5 * 48000 && counts(6 * RATE, nplayed), "the end: every frame was heard");
+
+    puts("an update to the receiver");
+    eta_update u = { 0 };
+    for (int i = 0; i < LEN; i++) file[ETA_UPD_HDR + i] = (uint8_t)random();
+    strcpy(u.system, "beta-os"); strcpy(u.board, "pi4"); strcpy(u.version, "1.3.0");
+    u.length = LEN;
+    calc_sha_256(u.sha256, file + ETA_UPD_HDR, LEN);
+    assert(!eta_update_write(file, &u));
+    play(1, -1); run(2);
+    must(says("\"rx_system\":\"beta-os\",\"rx_version\":\"1.2.4\",\"update\":null"), "which version it runs");
+    loss = 10;
+    ask_update(); run(6);
+    must(!R.streaming && says("\"update\":{\"state\":\"") && says("\"player\":null") && !memcmp(got, file + ETA_UPD_HDR, LEN), "the music stops, and the file arrives whole over a bad network");
+    run(10); must(says("\"state\":\"restarting\""), "it restarts, and nobody takes its place");
+    run(20); must(says("\"state\":\"done\"") && R.kept && says("\"rx_version\":\"1.3.0\"") && !updates_running(), "the new version is kept");
+    loss = 0;
+    strcpy(R.ver, "1.2.4"); R.epoch++; R.place = 0; R.wrote = 0; R.reverts = true; run(2);
+    ask_update(); run(40);
+    must(says("\"state\":\"failed\"") && says("went back to the old one") && !updates_running(), "one that doesn't work is reported");
+    play(0, -1); run(2); must(R.streaming, "and music plays again");
+    cmd("play stop"); run(1);
+
+    puts("which network");
+    strcpy(if_req, "wlan0"); run(1);
+    must(!strcmp(cfg.iface, "wlan0") && !strcmp(if_mode, "wlan0") && !answers(&g[0]), "another one, at once");
+    R.there = "wlan0"; run(3);
+    must(answers(&g[0]) && s.wifi, "the receiver is found there");
+    char c[80];
+    cfg.iface = "eth0"; must(saved_interface(c) && !strcmp(c, "wlan0"), "it is kept...");
+    cfg.iface = "eth1"; must(!saved_interface(c) || strcmp(c, "wlan0"), "...until ETA is set up for another");
+    cfg.iface = "wlan0";
+    strcpy(if_req, "auto"); run(15);
+    must(!strcmp(cfg.iface, "wlan0") && !strcmp(if_mode, "auto") && says("\"interface_mode\":\"auto\""), "automatic: it stays where the receiver answers");
+    ahead_req = 0; play(1, -1); run(3);
+    R.there = "eth0"; run(20);
+    must(!strcmp(cfg.iface, "eth0") && R.streaming && !s.wifi, "the receiver moves to the cable: the music follows");
+    ifs[1].link = true; R.there = "eth1"; run(25);
+    must(!strcmp(cfg.iface, "eth1") && R.streaming, "to another one");
+    cmd("play stop"); run(1);
+    R.there = "wlan0"; ifs[0].link = ifs[1].link = false; run(12);
+    must(!strcmp(cfg.iface, "wlan0") && answers(&g[0]), "no cable: Wi-Fi");
+    ifs[0].link = true; run(15);
+    must(!strcmp(cfg.iface, "wlan0"), "a cable without the receiver: it stays on Wi-Fi");
+    R.too = "eth0"; play(1, -1); run(15);
+    must(!strcmp(cfg.iface, "wlan0"), "the receiver is on the cable too: not while music plays");
+    cmd("play stop"); run(15);
+    must(!strcmp(cfg.iface, "eth0") && answers(&g[0]), "then it goes back to the cable");
+    strcpy(if_req, "wlan0"); run(2);
+    open_fails = true; strcpy(if_req, "eth0"); run(1);
+    must(!strcmp(cfg.iface, "wlan0") && says("can't use the network interface eth0") && answers(&g[0]), "one that can't be opened changes nothing");
+    puts("ok   test_ahead_send");
+    char rm[64];
+    snprintf(rm, sizeof rm, "rm -rf %s", dir);
+    return system(rm) != 0;
+}
