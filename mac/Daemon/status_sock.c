@@ -105,6 +105,9 @@ static char *reply_for(char *cmd)
         if (control_rx_pair(cmd + 8, &err) == 0) return strdup("{\"ok\":true}\n");
     } else if (!strncmp(cmd, "cycle ", 6)) {   /* SPEC 1.6: the send cycle */
         if (control_set_cycle((uint32_t)strtoul(cmd + 6, NULL, 10), &err) == 0) return strdup("{\"ok\":true}\n");
+    } else if (!strcmp(cmd, "ahead on") || !strcmp(cmd, "ahead off")) {   /* songs sent ahead (SPEC 10.4) */
+        if (control_set_ahead(cmd[7] == 'n') == 0) return strdup("{\"ok\":true}\n");
+        err = "could not save the setting";
     } else if (!strcmp(cmd, "group") || !strncmp(cmd, "group ", 6)) {   /* revision 1.9: the receivers to play to; bare: one */
         if (control_set_group(cmd[5] ? cmd + 6 : "", &err) == 0) return strdup("{\"ok\":true}\n");
     } else if (!strncmp(cmd, "sender ", 7)) {   /* priority, normal or standby */

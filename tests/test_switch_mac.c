@@ -29,6 +29,8 @@ void stream_publish(const stream_params *p) { silent = p->hold; atomic_store(&W.
 bool play_active(void) { return music; }
 bool play_ready(void) { return music; }
 bool play_paused(void) { return false; }
+bool play_whole(void) { return false; }
+void play_again(void) {}
 void play_stop(void) {}
 void play_info(play_status *o) { memset(o, 0, sizeof *o); }
 

@@ -3,7 +3,7 @@
  * Threads:
  *   sender  (time-constraint)  sender.c: the 500 us cycle; reads the shm ring
  *   control (serial dispatch)  control.c: state machine, packets in, timers, XPC work
- *   source  (normal)           source_test.c: only while `eta play` feeds the ring
+ *   source  (normal)           source_test.c: only while `eta play` feeds the ring, or sends whole songs ahead (ahead.c)
  * Control -> sender: stream params under a sequence counter (W.sp_seq).
  * Sender -> control: atomics (sent_wire_pos, counters). */
 #ifndef ETAD_H
@@ -184,6 +184,7 @@ typedef struct {
     /* control -> sender */
     _Atomic uint32_t sp_seq;
     stream_params sp;
+    _Atomic uint32_t open_fmt;        /* the format epoch the stream was opened for; before link_state says STREAMING */
     /* sender -> control */
     _Atomic uint64_t sent_wire_pos;   /* wire position just past the last frame sent */
     _Atomic uint64_t sent_ns;         /* when they left, on etad_now_ns's clock */
@@ -202,6 +203,27 @@ void sender_cycle(uint64_t now_ticks);         /* one cycle; tests call it with 
 void sender_start(void);                       /* the real thread */
 uint64_t etad_ns_to_ticks(uint64_t ns);
 uint64_t etad_now_ns(void);
+
+/* ---- ahead.c: songs sent ahead (SPEC 10.4) ---- */
+#define AHEAD_LAST UINT64_MAX
+/* control: OPEN_OK granted it; a report; the missing list; the stream is over: the DAC stopped there (AHEAD_LAST: where it was last heard of) */
+void ahead_open(const stream_params *p, uint32_t grant, uint64_t now);
+void ahead_none(void);                         /* a stream of the other kind */
+void ahead_status(uint64_t played, uint64_t arrived, bool running, uint64_t now);
+void ahead_nack(const uint8_t *v, int len, uint64_t now);
+void ahead_over(uint64_t played);
+uint64_t ahead_until(void);                    /* without an answer: when it must have ended */
+bool ahead_on(void);                           /* the last stream opened was one, over or not */
+bool ahead_is_over(uint64_t *played);
+uint16_t ahead_gen(void);
+uint64_t ahead_heard(uint64_t now);            /* the frame the DAC plays now */
+double ahead_stored_s(uint64_t now);           /* seconds the receiver has stored */
+/* the play thread */
+uint32_t ahead_room(void);
+bool ahead_put(const uint8_t *in, uint32_t frames);
+bool ahead_send(uint64_t now);
+bool ahead_played_out(void);
+void ahead_free(void);
 
 /* ---- caps.c ---- */
 /* Physical formats to advertise for a receiver's CAPS: every (phys, rate) the
@@ -236,6 +258,7 @@ extern _Atomic int sender_pace;   /* sender.c's thread: the `sender` mode, set b
 int control_set_sender_mode(const char *name, const char **err);   /* `sender priority|normal|standby` */
 int control_set_autoswitch(const char *how, const char **err);     /* `autoswitch on|off` (SPEC 11.5) */
 int  control_set_cycle(uint32_t us, const char **err);   /* SPEC 1.6; persisted; restarts a running stream */
+int  control_set_ahead(bool on);               /* `ahead on|off`: songs sent ahead (SPEC 10.4); persisted; 0 or -errno (saving) */
 /* SPEC 7.4: ask the paired receiver for a buffer level (0 = leave it) and/or a device (NULL = leave it). */
 int  control_rx_set(uint32_t buffer_us, const char *output_id, const char **err);
 int  control_rx_block(uint32_t us, const char **err);   /* revision 1.13: SET BLOCK_US; 0 = automatic */
@@ -290,6 +313,7 @@ typedef struct {
 } play_req;
 typedef struct {
     bool active, paused;
+    bool pausing;                          /* asked for, but the receiver doesn't answer and plays on (SPEC 10.4) */
     char name[128];
     int index, count;
     uint32_t phys, rate;
@@ -307,6 +331,8 @@ void play_seek(double s);                  /* to s seconds into the current trac
 bool play_active(void);
 bool play_ready(void);    /* eta play has published its format (control may open a stream) */
 bool play_paused(void);
+bool play_whole(void);    /* a file whose stream hasn't begun: it may be sent ahead (SPEC 10.4) */
+void play_again(void);    /* a new stream, at the place that is heard */
 const char *play_name(void);
 void play_info(play_status *o);
 

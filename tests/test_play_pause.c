@@ -33,6 +33,7 @@ static void open_stream(void)
     stream_params p = { .live = true, .epoch = ++epoch, .gen = 7, .rate = RATE_, .phys = ETA_SHM_PHYS_S16, .wire = ETA_FMT_S32_LE, .bpf_phys = 4,
                         .bpf_wire = 8, .ppc = eta_packets_per_cycle(RATE_, 8, (uint16_t)pay, 4000), .cap_frames = pay / 8, .cycle_us = 4000 };
     stream_publish(&p);
+    atomic_store(&W.open_fmt, atomic_load(&W.shm->format_epoch));
     atomic_store(&W.shm->link_state, ETA_LINK_STREAMING);
 }
 

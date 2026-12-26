@@ -21,6 +21,7 @@ static void usage(void)
         "       eta interface <name|auto>        (choose the path to the receiver; Wi-Fi is experimental)\n"
         "       eta failover on|off               (with interface auto: switch to another wired path if this one dies)\n"
         "       eta dsd auto|native|dop           (DSD files, beta: native DSD, DoP, or auto: native if the DAC takes it, else DoP)\n"
+        "       eta ahead <on|off>                (send whole songs ahead; the receiver stores them)\n"
         "       eta cycle <us>                    (send cycle 125..4000 us, default 500: longer = fewer, bigger packets)\n"
         "       eta autoswitch on|off             (play to another receiver when yours is gone; default on)\n"
         "       eta rx output                     (the receiver's DACs; * in use, L the leader)\n"
@@ -409,6 +410,15 @@ int main(int argc, char **argv)
         if (print_reply_error(j)) return 1;
         free(j);
         printf("send cycle %s us (a playing stream restarts at it)\n", argv[2]);
+        return 0;
+    }
+    if (!strcmp(cmd, "ahead") && argc == 3) {   /* SPEC 10.4 */
+        char c[32];
+        snprintf(c, sizeof c, "ahead %s", argv[2]);
+        char *j = sock_cmd(c);
+        if (print_reply_error(j)) return 1;
+        free(j);
+        printf("%s\n", !strcmp(argv[2], "on") ? "whole songs are sent ahead, if the receiver can store them" : "songs are sent as they play");
         return 0;
     }
     if (!strcmp(cmd, "pause") || !strcmp(cmd, "resume") || !strcmp(cmd, "next") || !strcmp(cmd, "prev") ||
