@@ -19,16 +19,17 @@ struct EtaPanel: View {
     /// The mode picked, until the receiver holds it: etad refuses a buffer under two sends, so what makes room goes first. Given up after 8 s.
     @State private var want: Want?
 
-    static let cycles: [(Int, String)] = [(125, "125 µs: for buffers under 1 ms"), (250, "250 µs: steadiest wired"), (500, "500 µs: default"), (1000, "1 ms"),
+    static let cycles: [(Int, String)] = [(125, "125 µs: for small buffers"), (250, "250 µs: steadiest wired"), (500, "500 µs: default"), (1000, "1 ms"),
                                           (2000, "2 ms: lighter load"), (3000, "3 ms"), (4000, "4 ms: Wi-Fi")]
     /// us; those the receiver can't do are left out: under 10 ms they show only when the receiver offers them (eta-tui's BUFFERS)
-    static let buffers: [(Int, String)] = [(350, "0.35 ms: may click"), (400, "0.4 ms: may click"), (500, "0.5 ms: may click"), (750, "0.75 ms: may click"), (1_000, "1 ms: may click"),
-                                           (1_500, "1.5 ms: may click"), (2_000, "2 ms: may click"),
-                                           (3_000, "3 ms: may click"), (5_000, "5 ms: may click"), (6_000, "6 ms: may click"),
+    static let buffers: [(Int, String)] = [(1_500, "1.5 ms: may click"), (2_000, "2 ms: may click"),
+                                           (3_000, "3 ms: may click"), (4_000, "4 ms: may click"), (5_000, "5 ms: may click"), (6_000, "6 ms: may click"),
                                            (10_000, "10 ms: real-time kernel"), (12_000, "12 ms"), (20_000, "20 ms"),
                                            (24_000, "24 ms"), (30_000, "30 ms: quiet wired"), (48_000, "48 ms"),
                                            (50_000, "50 ms: default"), (96_000, "96 ms"), (100_000, "100 ms: busy network"), (150_000, "150 ms"),
                                            (200_000, "200 ms: Wi-Fi"), (300_000, "300 ms: weak Wi-Fi"), (500_000, "500 ms: most robust")]
+    /// Pairs that had thousands of gaps a minute from a Mac to a Pi 4, on one direct cable (beta-os docs/results, 2026-12-25): the menus leave them out.
+    nonisolated static func plays(_ buffer: Int, _ cycle: Int) -> Bool { buffer > 1_000 && (buffer > 2_000 || 4 * cycle <= buffer) }
     var bufferUs: Int { Int(((n("buffer_ms") ?? 50) * 1000).rounded()) }
     var cycleUs: Int { p.status["cycle_setting_us"] as? Int ?? 500 }
     var minUs: Int { Int(((n("buffer_min_ms") ?? 10) * 1000).rounded()) }
@@ -48,7 +49,7 @@ struct EtaPanel: View {
         let min = Swift.max(Int(((n("buffer_min_ms") ?? 10) * 1000).rounded()), 2 * (p.status["cycle_setting_us"] as? Int ?? 500))
         // Only what fits the other choices: whole sends and whole USB pieces. A buffer under two pieces makes USB automatic again.
         let usb = usbAuto ? 0 : usbUs
-        let rows = Self.buffers.filter { ($0.0 >= min && $0.0 % cycleUs == 0 && (usb == 0 || 2 * usb > $0.0 || $0.0 % usb == 0)) || $0.0 == bufferUs }
+        let rows = Self.buffers.filter { ($0.0 >= min && $0.0 % cycleUs == 0 && Self.plays($0.0, cycleUs) && (usb == 0 || 2 * usb > $0.0 || $0.0 % usb == 0)) || $0.0 == bufferUs }
         return rows.contains { $0.0 == bufferUs } ? rows : (rows + [(bufferUs, String(format: "%g ms", Double(bufferUs) / 1000))]).sorted { $0.0 < $1.0 }
     }
     /// Frames in that time, to the nearest one (eta-tui's `samples`).
@@ -284,7 +285,7 @@ struct EtaPanel: View {
     func setCycle(_ us: Int) { want = nil; p.run("cycle \(us)") }
     /// The send cycles that fit the buffer: at least two in it, and whole ones. The one in use stays in the list.
     var cycleRows: [(Int, String)] {
-        let rows = Self.cycles.filter { (2 * $0.0 <= bufferUs && bufferUs % $0.0 == 0) || $0.0 == cycleUs }
+        let rows = Self.cycles.filter { (2 * $0.0 <= bufferUs && bufferUs % $0.0 == 0 && Self.plays(bufferUs, $0.0)) || $0.0 == cycleUs }
         return (rows.contains { $0.0 == cycleUs } ? rows : rows + [(cycleUs, String(format: "%g ms", Double(cycleUs) / 1000))]).sorted { $0.0 < $1.0 }
     }
     /// The three steps under each other: what is sent, the receiver's buffer, what goes to USB. The icons at the top change them.
