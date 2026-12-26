@@ -73,6 +73,11 @@ import AppKit
         ck(tile(["stored_s": 400.0, "buffer_ms": 20], 2) == "6 min|Songs sent ahead|ready")
         ck(tile(["level_ms": 19.8, "buffer_ms": 20], 2) == "19.8 ms|of 20 ms|ready" && tile([:], 2).hasPrefix("—"))
         ck(tile(["level_ms": 19.8, "buffer_ms": 20, "rate": 44_100], 2) == "19.8 ms|of 20 ms, 882 samples|ready")
+        // stored songs have no sends to show, compare or warn about; other sound in that mode has
+        ck(panel(["ahead": true]).songs && panel(["ahead": true, "stored_s": 57.0, "level_ms": 0.0]).songs && !panel(["ahead": true, "level_ms": 20.0]).songs && !panel(["ahead": false]).songs)
+        let tight = Fit(buffer: 3_000, cycle: 2_000, usb: 125)
+        ck(PathPicture(fit: tight, level: 0).problem != nil && PathPicture(fit: tight, level: 0, songs: true).problem == nil)
+        ck(PathPicture(fit: tight, level: 0, songs: true).window == 500 && PathPicture(fit: tight, level: 0).window == tight.window)
         // the USB cycle's menu: up to half the buffer, and none where the receiver offers none
         func usb(_ ms: Double, _ auto: Bool, buffer: Double) -> [String] {
             let x = panel(["usb_block_ms": ms, "usb_block_auto": auto, "buffer_ms": buffer]); return x.usbRows.map { "\($0.name): \(x.usbCommand($0.us))" }

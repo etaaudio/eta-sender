@@ -44,6 +44,8 @@ struct EtaPanel: View {
     var ahead: Bool? { p.status["ahead"] as? Bool }
     /// Why Ahead can't be used now.
     var aheadWhy: String? { (p.status["ahead_why"] as? String).map { $0.prefix(1).uppercased() + $0.dropFirst() } }
+    /// Whole songs go over, not sends. Other sound plays the ordinary way in this mode too, and then has a level.
+    var songs: Bool { mode == .ahead && (n("level_ms") ?? 0) == 0 }
     /// Seconds of songs in the receiver's memory.
     var stored: Double { n("stored_s") ?? 0 }
     static func long(_ s: Double) -> String { s < 60 ? "\(Int(s)) s" : "\(Int(s / 60)) min" }
@@ -305,7 +307,7 @@ struct EtaPanel: View {
     }
     /// The three steps under each other: what is sent, the receiver's buffer, what goes to USB. The icons at the top change them.
     @ViewBuilder var steps: some View {
-        if !tell.lost { PathPicture(fit: Fit(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, usb: usbUs), level: n("level_ms").map { $0 * 1000 } ?? 0, stored: stored) }
+        if !tell.lost { PathPicture(fit: Fit(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, usb: usbUs), level: n("level_ms").map { $0 * 1000 } ?? 0, stored: stored, songs: songs) }
     }
     @ViewBuilder var readingRows: some View {
         if !counts.isEmpty { Toggle(isOn: $readings) { SettingLabel(name: "Interrupts and programs", icon: "gauge.with.needle") } }
@@ -428,7 +430,7 @@ struct EtaPanel: View {
             Section {
                 ReceiverCard(tell: tell, name: paired ? s("receiver") : "No receiver", path: wifi.map { $0 ? "Wi-Fi" : "Cable" } ?? "",
                              dac: p.status["dac"] as? String ?? "", rate: rateName, mode: mode, modes: PlayMode.allCases.filter { $0 != .ahead || ahead != nil }, aheadWhy: aheadWhy, buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs,
-                             min: minUs, enabled: paired, receivers: receiverChoices, dacs: dacChoices, cycles: menu(cycleRows, cycleUs, setCycle), buffers: menu(bufferRows, bufferUs, setBuffer),
+                             min: minUs, enabled: paired, receivers: receiverChoices, dacs: dacChoices, cycles: mode == .ahead ? nil : menu(cycleRows, cycleUs, setCycle), buffers: menu(bufferRows, bufferUs, setBuffer),
                              usbs: usbUs > 0 ? menu(usbRows.map { ($0.us, $0.us == 0 && usbAuto ? "Automatic: now \(ReceiverCard.ms(usbUs)) ms" : $0.name) }, usbAuto ? 0 : usbUs) { p.run(usbCommand($0)) } : nil, run: p.run, pick: pick, sidebar: sidebar, stepsBelow: details && !tell.lost)
                 if let e = p.status["last_error"] as? String, !e.isEmpty { Text(e).foregroundStyle(.red).font(.caption) }
                 if let old = p.status["switched_from"] as? String { Text("Switched to \(s("receiver")): \(old) is gone").foregroundStyle(.orange).font(.caption) }
@@ -640,22 +642,25 @@ struct Values { let rows: [(Int, String)], now: Int, set: (Int) -> Void; var not
 struct PathPicture: View {
     let fit: Fit, level: Double
     var stored = 0.0   // s of songs in its memory
+    var songs = false   // sent whole: the send cycle and the buffer's size say nothing
+    var problem: String? { songs ? nil : fit.problem }
+    var window: Int { songs ? 4 * fit.usb : fit.window }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Grid(horizontalSpacing: 10, verticalSpacing: 12) {   // on one line each: icon, name, bar, size
-                row("Send", "arrow.down", ms(fit.cycle), fit.cycle, Tone.blue, fit.networkBad || fit.buffer % fit.cycle != 0)
+                row("Send", "arrow.down", songs ? "Whole songs" : ms(fit.cycle), songs ? 0 : fit.cycle, Tone.blue, fit.networkBad || fit.buffer % fit.cycle != 0)
                 row("Buffer", "memorychip", memory, 0, Tone.purple, fit.memoryBad)
                 if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb), fit.usb, Tone.green, fit.usbBad || fit.buffer % fit.usb != 0) }
             }
-            if let p = fit.problem { Label(p, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
-            else { Label(fit.ratio, systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
-            if fit.window < fit.buffer { Text("First \(ms(fit.window)) of \(memory)").foregroundStyle(.secondary) }   // else the bars show all of it
+            if let p = problem { Label(p, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+            else if !songs { Label(fit.ratio, systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
+            if !songs && window < fit.buffer { Text("First \(ms(window)) of \(memory)").foregroundStyle(.secondary) }   // else the bars show all of it
         }.font(.caption).padding(.vertical, 4)
     }
 
     func ms(_ us: Int) -> String { String(format: "%g ms", Double(us) / 1000) }
-    var memory: String { stored > 0 ? EtaPanel.long(stored) : ms(fit.buffer) }
+    var memory: String { songs || stored > 0 ? EtaPanel.long(stored) : ms(fit.buffer) }
 
     /// piece 0: one bar, as full as the memory is.
     func row(_ name: String, _ icon: String, _ size: String, _ piece: Int, _ color: Color, _ bad: Bool) -> some View {
@@ -663,13 +668,13 @@ struct PathPicture: View {
             Tile(icon: icon)
             Text(name).fixedSize().gridColumnAlignment(.leading)
             Canvas { g, s in
-                let c = bad ? Color.orange : color
+                let c = bad && !songs ? Color.orange : color
                 func bar(_ x: CGFloat, _ w: CGFloat, _ c: Color) { g.fill(Path(roundedRect: CGRect(x: x, y: 0, width: Swift.max(1, w), height: s.height), cornerRadius: 2.5), with: .color(c)) }
                 if piece == 0 {
                     bar(0, s.width, c.opacity(0.25))
-                    if level > 0 || stored > 0 { bar(0, s.width * (stored > 0 ? 1 : Swift.min(1, level / Double(fit.window))), c) }
+                    if level > 0 || stored > 0 { bar(0, s.width * (stored > 0 ? 1 : Swift.min(1, level / Double(window))), c) }
                 } else {
-                    let w = s.width * CGFloat(piece) / CGFloat(fit.window), gap = Swift.min(2, w / 3), lit = s.width * CGFloat(max(fit.cycle, fit.usb)) / CGFloat(fit.window)   // the same time in both rows
+                    let w = s.width * CGFloat(piece) / CGFloat(window), gap = Swift.min(2, w / 3), lit = songs ? s.width : s.width * CGFloat(max(fit.cycle, fit.usb)) / CGFloat(window)   // the same time in both rows
                     var x: CGFloat = 0
                     while x < s.width - 0.5 { bar(x, Swift.min(w, s.width - x) - gap, x < lit - 0.5 ? c : c.opacity(0.4)); x += w }
                 }
@@ -870,6 +875,7 @@ struct ReceiverCard: View {
     }
     /// Nil when the sends fit; else what is wrong, and what would fit.
     var problem: String? {
+        if mode == .ahead { return nil }   // whole songs
         if buffer < 2 * cycle { return "Too small: it must hold two sends, \(Self.ms(2 * cycle)) ms or more. Or pick a shorter send cycle." }
         if buffer % cycle == 0 { return nil }
         return "The last send is cut. It still plays; " + [near(false), near(true)].compactMap { $0 }.map(Self.ms).joined(separator: " or ") + " ms fits evenly."
