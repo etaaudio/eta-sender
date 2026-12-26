@@ -34,6 +34,7 @@ static struct {
     const char *there, *too;   /* the interface it is on; another one it is on as well */
 } R = { .on = true, .link = true, .epoch = 9, .store = 1ull << 30, .ver = "1.2.4", .there = "eth0" };
 static int loss;
+static bool mute;   /* no OPEN is answered */
 static struct { uint8_t b[2000]; int n, via; uint64_t at; } net[256];
 static int nnet, via;   /* via: the socket it heard last, which it answers */
 enum { LEN = 60000, RING = 60 * 48000 };
@@ -172,6 +173,7 @@ static void arrives(const uint8_t *b, size_t len)
             R.opens++;
             R.aheads += R.ahead;
         }
+        if (mute) break;
         eta_ctrl_begin(o, sizeof o, ETA_T_OPEN_OK, R.epoch);
         eta_ctrl_add_tlv(o, sizeof o, ETA_TAG_GENERATION, x.v[ETA_TAG_GENERATION], 2);
         eta_put32(p, (uint32_t)R.grant);
@@ -274,13 +276,15 @@ bool status_take_group(char *o, size_t n) { bool any = group_req[0]; if (any) sn
 static bool loading(void) { eta_phys p; uint32_t r; char j[1200]; if (player_want(&p, &r)) return false; player_json(j, sizeof j); return strstr(j, "\"loading\""); }
 static void run(double sec)
 {
-    for (int k = 0; k < (int)(sec * 500); k++) {   /* 2 ms: a stream sent ahead has its round every other time, and before the timers when a command has just come */
+    static bool was;
+    for (int k = 0; k < (int)(sec * 500); k++) {   /* 2 ms: a stream sent ahead has its round every other time, and before the timers when a command has just come or it has just begun */
         T += 2 * MS;
         uint8_t b[2000];
         net_addr a;
         int n;
-        if (songs_streaming()) { if (!(k & 1)) songs_send(T); }
+        if (songs_streaming()) { if (!(k & 1) || !was) songs_send(T); }
         else if (s.streaming) send_cycle(T);
+        was = songs_streaming();
         while ((n = net_tx_recv(&s.net, b, sizeof b, &a)) > 0) on_packet(b, n, &a, T);
         timers(T);
         receiver();
@@ -428,6 +432,20 @@ int main(void)
     must(R.opens == 2 && played[starts[1]] == num(0, 0) && counts(starts[1], nplayed), "from its start again: the first moment isn't cut off");
     run(2.5); cmd("play seek 1"); run(1);
     must(R.opens == 3 && played[starts[2]] == num(0, RATE) && counts(starts[2], nplayed), "nor after a seek");
+
+    cmd("play stop"); run(1);
+    mute = true; play(1, -1); run(.1);
+    must(g[0].st == OPENING && s.ahead_ask, "a stream of stored songs is being opened");
+    ahead_req = 0; run(.05);
+    must(!s.ahead && g[0].st == OPENING, "turned off meanwhile...");
+    mute = false; run(3);
+    must(R.streaming && !R.ahead && counts(starts[nstarts - 1], nplayed) && played[0] == num(1, 0) && !s.songs.ring, "...it plays live");
+    cmd("play stop"); run(1);
+    ahead_req = 1; mute = true; play(1, -1); run(.1);
+    ahead_req = 0; run(3);   /* that OPEN fails */
+    mute = false; run(8);
+    must(R.streaming && !R.ahead && !s.songs.ring, "and when that one couldn't be opened");
+    ahead_req = 1; cmd("play stop"); run(1);
 
     play(1, -1); run(3);
     strcpy(group_req, "Shelf,Attic"); run(8);   /* nobody is called Attic: the group plays without it */

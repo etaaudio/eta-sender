@@ -593,6 +593,7 @@ static void member_streams(member *m, uint32_t ahead, uint64_t now)
 #if HAVE_DRV
     if (ahead > s.ahead_ask) ahead = s.ahead_ask;
     if (ng == 1 || !s.streaming) s.songs.on = false;   /* a new stream, a group's too: live, unless it is opened as one of songs here */
+    if (!s.ahead && !ahead && !s.songs.on) songs_free(&s.songs);
     if (ng == 1 && ahead) {
         songs_open(&s.songs, m->gen, s.pfmt, cfg.fmt, cfg.rate, m->cap_frames, ahead, now);
         s.songs_wait = 0;
@@ -2250,7 +2251,7 @@ static void set_ahead(bool on, uint64_t now)
     s.ahead = on;
     fprintf(stderr, "eta-send: songs ahead %s\n", on ? "on" : "off");
     if (s.streaming && s.playing && (songs_streaming() || !songs_not())) stop_group(now, true);
-    if (!on && !songs_pending()) songs_free(&s.songs);
+    if (!on && !songs_pending() && g[0].st != OPENING) songs_free(&s.songs);   /* being opened: its OPEN_OK may still come. songs_end or the next live stream frees it */
 }
 
 /* ---- which network interface ---- */
