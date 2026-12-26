@@ -30,7 +30,7 @@ struct EtaPanel: View {
                                            (24_000, "24 ms"), (30_000, "30 ms: quiet wired"), (48_000, "48 ms"),
                                            (50_000, "50 ms: default"), (96_000, "96 ms"), (100_000, "100 ms: busy network"), (150_000, "150 ms"),
                                            (200_000, "200 ms: Wi-Fi"), (300_000, "300 ms: weak Wi-Fi"), (500_000, "500 ms: most robust")]
-    /// Pairs that had thousands of gaps a minute from a Mac to a Pi 4, on one direct cable (beta-os docs/results, 2026-12-25): the menus leave them out.
+    /// Pairs that had thousands of gaps a minute from a Mac to a Pi 4, on one direct cable: the menus leave them out.
     nonisolated static func plays(_ buffer: Int, _ cycle: Int) -> Bool { buffer > 1_000 && (buffer > 2_000 || 4 * cycle <= buffer) }
     var bufferUs: Int { Int(((n("buffer_ms") ?? 50) * 1000).rounded()) }
     var cycleUs: Int { p.status["cycle_setting_us"] as? Int ?? 500 }
