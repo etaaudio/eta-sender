@@ -1,4 +1,4 @@
-// The panel's card: its modes, its coloured line, its blocks and its sample counts: make -C mac test-panel
+// The panel's card: its modes, its coloured line and its sample counts: make -C mac test-panel
 @main struct TestPlayTrack {
     @MainActor static func main() {
         func ck(_ ok: Bool, line: Int = #line) { if !ok { fatalError("line \(line)") } }
@@ -20,15 +20,9 @@
                 ck(PlayMode.of(buffer: buf, cycle: cyc, min: 500) == m)
             }
         }
-        // blocks
-        func b(_ us: Int, _ cycle: Int, _ m: PlayMode? = nil) -> [Int] { let b = Blocks(us: us, cycle: cycle, mode: m); return [b.count, b.per] }
-        ck(b(5_000, 500, .quick) == [10, 1] && b(20_000, 500, .everyday) == [20, 2] && b(500_000, 1_000, .smooth) == [50, 10])
-        ck(b(300_000, 4_000) == [25, 3] && b(101_000, 1_000) == [34, 3] && b(1_000, 500) == [2, 1] && b(400, 500) == [1, 1])
-        ck(!Blocks(us: 5_000, cycle: 3_000, mode: nil).even && b(5_000, 3_000) == [2, 1])
         // what the real Pi played (at most a few gaps a minute) stays in the menus, what it didn't is left out
         for (b, c) in [(4000, 2000), (4000, 1000), (4000, 500), (4000, 125), (3000, 1000), (3000, 500), (3000, 125), (2000, 500), (2000, 250), (2000, 125), (1500, 250), (1500, 125), (5000, 500), (20000, 500)] { ck(EtaPanel.plays(b, c)) }
         for (b, c) in [(2000, 1000), (1500, 500), (1000, 500), (1000, 250), (1000, 125), (750, 250), (750, 125), (500, 250), (500, 125)] { ck(!EtaPanel.plays(b, c)) }
-        for us in stride(from: 350, through: 500_000, by: 350) { for c in EtaPanel.cycles.map(\.0) { let n = b(us, c)[0]; ck(n >= 1 && n <= 51) } }
         // the circles' menus
         func panel(_ st: [String: Any], _ seen: [(String, String, String)] = [], group: [[String: Any]]? = nil) -> EtaPanel {
             let p = Player()
@@ -119,6 +113,6 @@
         ck(t(["state": "READY"]) == "ready Ready: Press play" && t(["state": "FAULT"]).hasPrefix("bad The receiver is gone") && t(["paired": false]).hasPrefix("ready No receiver"))
         ck(t(["state": "FAULT", "update": ["state": "restarting"]]).hasPrefix("ready Updating") && t(["state": "READY", "update": ["state": "done"]]).hasPrefix("ready Ready"))
         ck(t(["state": "STREAMING"]).hasPrefix("ready Starting") && t(["ok": false, "error": "x"]) == "bad ETA isn't running: x" && t(["sender_mode": "standby"]).hasPrefix("ready Standby"))
-        print("ok   the receiver card: modes, blocks, dropouts, what it says")
+        print("ok   the receiver card: modes, dropouts, what it says")
     }
 }

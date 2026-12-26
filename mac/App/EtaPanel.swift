@@ -316,7 +316,7 @@ struct EtaPanel: View {
             HStack {
                 label.layoutPriority(1)
                 Spacer(minLength: 8)
-                Menu { picker.pickerStyle(.inline).labelsHidden() } label: {
+                Menu { picker.pickerStyle(.inline).labelsHidden().toggleStyle(.automatic) } label: {   // not Apart(): a menu's choices are toggles, and it drew each one twice, dead
                     Value(text: now)
                 }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel(now)
             }
@@ -374,6 +374,7 @@ struct EtaPanel: View {
                 VStack(spacing: 0) {
                     List { sections.lineLimit(nil) }.listStyle(.sidebar).toggleStyle(Apart()).environment(\.defaultMinListRowHeight, 34)
                         .environment(\.controlActiveState, .key)   // it plays on behind other windows, and must stay readable there
+                        .modifier(Hug())
                     if !tell.quiet { Warning(tell: tell).padding(.horizontal, 16).padding(.vertical, 12) }
                     detailsButton
                 }
@@ -581,21 +582,6 @@ struct SettingLabel: View {
     }
 }
 
-/// The buffer as blocks of whole sends: never so many that they blur, and never one cut short if it can be helped.
-struct Blocks: Equatable {
-    let count: Int, per: Int, even: Bool, sends: Double
-    init(us: Int, cycle: Int, mode: PlayMode?) {
-        let n = max(1, us / cycle)
-        even = us % cycle == 0
-        sends = Double(us) / Double(cycle)
-        let most = mode == .everyday ? 20 : 50
-        let whole = (1...n).first { n % $0 == 0 && n / $0 <= most } ?? n
-        per = n / whole < min(n, 8) ? (n + most - 1) / most : whole   // 101 sends: not one single block
-        count = (us + cycle * per - 1) / (cycle * per)
-    }
-    var name: String { per == 1 ? "1 send" : "\(per) sends" }
-}
-
 /// How the network's, the memory's and USB's pieces go together, in us; usb 0: the receiver doesn't say.
 struct Fit: Equatable {
     let buffer: Int, cycle: Int, usb: Int
@@ -798,7 +784,7 @@ struct ReceiverCard: View {
     let mode: PlayMode?, buffer: Int, cycle: Int, min: Int, enabled: Bool
     var receivers: [Choice] = [], dacs: [Choice] = [], cycles: Values?, buffers: Values?, usbs: Values?
     let run: (String) -> Void, pick: (PlayMode) -> Void
-    var sidebar = false, stepsBelow = false   // the three steps show the sends too
+    var sidebar = false, stepsBelow = false   // the three steps warn themselves
 
     @Environment(\.colorScheme) private var scheme
     var tone: Color { tell.tone }
@@ -819,7 +805,7 @@ struct ReceiverCard: View {
             VStack(alignment: .leading, spacing: 12) {
                 if sidebar { Text("Play Mode").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, -4) }
                 ModeSlider(mode: mode, pick: pick)
-                if !stepsBelow { blocks }
+                if !stepsBelow, let problem { Label(problem, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             }.disabled(!enabled || tell.lost).opacity(enabled && !tell.lost ? 1 : 0.4)
         }.padding(.vertical, 6)
     }
@@ -862,19 +848,16 @@ struct ReceiverCard: View {
         return "The last send is cut. It still plays; " + [near(false), near(true)].compactMap { $0 }.map(Self.ms).joined(separator: " or ") + " ms fits evenly."
     }
 
-    var blocks: some View {
-        let b = Blocks(us: buffer, cycle: cycle, mode: mode), wrong = problem
-        return VStack(alignment: .leading, spacing: 8) {
-            Canvas { g, size in
-                let gap: CGFloat = b.count > 30 ? 1.5 : 3, w = (size.width + gap) * CGFloat(cycle * b.per) / CGFloat(buffer)
-                for i in 0..<b.count {
-                    let x = CGFloat(i) * w, last = i == b.count - 1
-                    let r = CGRect(x: x, y: 0, width: Swift.max(1, last ? size.width - x : w - gap), height: size.height)
-                    g.fill(Path(roundedRect: r, cornerRadius: 2.5), with: .color(mode?.color ?? .secondary))
-                }
-            }.frame(height: 24)
-            if let wrong { Label(wrong, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
-        }.accessibilityElement(children: .ignore).accessibilityLabel("\(String(format: b.even ? "%.0f" : "%.1f", b.sends)) sends per buffer. \(wrong ?? "Even")")
+}
+
+/// A list no taller than its rows, so that what follows it sits right below. Before macOS 15 it fills its place.
+struct Hug: ViewModifier {
+    @State private var height: CGFloat?
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content.onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height + $0.contentInsets.top + $0.contentInsets.bottom } action: { _, h in height = h }
+                .frame(maxHeight: height)
+        } else { content }
     }
 }
 
