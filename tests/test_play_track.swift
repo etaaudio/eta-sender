@@ -1,4 +1,5 @@
 // The panel's card: its modes, its coloured line and its sample counts: make -C mac test-panel
+import AppKit
 @main struct TestPlayTrack {
     @MainActor static func main() {
         func ck(_ ok: Bool, line: Int = #line) { if !ok { fatalError("line \(line)") } }
@@ -96,6 +97,8 @@
         // the slider: dropped past the middle, the knob goes to the next name, and never past the ends
         ck([-50, 0, 49, 51, 149, 151, 900].map { ModeSlider.at($0, 100, [.quick, .everyday, .smooth]) } == [.quick, .quick, .quick, .everyday, .everyday, .smooth, .smooth])
         ck(ModeSlider.at(900, 100, PlayMode.allCases) == .ahead)
+        ck(PlayMode.allCases.map(\.name) == ["Quick", "Everyday", "Smooth", "Stored"])
+        ck(PlayMode.allCases.allSatisfy { NSImage(systemSymbolName: $0.icon, accessibilityDescription: nil) != nil })   // a misspelt symbol shows nothing
         // the picture: a few pieces
         ck(Fit(buffer: 20_000, cycle: 500, usb: 1000).window == 4_000 && Fit(buffer: 3_000, cycle: 500, usb: 1000).window == 3_000 && Fit(buffer: 20_000, cycle: 500, usb: 0).window == 2_000 && Fit(buffer: 20_000, cycle: 4000, usb: 125).window == 4_000)
         ck([(500, 1000), (1000, 1000), (4000, 500), (500, 0)].map { Fit(buffer: 20_000, cycle: $0.0, usb: $0.1).ratio } == ["2 sends make 1 USB piece", "1 send makes 1 USB piece", "1 send makes 8 USB pieces", "These settings fit together"])
