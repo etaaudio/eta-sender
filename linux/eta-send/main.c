@@ -2338,7 +2338,7 @@ static bool ours_on_cable(const uint8_t *b, int len)
 /* `interface auto`, never while music plays: another one once no receiver answers here, and from Wi-Fi back to the cable. */
 static void auto_interface(uint64_t now)
 {
-    bool any = false, busy = s.streaming || updating() || songs_pending();
+    bool any = false, busy = s.streaming || updating() || (songs_pending() && now < songs_until(&s.songs));   /* it plays what it has stored */
     for (int i = 0; i < ng; i++) {
         any |= answers(&g[i]);
         busy |= g[i].st == PROBING || g[i].st == OPENING || g[i].st == STREAMING || g[i].st == CLOSING;

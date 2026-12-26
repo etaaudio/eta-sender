@@ -210,6 +210,9 @@ int net_raw_open(net_tx *n, const char *i)
     n->kind = NET_RAW;
     n->mtu = n->max_packet = 1500;
     n->fd = i[0] == 'w' ? 102 : i[3] == '1' ? 101 : 100;
+    int k = 0;
+    for (int j = 0; j < nnet; j++) if (net[j].via != n->fd) net[k++] = net[j];   /* a new socket: what came to an old one is gone */
+    nnet = k;
     snprintf(ifname, sizeof ifname, "%s", i);
     return 0;
 }
@@ -453,6 +456,18 @@ int main(void)
     ahead_req = 0; play(1, -1); run(3);
     R.there = "eth0"; run(20);
     must(!strcmp(cfg.iface, "eth0") && R.streaming && !s.wifi, "the receiver moves to the cable: the music follows");
+    cmd("play stop"); ahead_req = 1; run(1);
+    play(1, -1); run(2);
+    must(R.ahead && R.streaming, "songs sent ahead there");
+    R.there = "wlan0"; ifs[0].link = false; run(1.5);
+    must(!strcmp(cfg.iface, "eth0"), "the cable is pulled: it stays while the receiver plays what it has stored");
+    run(30);
+    must(!strcmp(cfg.iface, "wlan0") && R.streaming && R.ahead && R.opens == 2, "then the music follows to Wi-Fi");
+    must(counts(0, nplayed), "from the frame after the last one heard");
+    cmd("play stop"); ahead_req = 0; run(1);
+    ifs[0].link = true; R.there = "eth0"; run(20);
+    play(1, -1); run(3);
+    must(!strcmp(cfg.iface, "eth0") && R.streaming, "back on the cable");
     ifs[1].link = true; R.there = "eth1"; run(25);
     must(!strcmp(cfg.iface, "eth1") && R.streaming, "to another one");
     cmd("play stop"); run(1);
