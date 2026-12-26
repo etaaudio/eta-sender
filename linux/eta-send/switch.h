@@ -145,6 +145,10 @@ static inline bool gone_any(gone_rx *g, uint64_t now)
 /* ---- ETA's defaults, when the first stream to a newly paired receiver fails (SPEC 11.7) ---- */
 #define DEF_CYCLE_US  500
 #define DEF_BUFFER_US 20000
+#define WIFI_CYCLE_US  4000     /* Wi-Fi delivers in bursts: fewer, bigger packets, and a buffer that rides them out */
+#define WIFI_BUFFER_US 200000
+static inline uint32_t def_cycle(bool wifi) { return wifi ? WIFI_CYCLE_US : DEF_CYCLE_US; }
+static inline uint32_t def_buffer(bool wifi, uint32_t min_us) { uint32_t us = wifi ? WIFI_BUFFER_US : DEF_BUFFER_US; return min_us > us ? min_us : us; }
 #define FIRST_OK 5000000000ull   /* ns a first stream has to play */
 
 /* WATCH: the first stream hasn't played yet. WANT, UNDO: change the settings before the next one. ON: trying the defaults. */
@@ -156,16 +160,31 @@ static inline void try_failed(try_set *t)
     else if (t->st == TRY_ON) t->st = TRY_UNDO;
 }
 
-/* The settings for the next stream: true if they change. min_us: the receiver's smallest buffer; buffer 0: it has no such setting. */
-static inline bool try_step(try_set *t, uint32_t *cycle_us, uint32_t *buffer_us, uint32_t min_us)
+/* The receiver is reached another way than last time (was: 0 cable, 1 Wi-Fi, -1 not known): ETA's defaults follow, true if
+ * they change. Any other settings are the user's own and stay. 50 ms is what a new receiver starts with. */
+static inline bool path_step(int *was, bool wifi, uint32_t *cycle_us, uint32_t *buffer_us, uint32_t min_us)
 {
-    uint32_t def = min_us > DEF_BUFFER_US ? min_us : DEF_BUFFER_US;
+    if (*was == wifi || !*buffer_us) return false;
+    bool known = *was >= 0;
+    *was = wifi;
+    if (!known && !wifi) return false;   /* the first start with this rule: on the cable nothing was wrong */
+    if (*cycle_us != def_cycle(!wifi) && !(wifi && *cycle_us == WIFI_CYCLE_US)) return false;
+    if (*buffer_us != def_buffer(!wifi, min_us) && *buffer_us != 50000) return false;
+    *cycle_us = def_cycle(wifi);
+    *buffer_us = def_buffer(wifi, min_us);
+    return true;
+}
+
+/* The settings for the next stream: true if they change. min_us: the receiver's smallest buffer; buffer 0: it has no such setting. */
+static inline bool try_step(try_set *t, bool wifi, uint32_t *cycle_us, uint32_t *buffer_us, uint32_t min_us)
+{
+    uint32_t def = def_buffer(wifi, min_us);
     if (t->st == TRY_WANT) {
         t->st = TRY_OFF;
-        if (*cycle_us == DEF_CYCLE_US && (!*buffer_us || *buffer_us == def)) return false;   /* they are the defaults already */
+        if (*cycle_us == def_cycle(wifi) && (!*buffer_us || *buffer_us == def)) return false;   /* they are the defaults already */
         t->cycle_us = *cycle_us;
         t->buffer_us = *buffer_us;
-        *cycle_us = DEF_CYCLE_US;
+        *cycle_us = def_cycle(wifi);
         if (*buffer_us) *buffer_us = def;
         t->st = TRY_ON;
         return true;

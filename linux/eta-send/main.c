@@ -195,6 +195,7 @@ static struct {
     uint8_t cant[ETA_DEVID_LEN]; /* told last: this one didn't join, at this rate; 1: the playing one can't be followed */
     uint32_t cant_rate;
     bool wifi;                   /* our interface */
+    int on_wifi;                 /* how the receiver was reached last: 0 cable, 1 Wi-Fi, -1 not known */
     char switched_from[64];      /* the receiver this one took the place of, for the apps */
     uint64_t switched_at;
     bool no_switch;              /* `autoswitch off`: stay with the chosen receiver, also when it is gone */
@@ -857,6 +858,7 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
         m->paired = true;
         m->have_peer_id = false;
         s.trial.st = ng == 1 ? TRY_WATCH : TRY_OFF;
+        if (s.on_wifi == 1) s.on_wifi = -1;   /* a new receiver: it needs the sizes for Wi-Fi too */
         if (has_id) gone_del(s.gone, t->v[ETA_TAG_DEVICE_ID]);
         if (has_id) eta_devid_hex(t->v[ETA_TAG_DEVICE_ID], hex);
         fprintf(stderr, "eta-send: paired with %s \"%.*s\", device %s\n", net_addr_str(src, a, sizeof a),
@@ -1302,6 +1304,7 @@ static bool switch_receiver(uint64_t now)
     s.switched_at = now;
     for (int i = 0; i < ng; i++) list_gone(&g[i], now);
     s.trial.st = TRY_WATCH;
+    if (s.on_wifi == 1) s.on_wifi = -1;
     bool chosen = m->sel[0];
     ng = 1;
     memset(m, 0, sizeof *m);
@@ -1742,19 +1745,40 @@ static void rx_set_buffer(uint32_t us)
     fprintf(stderr, "eta-send: asked for a %g ms buffer\n", us / 1000.0);
 }
 
+static void ask_buffer(member *m, uint32_t us)
+{
+    uint8_t bv[4], tag, bn = (uint8_t)eta_buffer_set(us, bv, &tag);
+    eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, s.epoch);
+    ADD(tag, bv, bn);
+    send_ctrl(&m->peer);
+}
+
+/* From the cable to Wi-Fi or back: ETA's defaults for it, before the next stream. True if they were asked for. */
+static bool path_settings(member *m, uint64_t now)
+{
+    int was = s.on_wifi;
+    uint32_t buffer = m->buffer_us, had = buffer;
+    bool change = path_step(&s.on_wifi, s.wifi, &cfg.cycle_us, &buffer, m->buffer_min_us);
+    if (s.on_wifi != was) {
+        FILE *f = fopen(state_path("on_wifi"), "w");
+        if (f) { fprintf(f, "%d\n", s.on_wifi); fclose(f); }
+    }
+    if (!change) return false;
+    save_cycle();
+    if (buffer != had) ask_buffer(m, buffer), ask_buffer(m, buffer);   /* twice: Wi-Fi may lose one */
+    m->retry_at = now + 500 * MS;   /* its CAPS comes first */
+    fprintf(stderr, "eta-send: the receiver is on %s: ETA's defaults for it, %g ms, %g ms\n", s.on_wifi ? "Wi-Fi" : "the cable", buffer / 1000.0, cfg.cycle_us / 1000.0);
+    return true;
+}
+
 /* SPEC 11.7: the first stream to a new receiver failed: ETA's defaults for the next one, or back from them. */
 static void change_settings(member *m, uint64_t now)
 {
     bool undo = s.trial.st == TRY_UNDO;
     uint32_t cycle = cfg.cycle_us, buffer = m->buffer_us, was = buffer;
-    if (!try_step(&s.trial, &cycle, &buffer, m->buffer_min_us)) return;
+    if (!try_step(&s.trial, s.wifi, &cycle, &buffer, m->buffer_min_us)) return;
     cfg.cycle_us = cycle;
-    if (buffer && buffer != was) {
-        uint8_t bv[4], tag, bn = (uint8_t)eta_buffer_set(buffer, bv, &tag);
-        eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, s.epoch);
-        ADD(tag, bv, bn);
-        send_ctrl(&m->peer);
-    }
+    if (buffer && buffer != was) ask_buffer(m, buffer);
     m->retry_at = now + 500 * MS;   /* its CAPS comes first */
     if (undo) say(now, "ETA's default settings didn't help; yours are back");
     else fprintf(stderr, "eta-send: the first stream failed; trying ETA's defaults: %g ms, %g ms\n", buffer / 1000.0, cycle / 1000.0);
@@ -1976,6 +2000,7 @@ static void member_timers(member *m, uint64_t now, bool want)
     case READY:
 #if HAVE_DRV
         if (ng == 1 && (s.trial.st == TRY_WANT || s.trial.st == TRY_UNDO)) { change_settings(m, now); break; }
+        if (ng == 1 && path_settings(m, now)) break;
 #endif
         if (want && m->pair_ok && now >= m->retry_at) {
             if (!m->max_packet) start_probe(m, now);
@@ -2373,6 +2398,10 @@ int main(int argc, char **argv)
         if (f && fscanf(f, "%u", &us) == 1 && eta_cycle_ok(us)) cfg.cycle_us = us;
         if (f) fclose(f);
     }
+    FILE *wf = fopen(state_path("on_wifi"), "r");
+    s.on_wifi = -1;
+    if (wf && fscanf(wf, "%d", &s.on_wifi) != 1) s.on_wifi = -1;
+    if (wf) fclose(wf);
     FILE *mf = fopen(state_path("sender_mode"), "r");
     char mn[16] = "";
     if (mf && fscanf(mf, "%15s", mn) == 1)

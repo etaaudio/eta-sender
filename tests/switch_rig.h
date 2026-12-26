@@ -36,6 +36,7 @@ static const char *playing_to(void);
 static const char *says_switched(void);
 static void start(const char *chosen);
 static void set_wifi(bool on);
+static void hop(int i, bool wifi);   /* receiver i is reached over Wi-Fi from here, or over the cable */
 static const char *says_notice(void);
 static void choose(const char *list);
 static int chosen(void);
@@ -382,6 +383,7 @@ static void cases(void)
     begin("on Wi-Fi, never played to: not joined", "");
     set_wifi(true); R[D].on = true; music = true; run(100); assert(!R[D].opens);
     begin("on Wi-Fi, played to before: joins, with a larger buffer until a pause", "");
+    settings(1000);   /* the user's own sizes: not ETA's for Wi-Fi */
     set_wifi(true); played_before(D); music = true; run(5); R[D].on = true; run(20); assert(R[D].playing && R[OLD].playing && R[OLD].opens == 1);
     wifi_checks();
 
@@ -412,6 +414,22 @@ static void cases(void)
 
     begin("it plays from another sender: settings left alone, and said why", "");
     settings(2000); R[OLD].how = PLAYS_ANOTHER; music = true; run(60); assert(!R[OLD].sets && cycle_now() == 2000 && says_error("another sender"));
+
+    begin("from the cable to Wi-Fi and back: Everyday's sizes follow, before the music plays", "");
+    R[OLD].buffer = 20000; rx_says(OLD, ETA_T_CAPS); music = true; run(5); assert(R[OLD].playing && !R[OLD].sets);
+    music = false; run(12); hop(OLD, true); music = true; run(20);
+    assert(R[OLD].playing && R[OLD].buffer == 200000 && R[OLD].cycle == 4000 && cycle_now() == 4000 && R[OLD].sets == 2);
+    music = false; run(12); hop(OLD, false); music = true; run(20);
+    assert(R[OLD].playing && R[OLD].buffer == 20000 && R[OLD].cycle == 500 && R[OLD].sets == 4);
+    puts("     sizes the user chose stay, on Wi-Fi too");
+    music = false; run(12); settings(1000); R[OLD].buffer = 500000; rx_says(OLD, ETA_T_CAPS); hop(OLD, true); music = true; run(20);
+    assert(R[OLD].playing && R[OLD].buffer == 500000 && R[OLD].cycle == 1000 && R[OLD].sets == 4);
+    int was = -1; uint32_t cy = 4000, bu = 200000;
+    assert(!path_step(&was, false, &cy, &bu, 1000) && was == 0 && cy == 4000);   /* chosen by hand before this rule, on the cable */
+    was = -1; cy = 4000; bu = 50000;
+    assert(path_step(&was, true, &cy, &bu, 1000) && cy == 4000 && bu == 200000);   /* a new receiver, the sender was on Wi-Fi already */
+    was = -1; cy = 500; bu = 50000;
+    assert(path_step(&was, true, &cy, &bu, 1000) && was == 1 && cy == 4000 && bu == 200000 && !path_step(&was, true, &cy, &bu, 1000));
 
     begin("no DAC: settings left alone, and said why", "");
     settings(2000); off(OLD); R[OLD].how = NO_DAC; run(2); R[OLD].on = true; music = true; run(30); assert(!R[OLD].sets && !R[OLD].opens && cycle_now() == 2000 && says_error("no DAC"));
