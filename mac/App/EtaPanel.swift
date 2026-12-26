@@ -36,15 +36,28 @@ struct EtaPanel: View {
     var cycleUs: Int { p.status["cycle_setting_us"] as? Int ?? 500 }
     var minUs: Int { Int(((n("buffer_min_ms") ?? 10) * 1000).rounded()) }
     /// The mode that plays, or the one just picked; nil: the user's own values.
-    var mode: PlayMode? { PlayMode.of(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, min: minUs, wifi: wifi == true) }
-    func pick(_ m: PlayMode) {
-        want = Want(buffer: m.buffer(min: minUs, wifi: wifi == true), cycle: m.cycle(wifi: wifi == true), until: ProcessInfo.processInfo.systemUptime + 8)
-        pursue(bufferUs, cycleUs)
+    var mode: PlayMode? { mode(want) }
+    func mode(_ w: Want?) -> PlayMode? {
+        (w == nil ? ahead : w?.ahead) == true ? .ahead : PlayMode.of(buffer: w?.buffer ?? bufferUs, cycle: w?.cycle ?? cycleUs, min: minUs, wifi: wifi == true)
     }
-    func pursue(_ buffer: Int, _ cycle: Int) {
+    /// Whole songs are sent ahead (SPEC 10.4); nil: a sender that can't, and Ahead isn't among the modes.
+    var ahead: Bool? { p.status["ahead"] as? Bool }
+    /// Why Ahead can't be used now.
+    var aheadWhy: String? { (p.status["ahead_why"] as? String).map { $0.prefix(1).uppercased() + $0.dropFirst() } }
+    /// Seconds of songs in the receiver's memory.
+    var stored: Double { n("stored_s") ?? 0 }
+    static func long(_ s: Double) -> String { s < 60 ? "\(Int(s)) s" : "\(Int(s / 60)) min" }
+    func want(for m: PlayMode) -> Want {
+        Want(buffer: m.buffer(min: minUs, wifi: wifi == true), cycle: m.cycle(wifi: wifi == true), ahead: ahead.map { _ in m == .ahead }, until: ProcessInfo.processInfo.systemUptime + 8)
+    }
+    func pick(_ m: PlayMode) {
+        want = want(for: m)
+        pursue(bufferUs, cycleUs, ahead)
+    }
+    func pursue(_ buffer: Int, _ cycle: Int, _ ahead: Bool?) {
         guard var w = want else { return }
-        if (buffer == w.buffer && cycle == w.cycle) || ProcessInfo.processInfo.systemUptime > w.until { want = nil; return }
-        if let cmd = w.next(buffer, cycle) { p.run(cmd) }
+        if w.done(buffer, cycle, ahead) { want = nil; return }
+        if let cmd = w.next(buffer, cycle, ahead) { p.run(cmd) }
         want = w
     }
     var bufferRows: [(Int, String)] {
@@ -72,7 +85,7 @@ struct EtaPanel: View {
         (p.interfaces["interfaces"] as? [[String: Any]] ?? []).first { $0["name"] as? String == p.status["interface"] as? String }.map { $0["kind"] as? String == "wifi" }
     }
     var tell: Tell {
-        Tell.of(p.status, recent: drops.recent(ProcessInfo.processInfo.systemUptime), wifi: wifi, smooth: mode == .smooth)
+        Tell.of(p.status, recent: drops.recent(ProcessInfo.processInfo.systemUptime), wifi: wifi, smooth: mode == .smooth || mode == .ahead)
     }
 
     /// Revision 1.9: the group's members (status "group"), null for one receiver.
@@ -292,7 +305,7 @@ struct EtaPanel: View {
     }
     /// The three steps under each other: what is sent, the receiver's buffer, what goes to USB. The icons at the top change them.
     @ViewBuilder var steps: some View {
-        if !tell.lost { PathPicture(fit: Fit(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, usb: usbUs), level: n("level_ms").map { $0 * 1000 } ?? 0) }
+        if !tell.lost { PathPicture(fit: Fit(buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs, usb: usbUs), level: n("level_ms").map { $0 * 1000 } ?? 0, stored: stored) }
     }
     @ViewBuilder var readingRows: some View {
         if !counts.isEmpty { Toggle(isOn: $readings) { SettingLabel(name: "Interrupts and programs", icon: "gauge.with.needle") } }
@@ -305,6 +318,7 @@ struct EtaPanel: View {
         var all = [
             Reading(icon: "waveform.path.ecg", name: "Dropouts", value: gaps + dry == 0 ? "None" : "\(gaps + dry)", note: "\(gaps) gap\(gaps == 1 ? "" : "s"), \(dry) dry, \(late) late", kind: gaps + dry == 0 ? .good : .bad),
             Reading(icon: "metronome", name: "Clock", value: ppm.map { String(format: "%+.1f ppm", $0) } ?? "—", note: ppm == nil ? "" : off ? "Far off the DAC's" : "In step with the DAC", kind: ppm == nil ? .ready : off ? .bad : .good),
+            stored > 0 ? Reading(icon: "memorychip", name: "Buffer", value: Self.long(stored), note: "Songs sent ahead", kind: .ready) :
             Reading(icon: "memorychip", name: "Buffer", value: level > 0 ? String(format: "%.1f ms", level) : "—", note: level > 0 ? String(format: "of %g ms", Double(bufferUs) / 1000) + (rate.map { ", \(Self.samples(bufferUs, $0)) samples" } ?? "") : "Nothing is playing", kind: .ready)]
         if readings { all += counts.map { Reading(icon: $0.name == "Interrupts" ? "bolt" : "cpu", name: $0.name, value: $0.value, note: "", kind: .ready) } }
         return all
@@ -385,7 +399,7 @@ struct EtaPanel: View {
         }
         .onReceive(p.$status) { st in
             let ms = st["buffer_ms"] as? Double ?? Double(st["buffer_ms"] as? Int ?? 50)   // from `st`: p.status is still the one before
-            pursue(Int((ms * 1000).rounded()), st["cycle_setting_us"] as? Int ?? 500)
+            pursue(Int((ms * 1000).rounded()), st["cycle_setting_us"] as? Int ?? 500, st["ahead"] as? Bool)
             let rx = st["rx"] as? [String: Any] ?? [:]
             drops.update(key: "\(st["peer_id"] ?? "") \(st["buffer_ms"] ?? "") \(st["cycle_setting_us"] ?? "")",
                          playing: st["state"] as? String == "STREAMING" && rx["output_running"] as? Bool == true,
@@ -413,7 +427,7 @@ struct EtaPanel: View {
             }
             Section {
                 ReceiverCard(tell: tell, name: paired ? s("receiver") : "No receiver", path: wifi.map { $0 ? "Wi-Fi" : "Cable" } ?? "",
-                             dac: p.status["dac"] as? String ?? "", rate: rateName, mode: mode, buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs,
+                             dac: p.status["dac"] as? String ?? "", rate: rateName, mode: mode, modes: PlayMode.allCases.filter { $0 != .ahead || ahead != nil }, aheadWhy: aheadWhy, buffer: want?.buffer ?? bufferUs, cycle: want?.cycle ?? cycleUs,
                              min: minUs, enabled: paired, receivers: receiverChoices, dacs: dacChoices, cycles: menu(cycleRows, cycleUs, setCycle), buffers: menu(bufferRows, bufferUs, setBuffer),
                              usbs: usbUs > 0 ? menu(usbRows.map { ($0.us, $0.us == 0 && usbAuto ? "Automatic: now \(ReceiverCard.ms(usbUs)) ms" : $0.name) }, usbAuto ? 0 : usbUs) { p.run(usbCommand($0)) } : nil, run: p.run, pick: pick, sidebar: sidebar, stepsBelow: details && !tell.lost)
                 if let e = p.status["last_error"] as? String, !e.isEmpty { Text(e).foregroundStyle(.red).font(.caption) }
@@ -439,11 +453,16 @@ struct Apart: ToggleStyle {
 
 /// A mode on its way to the receiver: each command goes once.
 struct Want {
-    let buffer: Int, cycle: Int, until: Double
-    private var sentBuffer = false, sentCycle = false
-    init(buffer: Int, cycle: Int, until: Double) { self.buffer = buffer; self.cycle = cycle; self.until = until }
+    let buffer: Int, cycle: Int, ahead: Bool?, until: Double   // ahead nil: the sender doesn't know it
+    private var sentBuffer = false, sentCycle = false, sentAhead = false
+    init(buffer: Int, cycle: Int, ahead: Bool? = nil, until: Double) { self.buffer = buffer; self.cycle = cycle; self.ahead = ahead; self.until = until }
 
-    mutating func next(_ nowBuffer: Int, _ nowCycle: Int) -> String? {
+    func done(_ nowBuffer: Int, _ nowCycle: Int, _ nowAhead: Bool?) -> Bool {
+        (nowBuffer == buffer && nowCycle == cycle && (ahead == nil || nowAhead == ahead)) || ProcessInfo.processInfo.systemUptime > until
+    }
+    /// Songs stop going ahead first, and start doing so last.
+    mutating func next(_ nowBuffer: Int, _ nowCycle: Int, _ nowAhead: Bool? = nil) -> String? {
+        if let ahead, !sentAhead, nowAhead == !ahead, !ahead || (nowBuffer == buffer && nowCycle == cycle) { sentAhead = true; return "ahead \(ahead ? "on" : "off")" }
         if nowCycle > cycle || nowBuffer == buffer {        // shorter sends first, longer ones last
             if sentCycle || nowCycle == cycle { return nil }
             sentCycle = true
@@ -470,24 +489,24 @@ struct Dropouts {
     func recent(_ now: Double) -> Bool? { last.map { now - $0 < 30 } }
 }
 
-/// The three ways to play. Anything else is the user's own.
+/// The ways to play. Anything else is the user's own.
 enum PlayMode: CaseIterable {
-    case quick, everyday, smooth
-    var name: String { switch self { case .quick: "Quick"; case .everyday: "Everyday"; case .smooth: "Smooth" } }
-    var icon: String { switch self { case .quick: "bolt"; case .everyday: "music.note"; case .smooth: "water.waves" } }
+    case quick, everyday, smooth, ahead
+    var name: String { switch self { case .quick: "Quick"; case .everyday: "Everyday"; case .smooth: "Smooth"; case .ahead: "Ahead" } }
+    var icon: String { switch self { case .quick: "bolt"; case .everyday: "music.note"; case .smooth: "water.waves"; case .ahead: "tray.and.arrow.down" } }
     var about: String {
         switch self {
         case .quick: "For video and games. Shortest delay, best with a cable."
         case .everyday: "For music. The normal choice, fitted to your cable or Wi-Fi."
         case .smooth: "For weak Wi-Fi. Starts half a second later, so not for video."
+        case .ahead: "For songs on weak Wi-Fi. Sends whole songs ahead."
         }
     }
-    var color: Color { switch self { case .quick: Tone.purple; case .everyday: Tone.blue; case .smooth: Tone.green } }
     /// Everyday on Wi-Fi: WIFI_CYCLE_US and WIFI_BUFFER_US of eta-send/switch.h, which etad also sets by itself.
-    func cycle(wifi: Bool) -> Int { self == .smooth ? 1_000 : self == .everyday && wifi ? 4_000 : 500 }
+    func cycle(wifi: Bool) -> Int { self == .smooth ? 1_000 : self != .quick && wifi ? 4_000 : 500 }
     /// us; the shortest one the receiver allows, in whole sends, if it can't go this low
     func buffer(min: Int, wifi: Bool) -> Int {
-        let cycle = cycle(wifi: wifi), us = switch self { case .quick: 5_000; case .everyday: wifi ? 200_000 : 20_000; case .smooth: 500_000 }
+        let cycle = cycle(wifi: wifi), us = switch self { case .quick: 5_000; case .everyday, .ahead: wifi ? 200_000 : 20_000; case .smooth: 500_000 }
         return Swift.max(us, (min + cycle - 1) / cycle * cycle)
     }
     static func of(buffer: Int, cycle: Int, min: Int, wifi: Bool) -> PlayMode? {
@@ -620,21 +639,23 @@ struct Values { let rows: [(Int, String)], now: Int, set: (Int) -> Void; var not
 /// The way of the sound inside the receiver: from the network, through its memory, to USB.
 struct PathPicture: View {
     let fit: Fit, level: Double
+    var stored = 0.0   // s of songs in its memory
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Grid(horizontalSpacing: 10, verticalSpacing: 12) {   // on one line each: icon, name, bar, size
                 row("Send", "arrow.down", ms(fit.cycle), fit.cycle, Tone.blue, fit.networkBad || fit.buffer % fit.cycle != 0)
-                row("Buffer", "memorychip", ms(fit.buffer), 0, Tone.purple, fit.memoryBad)
+                row("Buffer", "memorychip", memory, 0, Tone.purple, fit.memoryBad)
                 if fit.usb > 0 { row("USB", "cable.connector", ms(fit.usb), fit.usb, Tone.green, fit.usbBad || fit.buffer % fit.usb != 0) }
             }
             if let p = fit.problem { Label(p, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             else { Label(fit.ratio, systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
-            if fit.window < fit.buffer { Text("First \(ms(fit.window)) of \(ms(fit.buffer))").foregroundStyle(.secondary) }   // else the bars show all of it
+            if fit.window < fit.buffer { Text("First \(ms(fit.window)) of \(memory)").foregroundStyle(.secondary) }   // else the bars show all of it
         }.font(.caption).padding(.vertical, 4)
     }
 
     func ms(_ us: Int) -> String { String(format: "%g ms", Double(us) / 1000) }
+    var memory: String { stored > 0 ? EtaPanel.long(stored) : ms(fit.buffer) }
 
     /// piece 0: one bar, as full as the memory is.
     func row(_ name: String, _ icon: String, _ size: String, _ piece: Int, _ color: Color, _ bad: Bool) -> some View {
@@ -646,7 +667,7 @@ struct PathPicture: View {
                 func bar(_ x: CGFloat, _ w: CGFloat, _ c: Color) { g.fill(Path(roundedRect: CGRect(x: x, y: 0, width: Swift.max(1, w), height: s.height), cornerRadius: 2.5), with: .color(c)) }
                 if piece == 0 {
                     bar(0, s.width, c.opacity(0.25))
-                    if level > 0 { bar(0, s.width * Swift.min(1, level / Double(fit.window)), c) }
+                    if level > 0 || stored > 0 { bar(0, s.width * (stored > 0 ? 1 : Swift.min(1, level / Double(fit.window))), c) }
                 } else {
                     let w = s.width * CGFloat(piece) / CGFloat(fit.window), gap = Swift.min(2, w / 3), lit = s.width * CGFloat(max(fit.cycle, fit.usb)) / CGFloat(fit.window)   // the same time in both rows
                     var x: CGFloat = 0
@@ -684,45 +705,50 @@ struct Glass<S: InsettableShape>: ViewModifier {
     }
 }
 
-/// The three ways to play: a glass knob floats over their names. Click a name, or drag the knob. No knob: values of the user's own.
+/// The ways to play: a glass knob floats over their names. Click a name, or drag the knob. No knob: values of the user's own.
 struct ModeSlider: View {
-    let mode: PlayMode?, pick: (PlayMode) -> Void
+    let mode: PlayMode?, modes: [PlayMode], aheadWhy: String?, pick: (PlayMode) -> Void
     @GestureState private var moved: CGFloat?   // how far the knob is dragged; nil again by itself, also when the drag breaks off
     @Environment(\.accessibilityReduceMotion) private var still
 
     /// The mode under the knob's middle.
-    nonisolated static func at(_ x: CGFloat, _ width: CGFloat) -> PlayMode {
-        let all = PlayMode.allCases
-        return all[min(max(Int((x + width / 2) / width), 0), all.count - 1)]
+    nonisolated static func at(_ x: CGFloat, _ width: CGFloat, _ all: [PlayMode]) -> PlayMode {
+        all[min(max(Int((x + width / 2) / width), 0), all.count - 1)]
     }
 
+    var four: Bool { modes.count > 3 }   // too many for symbol and name side by side
     func name(_ m: PlayMode, _ on: Bool) -> some View {
-        HStack(spacing: 5) { Image(systemName: m.icon).symbolVariant(.fill).foregroundStyle(.tint); Text(m.name).fontWeight(on ? .semibold : .regular) }.lineLimit(1).minimumScaleFactor(0.8)
+        (four ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 5))) {
+            Image(systemName: m.icon).symbolVariant(.fill).foregroundStyle(.tint).frame(height: 17)
+            Text(m.name).font(four ? .callout : .body).fontWeight(on ? .semibold : .regular)
+        }.lineLimit(1).minimumScaleFactor(0.8)
     }
 
     var body: some View {
         GeometryReader { g in
-            let w = g.size.width / CGFloat(PlayMode.allCases.count), start = mode.flatMap(PlayMode.allCases.firstIndex).map { CGFloat($0) * w }
+            let w = g.size.width / CGFloat(modes.count), start = mode.flatMap(modes.firstIndex).map { CGFloat($0) * w }
             let place = { (from: CGFloat, by: CGFloat) in min(max(from + by, 0), g.size.width - w) }
             ZStack(alignment: .leading) {
                 HStack(spacing: 0) {
-                    ForEach(PlayMode.allCases, id: \.self) { m in
-                        Button { pick(m) } label: { name(m, false).opacity(m == mode && moved == nil ? 0 : 1).frame(width: w, height: g.size.height).contentShape(Rectangle()) }
-                            .buttonStyle(.plain).help(m.about).accessibilityLabel(m.name).accessibilityAddTraits(m == mode ? .isSelected : [])
+                    ForEach(modes, id: \.self) { m in
+                        let why = m == .ahead ? aheadWhy : nil
+                        Button { pick(m) } label: { name(m, false).opacity(m == mode && moved == nil ? 0 : why == nil ? 1 : 0.4).frame(width: w, height: g.size.height).contentShape(Rectangle()) }
+                            .buttonStyle(.plain).disabled(why != nil).help(why ?? m.about).accessibilityLabel(m.name).accessibilityAddTraits(m == mode ? .isSelected : [])
                     }
                 }
                 if let start {
                     let x = place(start, moved ?? 0)
-                    name(Self.at(x, w), true).opacity(moved == nil ? 1 : 0).frame(width: w, height: g.size.height).modifier(Glass(shape: Capsule()))   // while it moves, the names show through
+                    let on = Self.at(x, w, modes)
+                    name(on, true).opacity(moved != nil ? 0 : on == .ahead && aheadWhy != nil ? 0.4 : 1).frame(width: w, height: g.size.height).modifier(Glass(shape: Capsule()))   // while it moves, the names show through
                         .scaleEffect(moved == nil ? 1 : 1.08).offset(x: x).allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
             .contentShape(Rectangle())   // the track takes the drag, not the knob: that one moves away under it
             .highPriorityGesture(DragGesture(minimumDistance: 3).updating($moved) { v, m, _ in m = v.translation.width }
-                .onEnded { v in if let start { let m = Self.at(place(start, v.translation.width), w); if m != mode { pick(m) } } })
+                .onEnded { v in if let start { let m = Self.at(place(start, v.translation.width), w, modes); if m != mode && (m != .ahead || aheadWhy == nil) { pick(m) } } })
             .animation(still ? nil : .spring(duration: 0.35, bounce: 0.25), value: mode).animation(still ? nil : .spring(duration: 0.3), value: moved == nil)
         }
-        .frame(height: 36).padding(3).background(.primary.opacity(0.09), in: Capsule())
+        .frame(height: four ? 46 : 36).padding(3).background(.primary.opacity(0.09), in: Capsule())
         .accessibilityElement(children: .contain).accessibilityLabel("Play mode")
     }
 }
@@ -782,7 +808,7 @@ struct PopUp<Icon: View>: View {
 /// The receiver at a glance: how it plays, the way the music goes, and three ways to play.
 struct ReceiverCard: View {
     let tell: Tell, name: String, path: String, dac: String, rate: String
-    let mode: PlayMode?, buffer: Int, cycle: Int, min: Int, enabled: Bool
+    let mode: PlayMode?, modes: [PlayMode], aheadWhy: String?, buffer: Int, cycle: Int, min: Int, enabled: Bool
     var receivers: [Choice] = [], dacs: [Choice] = [], cycles: Values?, buffers: Values?, usbs: Values?
     let run: (String) -> Void, pick: (PlayMode) -> Void
     var sidebar = false, stepsBelow = false   // the three steps warn themselves
@@ -805,7 +831,7 @@ struct ReceiverCard: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 if sidebar { Text("Play Mode").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, -4) }
-                ModeSlider(mode: mode, pick: pick)
+                ModeSlider(mode: mode, modes: modes, aheadWhy: aheadWhy, pick: pick)
                 if !stepsBelow, let problem { Label(problem, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             }.disabled(!enabled || tell.lost).opacity(enabled && !tell.lost ? 1 : 0.4)
         }.padding(.vertical, 6)

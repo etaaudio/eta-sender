@@ -3,6 +3,12 @@
     @MainActor static func main() {
         func ck(_ ok: Bool, line: Int = #line) { if !ok { fatalError("line \(line)") } }
         ck(EtaPanel.samples(20_000, 44_100) == 882 && EtaPanel.samples(20_000, 192_000) == 3840 && EtaPanel.samples(500_000, 768_000) == 384_000)
+        func panel(_ st: [String: Any], _ seen: [(String, String, String)] = [], group: [[String: Any]]? = nil) -> EtaPanel {
+            let p = Player()
+            p.status = (["paired": true, "receiver": "Pi", "group": group as Any] as [String: Any]).merging(st) { $1 }
+            p.peers = ["paired": ["id": "aa", "name": "Pi"], "seen": seen.map { ["id": $0.0, "name": $0.1, "status": $0.2] }]
+            return EtaPanel(p: p)
+        }
         // modes
         ck(PlayMode.of(buffer: 5_000, cycle: 500, min: 500, wifi: false) == .quick && PlayMode.of(buffer: 20_000, cycle: 500, min: 500, wifi: false) == .everyday && PlayMode.of(buffer: 500_000, cycle: 1_000, min: 500, wifi: false) == .smooth)
         ck(PlayMode.of(buffer: 20_000, cycle: 1_000, min: 500, wifi: false) == nil && PlayMode.of(buffer: 300_000, cycle: 4_000, min: 500, wifi: false) == nil)
@@ -11,7 +17,7 @@
         ck(PlayMode.of(buffer: 200_000, cycle: 4_000, min: 500, wifi: true) == .everyday && PlayMode.of(buffer: 20_000, cycle: 500, min: 500, wifi: true) == nil && PlayMode.of(buffer: 500_000, cycle: 1_000, min: 500, wifi: true) == .smooth)
         // from any setting to any mode, and etad never refuses: a buffer holds two sends
         for from in [(500_000, 1_000), (20_000, 500), (5_000, 500), (300_000, 4_000), (500, 250), (1_000, 125), (8_000, 4_000)] {
-            for m in PlayMode.allCases {
+            for m in PlayMode.allCases where m != .ahead {
                 var (buf, cyc) = from, w = Want(buffer: m.buffer(min: 500, wifi: false), cycle: m.cycle(wifi: false), until: 0), sent = 0
                 while let c = w.next(buf, cyc) {
                     sent += 1
@@ -21,16 +27,26 @@
                 ck(PlayMode.of(buffer: buf, cycle: cyc, min: 500, wifi: false) == m)
             }
         }
+        // songs sent ahead: Everyday's sizes and then "ahead on"; away from it, "ahead off" goes first. A sender that doesn't know it hears nothing of it
+        func way(_ from: (Int, Int, Bool?), _ m: PlayMode) -> [String] {
+            var (buf, cyc, on) = from, all: [String] = []
+            let e = panel(["buffer_ms": Double(buf) / 1000, "buffer_min_ms": 0.5, "cycle_setting_us": cyc].merging(on.map { ["ahead": $0] } ?? [:]) { $1 })
+            var w = e.want(for: m)
+            while !w.done(buf, cyc, on), all.count < 9, let c = w.next(buf, cyc, on) {
+                all.append(c)
+                if c.hasPrefix("ahead ") { on = c == "ahead on" } else if c.hasPrefix("cycle ") { cyc = Int(c.dropFirst(6))! } else { buf = Int(Double(c.dropFirst(10))! * 1000) }
+            }
+            ck(w.done(buf, cyc, on) && e.mode(w) == m); return all
+        }
+        ck(way((500_000, 1_000, false), .ahead) == ["cycle 500", "rx buffer 20", "ahead on"] && way((20_000, 500, false), .ahead) == ["ahead on"])
+        ck(way((20_000, 500, true), .smooth) == ["ahead off", "rx buffer 500", "cycle 1000"] && way((20_000, 500, true), .everyday) == ["ahead off"])
+        ck(way((20_000, 500, nil), .smooth) == ["rx buffer 500", "cycle 1000"])
+        ck(panel(["ahead": true, "buffer_ms": 48]).mode == .ahead && panel(["ahead": false, "buffer_ms": 20, "buffer_min_ms": 0.5]).mode == .everyday)
+        ck(panel(["ahead_why": "no receiver"]).aheadWhy == "No receiver" && [0.4, 59.9, 60, 400].map(EtaPanel.long) == ["0 s", "59 s", "1 min", "6 min"])
         // what the real Pi played (at most a few gaps a minute) stays in the menus, what it didn't is left out
         for (b, c) in [(4000, 2000), (4000, 1000), (4000, 500), (4000, 125), (3000, 1000), (3000, 500), (3000, 125), (2000, 500), (2000, 250), (2000, 125), (1500, 250), (1500, 125), (5000, 500), (20000, 500)] { ck(EtaPanel.plays(b, c)) }
         for (b, c) in [(2000, 1000), (1500, 500), (1000, 500), (1000, 250), (1000, 125), (750, 250), (750, 125), (500, 250), (500, 125)] { ck(!EtaPanel.plays(b, c)) }
         // the circles' menus
-        func panel(_ st: [String: Any], _ seen: [(String, String, String)] = [], group: [[String: Any]]? = nil) -> EtaPanel {
-            let p = Player()
-            p.status = (["paired": true, "receiver": "Pi", "group": group as Any] as [String: Any]).merging(st) { $1 }
-            p.peers = ["paired": ["id": "aa", "name": "Pi"], "seen": seen.map { ["id": $0.0, "name": $0.1, "status": $0.2] }]
-            return EtaPanel(p: p)
-        }
         func say(_ c: [Choice]) -> [String] { c.map { ($0.on ? "*" : "") + $0.name + ": " + $0.command } }
         let pi = ("aa", "Pi", "paired"), den = ("bb", "Den", "available")
         ck(panel([:], [pi]).receiverChoices.isEmpty)
@@ -53,6 +69,7 @@
         func tile(_ st: [String: Any], _ i: Int) -> String { let r = panel(st).tiles[i]; return "\(r.value)|\(r.note)|\(r.kind)" }
         ck(tile(["rx": ["gaps": 1, "underruns": 0]], 0) == "1|1 gap, 0 dry, 0 late|bad" && tile([:], 0) == "None|0 gaps, 0 dry, 0 late|good")
         ck(tile(["ppm": -500.0], 1) == "-500.0 ppm|Far off the DAC's|bad" && tile(["ppm": -23.4], 1) == "-23.4 ppm|In step with the DAC|good" && tile([:], 1).hasSuffix("ready"))
+        ck(tile(["stored_s": 400.0, "buffer_ms": 20], 2) == "6 min|Songs sent ahead|ready")
         ck(tile(["level_ms": 19.8, "buffer_ms": 20], 2) == "19.8 ms|of 20 ms|ready" && tile([:], 2).hasPrefix("—"))
         ck(tile(["level_ms": 19.8, "buffer_ms": 20, "rate": 44_100], 2) == "19.8 ms|of 20 ms, 882 samples|ready")
         // the USB cycle's menu: up to half the buffer, and none where the receiver offers none
@@ -77,7 +94,8 @@
         ck(usb(0, false, buffer: 20).isEmpty && panel([:]).usbRows.isEmpty)
         // the picture of network, memory and USB
         // the slider: dropped past the middle, the knob goes to the next name, and never past the ends
-        ck([-50, 0, 49, 51, 149, 151, 900].map { ModeSlider.at($0, 100) } == [.quick, .quick, .quick, .everyday, .everyday, .smooth, .smooth])
+        ck([-50, 0, 49, 51, 149, 151, 900].map { ModeSlider.at($0, 100, [.quick, .everyday, .smooth]) } == [.quick, .quick, .quick, .everyday, .everyday, .smooth, .smooth])
+        ck(ModeSlider.at(900, 100, PlayMode.allCases) == .ahead)
         // the picture: a few pieces
         ck(Fit(buffer: 20_000, cycle: 500, usb: 1000).window == 4_000 && Fit(buffer: 3_000, cycle: 500, usb: 1000).window == 3_000 && Fit(buffer: 20_000, cycle: 500, usb: 0).window == 2_000 && Fit(buffer: 20_000, cycle: 4000, usb: 125).window == 4_000)
         ck([(500, 1000), (1000, 1000), (4000, 500), (500, 0)].map { Fit(buffer: 20_000, cycle: $0.0, usb: $0.1).ratio } == ["2 sends make 1 USB piece", "1 send makes 1 USB piece", "1 send makes 8 USB pieces", "These settings fit together"])
