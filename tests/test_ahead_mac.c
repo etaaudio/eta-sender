@@ -1,6 +1,7 @@
 /* Songs sent ahead (SPEC 10.4), the Mac's side: the real player, control.c and ahead.c, and a receiver in memory that stores what
  * comes, plays it in real time and writes down every frame it played. The right channel numbers the frames, so nothing can be
- * missing, twice or silent unnoticed. Each scene is a process of its own, all at once: about 15 s. make -C mac test-etad;
+ * missing, twice or silent unnoticed. Each scene is a process of its own, all at once: about 15 s. A scene that fails
+ * while this Mac kept the test waiting is tried again, alone, up to 3 times. make -C mac test-etad;
  * by hand: test_ahead_mac <scene> (its log on stderr). SPDX-License-Identifier: MIT */
 #include "etad.h"
 #include "eta_ahead.h"
@@ -15,7 +16,8 @@
 #define SIZE (4u << 20)   /* frames of memory */
 #define SONG 1000000      /* song s, frame f: the number s * SONG + f + 1 */
 #undef assert
-#define assert(x) do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
+static volatile int late;   /* ms this Mac kept a thread waiting beyond its sleep, the most so far */
+#define assert(x) do { if (!(x)) { printf("line %d: %s (held up %d ms at most)\n", __LINE__, #x, late); exit(late > 30 ? 2 : 1); } } while (0)
 const uint8_t etad_broadcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 static const uint8_t mac[6] = { 2, 0, 0, 0, 0, 1 };
 static bpf_if ifs[1] = { { .name = "en3", .mtu = 1500, .ufd = -1 } };
@@ -28,6 +30,14 @@ void iface_refresh(const char *n, bool *l, uint32_t *m) { (void)n; *l = true; *m
 int dnssd_start(dispatch_queue_t x) { (void)x; return 0; }
 const disc_rec *dnssd_table(void) { return none; }
 bool eui64_mac(const struct in6_addr *a, uint8_t m[6]) { (void)a; (void)m; return false; }
+
+static void ms(int n)
+{
+    uint64_t t = etad_now_ns();
+    usleep((useconds_t)n * 1000);
+    int l = (int)((etad_now_ns() - t) / MS) - n;
+    if (l > late) late = l;
+}
 
 /* ---- the receiver ---- */
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -164,12 +174,11 @@ int bpf_send(bpf_if *t, const uint8_t dst[6], const void *buf, size_t len)
 static void *clock_loop(void *x)
 {
     (void)x;
-    for (int i = 0;; i++) { usleep(5000); pthread_mutex_lock(&mu); play(etad_now_ns()); if (i % 20 == 0) say(ETA_T_STATUS, 0); pthread_mutex_unlock(&mu); }
+    for (int i = 0;; i++) { ms(5); pthread_mutex_lock(&mu); play(etad_now_ns()); if (i % 20 == 0) say(ETA_T_STATUS, 0); pthread_mutex_unlock(&mu); }
     return NULL;
 }
 
 /* ---- the scenes ---- */
-static void ms(int n) { usleep((useconds_t)n * 1000); }
 static int file(int s, uint32_t rate, uint32_t n)
 {
     uint32_t h[11] = { 0x46464952, 36 + n * 6, 0x45564157, 0x20746d66, 16, 2u << 16 | 1, rate, rate * 6, 24u << 16 | 6, 0x61746164, n * 6 };
@@ -381,13 +390,24 @@ static const struct { const char *name; void (*f)(void); } scene[] = {
     { "songs in other formats", formats }, { "a song larger than the memory", small }, { "switched off and on; an older receiver", setting } };
 #define N (int)(sizeof scene / sizeof *scene)
 
+static pid_t run(const char *me, int i)
+{
+    pid_t p = fork();
+    if (!p) { char t[8]; snprintf(t, sizeof t, "%d", i); if (!getenv("AHEAD_LOG")) freopen("/dev/null", "w", stderr); execl(me, me, t, NULL); _exit(1); }
+    return p;
+}
+
 int main(int argc, char **argv)
 {
     pid_t p[N];
     int bad = 0, k = argc > 1 ? atoi(argv[1]) : -1;
     if (k < 0) {
-        for (int i = 0; i < N; i++) if (!(p[i] = fork())) { char t[8]; snprintf(t, sizeof t, "%d", i); if (!getenv("AHEAD_LOG")) freopen("/dev/null", "w", stderr); execl(argv[0], argv[0], t, NULL); _exit(1); }
-        for (int i = 0; i < N; i++) { int st; waitpid(p[i], &st, 0); printf("%s songs sent ahead: %s\n", st ? "FAULT" : "ok  ", scene[i].name); bad |= st; }
+        for (int i = 0; i < N; i++) p[i] = run(argv[0], i);
+        for (int i = 0; i < N; i++) {
+            int st; waitpid(p[i], &st, 0);
+            for (int n = 0; n < 3 && WIFEXITED(st) && WEXITSTATUS(st) == 2; n++) { printf("again, this Mac was busy: %s\n", scene[i].name); fflush(stdout); waitpid(run(argv[0], i), &st, 0); }
+            printf("%s songs sent ahead: %s\n", st ? "FAULT" : "ok  ", scene[i].name); bad |= st;
+        }
         return !!bad;
     }
     mem = malloc(SIZE * sizeof *mem);
