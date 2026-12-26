@@ -184,6 +184,7 @@ uint32_t player_read(uint8_t *out, uint32_t frames)
 {
     uint32_t done = 0;
     eta_lock(&P.mu);
+    if (P.songs && P.jump) frames = 0;   /* this stream is about to be closed: what is read now belongs into the next one */
     while (done < frames && settle()) {
         if (P.songs && (!P.nm || P.m[P.nm - 1].idx != P.d_idx) && P.nm < MAXQ)
             P.m[P.nm++] = (mark){ P.put, P.d_pos, P.d_frames, P.d_idx, P.d_ph, P.d_rate, P.d_dop };

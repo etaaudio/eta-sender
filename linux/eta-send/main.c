@@ -592,7 +592,7 @@ static void member_streams(member *m, uint32_t ahead, uint64_t now)
     if (!s.streaming && !s.first_ok) s.first_ok = now;
 #if HAVE_DRV
     if (ahead > s.ahead_ask) ahead = s.ahead_ask;
-    if (ng == 1) s.songs.on = false;
+    if (ng == 1 || !s.streaming) s.songs.on = false;   /* a new stream, a group's too: live, unless it is opened as one of songs here */
     if (ng == 1 && ahead) {
         songs_open(&s.songs, m->gen, s.pfmt, cfg.fmt, cfg.rate, m->cap_frames, ahead, now);
         s.songs_wait = 0;

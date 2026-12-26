@@ -166,7 +166,7 @@ static void arrives(const uint8_t *b, size_t len)
             R.due = 0;
             R.last = T;
             eta_ahead_reset(&R.a);
-            R.ahead = R.store && x.n[ETA_TAG_AHEAD_FRAMES] == 4;
+            R.ahead = R.store && x.v[ETA_TAG_AHEAD_FRAMES] && x.n[ETA_TAG_AHEAD_FRAMES] == 4;
             R.grant = RING;
             if (nstarts < 64) starts[nstarts++] = nplayed;
             R.opens++;
@@ -252,7 +252,7 @@ void drv_set_ppb(int64_t p) { (void)p; }
 drv_stats drv_get_stats(void) { return (drv_stats){ 0 }; }
 static char shown_status[16384], if_mode[80];
 static int ahead_req = -1;
-static char if_req[80];
+static char if_req[80], group_req[80];
 const char *status_default_path(void) { return ""; }
 int status_start(const char *p) { (void)p; return 0; }
 void status_publish(const char *a, const char *b, const char *i) { (void)b; (void)i; snprintf(shown_status, sizeof shown_status, "%s", a); }
@@ -268,18 +268,18 @@ bool status_take_interface(char *o, size_t n) { bool any = if_req[0]; if (any) s
 void status_interface(const char *m, const char *n) { (void)n; snprintf(if_mode, sizeof if_mode, "%s", m); }
 bool status_take_rx_pair(char o[2 * ETA_DEVID_LEN + 1]) { (void)o; return false; }
 bool status_take_rx_output(char *o, size_t n) { (void)o; (void)n; return false; }
-bool status_take_group(char *o, size_t n) { (void)o; (void)n; return false; }
+bool status_take_group(char *o, size_t n) { bool any = group_req[0]; if (any) snprintf(o, n, "%s", group_req); group_req[0] = 0; return any; }
 
 /* ---- driving it ---- */
 static bool loading(void) { eta_phys p; uint32_t r; char j[1200]; if (player_want(&p, &r)) return false; player_json(j, sizeof j); return strstr(j, "\"loading\""); }
 static void run(double sec)
 {
-    for (int k = 0; k < (int)(sec * 500); k++) {   /* 2 ms: a stream sent ahead has its round every other time */
+    for (int k = 0; k < (int)(sec * 500); k++) {   /* 2 ms: a stream sent ahead has its round every other time, and before the timers when a command has just come */
         T += 2 * MS;
         uint8_t b[2000];
         net_addr a;
         int n;
-        if (songs_streaming()) { if (k & 1) songs_send(T); }
+        if (songs_streaming()) { if (!(k & 1)) songs_send(T); }
         else if (s.streaming) send_cycle(T);
         while ((n = net_tx_recv(&s.net, b, sizeof b, &a)) > 0) on_packet(b, n, &a, T);
         timers(T);
@@ -299,6 +299,7 @@ static bool counts(uint32_t from, uint32_t to)   /* played[from..to] is one unbr
     for (uint32_t i = from + 1; i < to; i++) if (played[i] != played[i - 1] + 1) { printf("     at %u: %08x after %08x\n", i, played[i], played[i - 1]); return false; }
     return to > from;
 }
+static bool near_last(uint32_t i) { return abs((int)(played[starts[i]] - played[starts[i] - 1])) < (int)RATE / 100; }   /* stream i goes on within 10 ms of the last: nobody said where the DAC stopped */
 static char files[3][64];
 static void wav(int f, uint32_t rate, uint32_t frames)
 {
@@ -420,6 +421,20 @@ int main(void)
     must(R.opens == 2 && R.rate == 48000 && counts(0, 6 * RATE) && starts[1] == 6 * RATE && played[6 * RATE] == num(2, 0), "a song at another rate waits until the first has been heard");
     run(6);
     must(says("\"player\":null") && !R.streaming && nplayed == 6 * RATE + 5 * 48000 && counts(6 * RATE, nplayed), "the end: every frame was heard");
+
+    play(0, -1); run(3.5);
+    must(R.ahead && s.songs.end == 6 * RATE && s.songs.t.arrived == 6 * RATE, "one song, stored completely");
+    cmd("play prev"); run(1);
+    must(R.opens == 2 && played[starts[1]] == num(0, 0) && counts(starts[1], nplayed), "from its start again: the first moment isn't cut off");
+    run(2.5); cmd("play seek 1"); run(1);
+    must(R.opens == 3 && played[starts[2]] == num(0, RATE) && counts(starts[2], nplayed), "nor after a seek");
+
+    play(1, -1); run(3);
+    strcpy(group_req, "Shelf,Attic"); run(8);   /* nobody is called Attic: the group plays without it */
+    must(ng == 2 && R.streaming && !R.ahead && R.opens == 2 && nplayed - starts[1] > 2 * RATE && counts(starts[1], nplayed) && near_last(1), "a group is chosen: it plays live, and goes on where it was");
+    strcpy(group_req, "Shelf"); run(4);
+    must(ng == 1 && R.streaming && R.opens == 2 && counts(starts[1], nplayed), "one receiver again: it plays on");
+    cmd("play stop"); run(1);
 
     puts("an update to the receiver");
     eta_update u = { 0 };
