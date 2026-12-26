@@ -9,6 +9,8 @@ struct EtaPanel: View {
     @ObservedObject var p: Player
     var pairedRow: ((_ name: String, _ caption: String, _ toggle: AnyView) -> AnyView)?   // the app's own row for the paired receiver (ETA Player: with its update)
     var pill: (() -> Void)?   // only the three icons, small, for a toolbar; a click calls this
+    var over: Binding<Bool>?   // whether the mouse is over them
+    var tag = false   // only their names, on glass
     var sidebar = false   // laid out like the sidebar of Apple's own apps: no boxes, small headings, rows with an icon, the details at the bottom
     @State private var confirmUnpair = false
     @State private var otherDacs = false   // the receiver's unused DACs, folded away
@@ -363,8 +365,10 @@ struct EtaPanel: View {
 
     var body: some View {
         Group {
-            if let pill {
-                Button(action: pill) { PathPill(tell: tell, name: s("receiver"), path: wifi.map { $0 ? "Wi-Fi" : "Cable" } ?? "", dac: p.status["dac"] as? String ?? "", rate: rateName) }.buttonStyle(.plain)
+            if tag {
+                PathTag(tell: tell, name: s("receiver"), path: wifi.map { $0 ? "Wi-Fi" : "Cable" } ?? "", dac: p.status["dac"] as? String ?? "", rate: rateName)
+            } else if let pill {
+                Button(action: pill) { PathPill(tell: tell, name: s("receiver"), path: wifi.map { $0 ? "Wi-Fi" : "Cable" } ?? "", dac: p.status["dac"] as? String ?? "", rate: rateName, over: over) }.buttonStyle(.plain)
             } else {
             if sidebar {
                 VStack(spacing: 0) {
@@ -874,11 +878,11 @@ struct ReceiverCard: View {
     }
 }
 
-/// The way of the sound with the panel closed: the three icons, small. The names are in the text under the mouse.
+/// The way of the sound with the panel closed: the three icons, small. With the mouse over them `over` is set, for a PathTag below.
 struct PathPill: View {
     let tell: Tell, name: String, path: String, dac: String, rate: String
-    @State private var card = false
-    @State private var soon: Task<Void, Never>?   // a mouse only passing by opens nothing
+    var over: Binding<Bool>?
+    @State private var soon: Task<Void, Never>?   // a mouse only passing by shows nothing
     var body: some View {
         HStack(spacing: 6) {
             disc("laptopcomputer")
@@ -887,32 +891,31 @@ struct PathPill: View {
             line(tell.lost ? .gray.opacity(0.4) : tell.tone)
             disc("speaker.wave.2").opacity(tell.lost || dac.isEmpty ? 0.4 : 1)
         }.padding(.horizontal, 6).contentShape(Rectangle()).accessibilityElement(children: .ignore).accessibilityLabel(about)
-            .onHover { over in
+            .onHover { on in
                 soon?.cancel()
-                soon = Task { @MainActor in try? await Task.sleep(for: .milliseconds(over ? 300 : 150)); if !Task.isCancelled { card = over } }
+                soon = Task { @MainActor in try? await Task.sleep(for: .milliseconds(on ? 250 : 80)); if !Task.isCancelled { over?.wrappedValue = on } }
             }
-            .onDisappear { soon?.cancel() }
-            .popover(isPresented: $card, arrowEdge: .bottom) { details.interactiveDismissDisabled() }   // else the first click only closes the card
-    }
-    /// With the mouse over the icons: how it plays, and what each of them stands for.
-    var details: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) { Circle().fill(tell.tone).frame(width: 8, height: 8); Text(tell.title).font(.headline) }
-            if !tell.quiet, !tell.text.isEmpty { Text(tell.text).font(.callout).foregroundStyle(.secondary) }
-            row("laptopcomputer", "Your Mac", "")
-            if !tell.lost {
-                row("cpu", name, path)
-                if !dac.isEmpty { row("speaker.wave.2", dac, rate) }
-            }
-        }.fixedSize().padding(16)   // long names stay whole
-    }
-    func row(_ icon: String, _ title: String, _ text: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon).symbolVariant(.fill).font(.system(size: 14)).frame(width: 22)
-            Text(title); Spacer(minLength: 24); Text(text).foregroundStyle(.secondary)
-        }
+            .onDisappear { soon?.cancel(); over?.wrappedValue = false }
     }
     var about: String { (tell.lost ? [tell.title, tell.text] : [tell.title, name, dac, rate]).filter { !$0.isEmpty }.joined(separator: ", ") }
     func line(_ c: Color) -> some View { Capsule().fill(c).frame(width: 14, height: 3) }
     func disc(_ icon: String) -> some View { Image(systemName: icon).symbolVariant(.fill).font(.system(size: 14)).frame(width: 24, height: 24) }
+}
+
+/// What the icons of the PathPill stand for, on glass below them. The status only when there is something to do: else the lines say it.
+struct PathTag: View {
+    let tell: Tell, name: String, path: String, dac: String, rate: String
+    var body: some View {
+        VStack(spacing: 8) {
+            if !tell.quiet { column(tell.title, tell.text) }
+            if !tell.lost {
+                HStack(alignment: .top, spacing: 22) {
+                    column("Your Mac", ""); column(name, path); if !dac.isEmpty { column(dac, rate) }
+                }
+            }
+        }.fixedSize().padding(.horizontal, 18).padding(.vertical, 11).modifier(Glass(shape: RoundedRectangle(cornerRadius: 20)))
+    }
+    func column(_ title: String, _ text: String) -> some View {
+        VStack(spacing: 2) { Text(title).fontWeight(.medium); if !text.isEmpty { Text(text).font(.caption).foregroundStyle(.secondary) } }
+    }
 }
