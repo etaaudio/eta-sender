@@ -364,7 +364,7 @@ struct EtaPanel: View {
     var body: some View {
         Group {
             if let pill {
-                Button(action: pill) { PathPill(tell: tell, name: s("receiver"), dac: p.status["dac"] as? String ?? "", rate: rateName) }.buttonStyle(.plain)
+                Button(action: pill) { PathPill(tell: tell, name: s("receiver"), path: wifi.map { $0 ? "Wi-Fi" : "Cable" } ?? "", dac: p.status["dac"] as? String ?? "", rate: rateName) }.buttonStyle(.plain)
             } else {
             if sidebar {
                 VStack(spacing: 0) {
@@ -876,7 +876,9 @@ struct ReceiverCard: View {
 
 /// The way of the sound with the panel closed: the three icons, small. The names are in the text under the mouse.
 struct PathPill: View {
-    let tell: Tell, name: String, dac: String, rate: String
+    let tell: Tell, name: String, path: String, dac: String, rate: String
+    @State private var card = false
+    @State private var soon: Task<Void, Never>?   // a mouse only passing by opens nothing
     var body: some View {
         HStack(spacing: 6) {
             disc("laptopcomputer")
@@ -884,7 +886,31 @@ struct PathPill: View {
             disc("cpu")
             line(tell.lost ? .gray.opacity(0.4) : tell.tone)
             disc("speaker.wave.2").opacity(tell.lost || dac.isEmpty ? 0.4 : 1)
-        }.padding(.horizontal, 6).contentShape(Rectangle()).help(about).accessibilityElement(children: .ignore).accessibilityLabel(about)
+        }.padding(.horizontal, 6).contentShape(Rectangle()).accessibilityElement(children: .ignore).accessibilityLabel(about)
+            .onHover { over in
+                soon?.cancel()
+                soon = Task { @MainActor in try? await Task.sleep(for: .milliseconds(over ? 300 : 150)); if !Task.isCancelled { card = over } }
+            }
+            .onDisappear { soon?.cancel() }
+            .popover(isPresented: $card, arrowEdge: .bottom) { details.interactiveDismissDisabled() }   // else the first click only closes the card
+    }
+    /// With the mouse over the icons: how it plays, and what each of them stands for.
+    var details: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) { Circle().fill(tell.tone).frame(width: 8, height: 8); Text(tell.title).font(.headline) }
+            if !tell.quiet, !tell.text.isEmpty { Text(tell.text).font(.callout).foregroundStyle(.secondary) }
+            row("laptopcomputer", "Your Mac", "")
+            if !tell.lost {
+                row("cpu", name, path)
+                if !dac.isEmpty { row("speaker.wave.2", dac, rate) }
+            }
+        }.fixedSize().padding(16)   // long names stay whole
+    }
+    func row(_ icon: String, _ title: String, _ text: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).symbolVariant(.fill).font(.system(size: 14)).frame(width: 22)
+            Text(title); Spacer(minLength: 24); Text(text).foregroundStyle(.secondary)
+        }
     }
     var about: String { (tell.lost ? [tell.title, tell.text] : [tell.title, name, dac, rate]).filter { !$0.isEmpty }.joined(separator: ", ") }
     func line(_ c: Color) -> some View { Capsule().fill(c).frame(width: 14, height: 3) }
