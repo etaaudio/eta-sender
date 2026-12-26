@@ -384,10 +384,26 @@ static void setting(void)   /* off and on in the middle of a song; and a receive
     end();
 }
 
+static void skips(void)   /* the ordinary way: a quick receiver opens the next stream within 1 ms, and up to 1.2.5 every seventh skip was 2 s of silence */
+{
+    uint32_t len[8] = { HZ * 2, HZ * 2, HZ * 2, HZ * 2, HZ * 2, HZ * 2, HZ * 2, HZ * 2 };   /* no more: the numbers have 24 bits */
+    cannot = true;
+    start(8, one, len);
+    UNTIL(begun(), 1000);
+    for (int i = 0, song = 0; i < 28; i++) {   /* to the last and back, twice */
+        int dir = i / 7 % 2 ? -1 : 1;
+        ms(100 + (int)arc4random_uniform(150));
+        play_skip(dir);
+        song += dir;
+        UNTIL(heard[nh - 1].from == song * SONG + 1, 600);
+    }
+    end();
+}
+
 static const struct { const char *name; void (*f)(void); } scene[] = {
     { "three songs, 5% lost", songs }, { "breaks shorter than what is stored", break_ }, { "a break that is longer", dry }, { "the end during a break", ended },
     { "pause, next, back, jump", buttons }, { "a pause during a break", away_pause }, { "the receiver restarts", restart }, { "another sender takes it", taken },
-    { "songs in other formats", formats }, { "a song larger than the memory", small }, { "switched off and on; an older receiver", setting } };
+    { "songs in other formats", formats }, { "a song larger than the memory", small }, { "switched off and on; an older receiver", setting }, { "28 skips, not sent ahead", skips } };
 #define N (int)(sizeof scene / sizeof *scene)
 
 static pid_t run(const char *me, int i)
