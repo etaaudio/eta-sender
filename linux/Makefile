@@ -8,16 +8,19 @@ ETA_FLAGS := -std=c11 -Wall -Wextra $(WERROR) -D_GNU_SOURCE -I$(COMMON)
 
 SEND_SRC := eta-send/main.c eta-send/net_tx.c eta-send/net_tx_udp.c $(COMMON)/eta_conf.c \
             $(COMMON)/eta_proto.c $(COMMON)/eta_timeline.c $(COMMON)/eta_clock.c $(COMMON)/eta_testsignal.c $(COMMON)/eta_format.c
-SEND_LINUX := eta-send/source_aloop.c eta-send/status.c eta-send/player.c $(COMMON)/eta_decode.c $(COMMON)/eta_flac.c
+THIRD := ../eta-protocol/third_party
+UPDATE_SRC := eta-send/updates.c ../mac/Daemon/update.c $(COMMON)/eta_update.c $(THIRD)/monocypher/monocypher.c $(THIRD)/monocypher/monocypher-ed25519.c $(THIRD)/sha-2/sha-256.c
+SEND_LINUX := eta-send/source_aloop.c eta-send/status.c eta-send/player.c $(COMMON)/eta_decode.c $(COMMON)/eta_flac.c $(UPDATE_SRC)
+ETA_FLAGS += -I$(THIRD)/monocypher -I$(THIRD)/sha-2
 
 all: eta-send/eta-send
 
-eta-send/eta-send: $(SEND_SRC) $(SEND_LINUX) $(wildcard eta-send/*.h) $(wildcard $(COMMON)/*.h)
-	$(CC) $(CFLAGS) $(ETA_FLAGS) $(SEND_SRC) $(SEND_LINUX) -o $@ -lm -lasound -lpthread
+eta-send/eta-send: $(SEND_SRC) $(SEND_LINUX) $(wildcard eta-send/*.h) ../mac/Daemon/update.h $(wildcard $(COMMON)/*.h)
+	$(CC) $(CFLAGS) $(ETA_FLAGS) -DETA_SEND_UPDATES $(SEND_SRC) $(SEND_LINUX) -o $@ -lm -lasound -lpthread
 
 # ETA's tests/ci_loopback.sh "rate": --driver with a pretend sound device
 eta-send/eta-send-stub: eta-send/eta-send ../tests/stub_drv.c
-	$(CC) $(CFLAGS) $(ETA_FLAGS) $(SEND_SRC) ../tests/stub_drv.c $(filter-out eta-send/source_aloop.c,$(SEND_LINUX)) -o $@ -lm -lpthread
+	$(CC) $(CFLAGS) $(ETA_FLAGS) -DETA_SEND_UPDATES $(SEND_SRC) ../tests/stub_drv.c $(filter-out eta-send/source_aloop.c,$(SEND_LINUX)) -o $@ -lm -lpthread
 
 # macOS: the same sender over BPF (M0 test a). make -C linux eta-send-mac; run with sudo.
 eta-send-mac: $(subst net_tx.c,net_tx_bpf.c,$(SEND_SRC)) eta-send/net_tx.h

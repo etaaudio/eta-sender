@@ -10,4 +10,11 @@ $CC tests/test_drv_point.c -o "$OUT/test_drv_point"
 $CC -O2 tests/test_drv_clock.c -o "$OUT/test_drv_clock" -lm
 P=eta-protocol/common
 $CC -Wno-unused-function -I linux/eta-send -I windows tests/test_switch_send.c $P/eta_proto.c $P/eta_timeline.c $P/eta_clock.c $P/eta_testsignal.c $P/eta_format.c $P/eta_conf.c -lm -o "$OUT/test_switch_send"
-for t in drv_point drv_clock switch_send; do echo "== $t"; "$OUT/test_$t"; done
+if [ "$(uname)" = Linux ]; then   # songs sent ahead, receiver updates, network interfaces: the real player
+    X=eta-protocol/third_party
+    $CC -Wno-unused-function -DETA_SEND_UPDATES -D_GNU_SOURCE -I linux/eta-send -I windows -I mac/Daemon -I $X/monocypher -I $X/sha-2 tests/test_ahead_send.c \
+        linux/eta-send/player.c linux/eta-send/updates.c mac/Daemon/update.c $P/eta_update.c $X/monocypher/monocypher.c $X/monocypher/monocypher-ed25519.c $X/sha-2/sha-256.c \
+        $P/eta_decode.c $P/eta_flac.c $P/eta_proto.c $P/eta_timeline.c $P/eta_clock.c $P/eta_testsignal.c $P/eta_format.c $P/eta_conf.c -lm -lpthread -o "$OUT/test_ahead_send"
+    more=ahead_send
+fi
+for t in drv_point drv_clock switch_send ${more:-}; do echo "== $t"; "$OUT/test_$t"; done

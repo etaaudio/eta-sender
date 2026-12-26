@@ -68,6 +68,9 @@ do it.
 .BI \-\-iface " if"
 Network interface toward the receiver.
 Required.
+Another one chosen over the status socket
+.RB ( "interface" )
+is used instead, until this option names a different one.
 .TP
 .BI \-\-format " fmt"
 .BR S16_LE ,
@@ -124,6 +127,30 @@ Service settings; template in
 .TP
 .I /var/lib/eta-send
 The service's DEVICE_ID, group and cycle.
+.SH STATUS SOCKET
+ETA Player and
+.BR eta-tui (1)
+control the sender with one-line commands. Among them:
+.TP
+.BR "ahead on" | off
+Songs from the file player are sent ahead, faster than they play, and stored in the receiver's memory, so
+that a network that stops for a while isn't heard.
+For one receiver that can store them; off by default.
+.TP
+.BI "interface " name\fR|\fBauto
+The network interface to use, from
+.BR interfaces .
+.B auto
+takes a cable with a link before Wi-Fi, and another interface once no receiver answers.
+It never changes while music plays.
+.TP
+.BI "rx update " file
+Send an update file to the receiver.
+.B status
+says how far it is.
+The music stops, and nothing plays until it is done.
+.B "rx update-check"
+only says which version the file has.
 .SH EXAMPLES
 .nf
 sudo eta-setup sender                         # the usual way

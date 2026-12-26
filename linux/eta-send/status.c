@@ -9,6 +9,10 @@
 #include "status.h"
 #include "eta_thread.h"
 #include "player.h"
+#include "net_tx.h"
+#ifdef ETA_SEND_UPDATES
+#include "updates.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,12 +36,13 @@ typedef int sock_t;
 
 static eta_mutex mu;
 static char *snap[3];        /* status, peers, interfaces */
-static uint32_t unpair_req, cycle_req, rxbuf_req, block_req, dsd_req, mode_req, asw_req;   /* 0 = none; block_req, dsd_req, mode_req, asw_req: the value + 1 */
+static uint32_t unpair_req, cycle_req, rxbuf_req, block_req, dsd_req, mode_req, asw_req, ahead_req;   /* 0 = none; from block_req on: the value + 1 */
 static char rxpair_req[2 * ETA_DEVID_LEN + 1];       /* "" = none */
 static char group_req[8 * 66];   /* revision 1.9: `group a,b`; valid while group_set */
 static bool group_set;
 static char rxout_req[4 * 66];   /* revision 1.10: `rx output a b`; valid while rxout_set */
 static bool rxout_set;
+static char iface_req[80], if_mode[80], if_name[80];   /* `interface <name>`, "" = none; what is chosen, and in use */
 static sock_t lsock = BAD_SOCK;
 
 const char *status_default_path(void)
@@ -55,16 +60,91 @@ const char *status_default_path(void)
     return p;
 }
 
+/* Quoted for JSON: UTF-8 kept. */
+static const char *quoted(const char *in, char *o, size_t cap)
+{
+    size_t k = 0;
+    o[k++] = '"';
+    for (; *in && k + 3 < cap; in++) {
+        if (*in == '"' || *in == '\\') o[k++] = '\\';
+        o[k++] = (unsigned char)*in < 0x20 ? '?' : *in;
+    }
+    o[k++] = '"';
+    o[k] = 0;
+    return o;
+}
+
+/* Asked of the system here, not in the main loop: it takes milliseconds, and music may be playing. */
+#define MAX_IFS 24
+static int list_interfaces(net_if *l, char mode[80])
+{
+    char now[80];
+    eta_lock(&mu);
+    strcpy(mode, if_mode);
+    strcpy(now, if_name);
+    eta_unlock(&mu);
+    int n = net_list(l, MAX_IFS - 1), i = 0;
+    while (i < n && strcmp(l[i].name, now)) i++;
+    if (now[0] && i == n) {   /* one of another kind, given with --iface */
+        l[n] = (net_if){ .link = true, .wifi = net_wifi(now) };
+        strcpy(l[n].name, now);
+        strcpy(l[n++].label, now);
+    }
+    if (now[0] && i) { net_if t = l[0]; l[0] = l[i]; l[i] = t; }   /* the one in use first */
+    return n;
+}
+
+static char *interfaces_json(void)
+{
+    static net_if l[MAX_IFS];   /* one thread serves */
+    char mode[80], a[200], b[300];
+    int n = list_interfaces(l, mode);
+    size_t cap = 256 + (size_t)n * 640;
+    char *o = malloc(cap);
+    if (!o) return NULL;
+    int k = snprintf(o, cap, "{\"ok\":true,\"mode\":%s,\"interfaces\":[", quoted(mode, a, sizeof a));
+    for (int i = 0; i < n; i++)
+        k += snprintf(o + k, cap - (size_t)k, "%s{\"name\":%s,\"kind\":\"%s\",\"label\":%s,\"mtu\":%u,\"link\":%s,\"selected\":%s}", i ? "," : "",
+                      quoted(l[i].name, a, sizeof a), l[i].wifi ? "wifi" : "ethernet", quoted(l[i].label, b, sizeof b), l[i].mtu, l[i].link ? "true" : "false",
+                      i ? "false" : "true");
+    snprintf(o + k, cap - (size_t)k, "]}");
+    return o;
+}
+
+static bool known_interface(const char *name)
+{
+    static net_if l[MAX_IFS];
+    char mode[80];
+    int n = list_interfaces(l, mode);
+    for (int i = 0; i < n; i++) if (!strcmp(l[i].name, name)) return true;
+    return false;
+}
+
 static char *reply_for(char *cmd, const player_who *who)
 {
     cmd[strcspn(cmd, "\r\n")] = 0;
     int i = !strcmp(cmd, "status") ? 0 : !strcmp(cmd, "peers") ? 1 : !strcmp(cmd, "interfaces") ? 2 : -1;
+    if (i == 2) {
+        eta_lock(&mu);
+        bool any = if_name[0];
+        eta_unlock(&mu);
+        char *o = any ? interfaces_json() : NULL;
+        if (o) return o;
+    }
     if (i >= 0) {
         eta_lock(&mu);
         char *o = strdup(snap[i] ? snap[i] : "{\"ok\":false,\"error\":\"not ready\"}");
         eta_unlock(&mu);
         return o;
     }
+#ifdef ETA_SEND_UPDATES
+    if (!strncmp(cmd, "rx update ", 10) || !strncmp(cmd, "rx update-check ", 16)) {
+        char *o = malloc(512);
+        if (o) updates_command(cmd, who, o, 512);
+        return o;
+    }
+    if (updates_running()) return strdup("{\"ok\":false,\"error\":\"the receiver is being updated: wait until that is done\"}");
+#endif
     if (!strncmp(cmd, "play ", 5)) {
         char *o = malloc(4096);
         if (o) player_command(cmd, who, o, 4096);
@@ -136,12 +216,19 @@ static char *reply_for(char *cmd, const player_who *who)
     } else if (!strcmp(cmd, "autoswitch on") || !strcmp(cmd, "autoswitch off")) {
         req = &asw_req;
         v = cmd[12] == 'n' ? 2 : 1;
+    } else if (!strcmp(cmd, "ahead on") || !strcmp(cmd, "ahead off")) {
+        req = &ahead_req;
+        v = cmd[7] == 'n' ? 2 : 1;
+    } else if (!strncmp(cmd, "interface ", 10)) {
+        const char *n = cmd + 10;
+        if (strcmp(n, "auto") && !known_interface(n)) bad = "no network interface of that name (interfaces lists them)";
+        else {
+            eta_lock(&mu);
+            snprintf(iface_req, sizeof iface_req, "%s", n);
+            eta_unlock(&mu);
+            return strdup("{\"ok\":true}");
+        }
     } else if (!strncmp(cmd, "pair ", 5)) bad = "pair from the receiver: eta-tui there, key p";
-#ifdef _WIN32
-    else if (!strncmp(cmd, "interface ", 10)) bad = "the interface is set at install (install.ps1 -Interface) or with --iface";
-#else
-    else if (!strncmp(cmd, "interface ", 10)) bad = "the interface is set with eta-setup sender, or --iface";
-#endif
     else bad = "unknown command";
     if (req) {
         eta_lock(&mu);
@@ -288,6 +375,28 @@ bool status_take_group(char *out, size_t cap)
     group_set = false;
     eta_unlock(&mu);
     return r;
+}
+
+int status_take_ahead(void) { return lsock != BAD_SOCK ? (int)take(&ahead_req) - 1 : -1; }
+
+bool status_take_interface(char *out, size_t cap)
+{
+    if (lsock == BAD_SOCK) return false;
+    eta_lock(&mu);
+    bool r = iface_req[0];
+    if (r) snprintf(out, cap, "%s", iface_req);
+    iface_req[0] = 0;
+    eta_unlock(&mu);
+    return r;
+}
+
+void status_interface(const char *mode, const char *name)
+{
+    if (lsock == BAD_SOCK) return;
+    eta_lock(&mu);
+    snprintf(if_mode, sizeof if_mode, "%s", mode);
+    snprintf(if_name, sizeof if_name, "%s", name);
+    eta_unlock(&mu);
 }
 
 int status_take_dsd(void) { return lsock != BAD_SOCK ? (int)take(&dsd_req) - 1 : -1; }

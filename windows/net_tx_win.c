@@ -36,28 +36,68 @@ static int fail(net_tx *n, const char *what)
 static bool wifi;   /* the adapter net_udp_open found */
 bool net_wifi(const char *ifname) { (void)ifname; return wifi; }
 
-/* Walk the adapters; with list set, print them, else find `name`. Returns the adapter's IPv6 index or 0. */
-static unsigned adapters(const char *name, uint32_t *mtu, int list)
+static IP_ADAPTER_ADDRESSES *all_adapters(void)   /* free() it; NULL: none */
 {
     ULONG len = 32768;
     IP_ADAPTER_ADDRESSES *aa = NULL;
     for (int tries = 0; tries < 3; tries++) {
         free(aa);
-        if (!(aa = malloc(len))) return 0;
+        if (!(aa = malloc(len))) return NULL;
         ULONG r = GetAdaptersAddresses(AF_INET6, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, NULL, aa, &len);
-        if (r == NO_ERROR) break;
-        if (r != ERROR_BUFFER_OVERFLOW) { free(aa); return 0; }
+        if (r == NO_ERROR) return aa;
+        if (r != ERROR_BUFFER_OVERFLOW) break;
     }
+    free(aa);
+    return NULL;
+}
+
+static bool has_ll(const IP_ADAPTER_ADDRESSES *a)   /* a link-local IPv6 address */
+{
+    for (const IP_ADAPTER_UNICAST_ADDRESS *u = a->FirstUnicastAddress; u; u = u->Next) {
+        const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)u->Address.lpSockaddr;
+        if (s6->sin6_family == AF_INET6 && s6->sin6_addr.s6_addr[0] == 0xfe && (s6->sin6_addr.s6_addr[1] & 0xc0) == 0x80) return true;
+    }
+    return false;
+}
+
+int net_list(net_if *out, int cap)
+{
+    if (!wsa_ready()) return 0;
+    IP_ADAPTER_ADDRESSES *aa = all_adapters();
+    int n = 0;
+    for (IP_ADAPTER_ADDRESSES *a = aa; a && n < cap; a = a->Next) {
+        bool w = a->IfType == IF_TYPE_IEEE80211;
+        if ((!w && a->IfType != IF_TYPE_ETHERNET_CSMACD) || !a->Ipv6IfIndex) continue;
+        net_if *i = &out[n];
+        memset(i, 0, sizeof *i);
+        /* a name or description that doesn't fit fails and is left out: half of one opens nothing */
+        if (!WideCharToMultiByte(CP_UTF8, 0, a->FriendlyName, -1, i->name, sizeof i->name, NULL, NULL)) continue;
+        if (!WideCharToMultiByte(CP_UTF8, 0, a->Description, -1, i->label, sizeof i->label, NULL, NULL)) snprintf(i->label, sizeof i->label, "%s", i->name);
+        i->wifi = w;
+        i->link = a->OperStatus == IfOperStatusUp && has_ll(a);
+        i->mtu = (uint32_t)a->Mtu;
+        n++;
+    }
+    free(aa);
+    return n;
+}
+
+void net_udp_close(net_tx *n)
+{
+    if (n->fd >= 0) closesocket((SOCKET)n->fd);
+    n->fd = -1;
+}
+
+/* Walk the adapters; with list set, print them, else find `name`. Returns the adapter's IPv6 index or 0. */
+static unsigned adapters(const char *name, uint32_t *mtu, int list)
+{
+    IP_ADAPTER_ADDRESSES *aa = all_adapters();
     unsigned found = 0;
     char want_idx[16];
     for (IP_ADAPTER_ADDRESSES *a = aa; a; a = a->Next) {
         char fn[256] = "";
         WideCharToMultiByte(CP_UTF8, 0, a->FriendlyName, -1, fn, sizeof fn, NULL, NULL);
-        bool ll = false;
-        for (IP_ADAPTER_UNICAST_ADDRESS *u = a->FirstUnicastAddress; u; u = u->Next) {
-            const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)u->Address.lpSockaddr;
-            if (s6->sin6_family == AF_INET6 && s6->sin6_addr.s6_addr[0] == 0xfe && (s6->sin6_addr.s6_addr[1] & 0xc0) == 0x80) ll = true;
-        }
+        bool ll = has_ll(a);
         if (list) {
             if (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
             printf("  %-28s index %-3lu mtu %-5lu %-4s %s\n", fn, (unsigned long)a->Ipv6IfIndex, (unsigned long)a->Mtu,

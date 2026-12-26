@@ -8,7 +8,7 @@ UPDATE_INC := -I../eta-protocol/third_party/monocypher -I../eta-protocol/third_p
 
 daemon: $(OUT)/etad
 
-$(OUT)/etad: $(ETAD_SRC) Daemon/etad.h Daemon/etad_log.h ../linux/eta-send/switch.h Shared/eta_shm.h Shared/eta_xpc.h $(wildcard $(COMMON)/*.h)
+$(OUT)/etad: $(ETAD_SRC) Daemon/etad.h Daemon/update.h Daemon/etad_log.h ../linux/eta-send/switch.h Shared/eta_shm.h Shared/eta_xpc.h $(wildcard $(COMMON)/*.h)
 	@mkdir -p $(OUT)
 	$(CC) $(CFLAGS) -IDaemon $(UPDATE_INC) $(ETAD_SRC) -framework CoreFoundation -framework SystemConfiguration -framework AudioToolbox -o $@
 	codesign -s - -f $@
