@@ -7,6 +7,7 @@
 #include "eta_testsignal.h"
 #include <assert.h>
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -116,15 +117,48 @@ int main(void)
             }
         printf("ok   DSF and DFF (DSD64, DSD128) decode to the exact DSD words; DoP carries them with alternating markers\n");
     } else printf("skip DSF/DFF: set ETA_MKFILE to an eta-mkfile binary\n");
-    /* lossy: refused */
-    snprintf(out, sizeof out, "%s/t.m4a", dir);
-    snprintf(cmd, sizeof cmd, "afconvert -f m4af -d aac '%s/t16.wav' '%s'", dir, out);
-    run(cmd);
-    uint32_t phys, r;
-    uint64_t frames;
-    const char *err;
-    assert(!dec_open(open(out, O_RDONLY), &phys, &r, &frames, &err) && strstr(err, "lossless"));
-    printf("ok   AAC refused: %s\nall passed\n", err);
+    /* AAC and float play as 24-bit PCM and say that it isn't exact; one channel plays on both sides, exactly */
+    static const struct { const char *what, *how, *ext; uint32_t phys; bool exact; } more[] = {
+        { "AAC", "-f m4af -d aac -b 256000", "m4a", ETA_SHM_PHYS_S24_3, false }, { "float WAV", "-f WAVE -d LEF32", "wav", ETA_SHM_PHYS_S24_3, false },
+        { "mono WAV", "-f WAVE -d LEI16 -c 1", "wav", ETA_SHM_PHYS_S16, true }, { "mono FLAC", "-f flac -d flac -c 1", "flac", ETA_SHM_PHYS_S16, true },
+        { "mono AAC", "-f m4af -d aac -c 1", "m4a", ETA_SHM_PHYS_S24_3, false } };
+    snprintf(out, sizeof out, "%s/tone.wav", dir);
+    int16_t *tone = malloc(FRAMES * 4);
+    uint8_t h[44];
+    FILE *o = fopen(wav, "rb");
+    snprintf(cmd, sizeof cmd, "%s/t16.wav", dir);
+    assert(tone && o && !fclose(o) && (o = fopen(cmd, "rb")) && fread(h, 1, 44, o) == 44 && !fclose(o));
+    for (int i = 0; i < FRAMES; i++) { tone[2 * i] = (int16_t)((i % 400 - 200) * 60); tone[2 * i + 1] = (int16_t)(-tone[2 * i] / 2); }   /* 110 Hz saws: left, and right upside down at half */
+    assert((o = fopen(out, "wb")) && fwrite(h, 1, 44, o) == 44 && fwrite(tone, 4, FRAMES, o) == FRAMES && !fclose(o));
+    for (int k = 0; k < 5; k++) {
+        char f[300];
+        snprintf(f, sizeof f, "%s/more%d.%s", dir, k, more[k].ext);
+        snprintf(cmd, sizeof cmd, "afconvert %s '%s' '%s'", more[k].how, out, f);
+        run(cmd);
+        uint32_t ph, rr, b = more[k].phys == ETA_SHM_PHYS_S16 ? 2 : 3;
+        uint64_t n;
+        const char *e;
+        dec *d = dec_open(open(f, O_RDONLY), &ph, &rr, &n, &e);
+        if (!d) { printf("FAIL %s: %s\n", more[k].what, e); exit(1); }
+        assert(ph == more[k].phys && rr == 44100 && dec_exact(d) == more[k].exact && n >= FRAMES && n < FRAMES + 3000);
+        uint8_t *g = calloc(FRAMES, 2 * b);
+        assert(g && dec_read(d, g, FRAMES) == FRAMES);
+        double same = 0, l2 = 0, w2 = 0;
+        for (int i = 0; i < FRAMES; i++) {
+            const uint8_t *s = g + (size_t)i * 2 * b;
+            if (k >= 2) assert(!memcmp(s, s + b, b));   /* mono: both sides alike */
+            double v = (int16_t)(s[b - 2] | s[b - 1] << 8), w = tone[2 * i];
+            same += v * w; l2 += v * v; w2 += w * w;
+        }
+        double r = l2 > 0 ? same / sqrt(l2 * w2) : 0;
+        if (r < 0.95) { printf("FAIL %s: it doesn't sound like the file (%.3f)\n", more[k].what, r); exit(1); }
+        assert(dec_seek(d, 1000) == 0 && dec_read(d, g, 10) == 10);
+        free(g);
+        dec_close(d);
+        printf("ok   %s plays, %s\n", more[k].what, more[k].exact ? "exactly" : "and says that it isn't bit-perfect");
+    }
+    free(tone);
+    printf("all passed\n");
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
     run(cmd);
     return 0;

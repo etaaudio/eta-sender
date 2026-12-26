@@ -1,13 +1,13 @@
-/* Lossless audio files for `eta play`, decoded with macOS's own AudioToolbox.
+/* Audio files for `eta play`, decoded with macOS's own AudioToolbox.
  * SPDX-License-Identifier: MIT
  *
  * WAV, AIFF/AIFC, CAF, FLAC and ALAC (Apple Lossless) come out as integer PCM at
  * the file's own bit depth and rate: the original samples, exactly. DSD files (DSF and
  * uncompressed DFF) are read by common/eta_decode.c, shared with the Linux and Windows
  * players, and come out as native DSD words (ETA_SHM_PHYS_DSD32): the file's bits,
- * exactly, at the DSD rate / 32. Lossy files
- * (MP3, AAC) and float files are refused, since nothing about them can be bit-perfect
- * to an integer DAC. The file is read through the descriptor `eta` handed over:
+ * exactly, at the DSD rate / 32. Lossy files (MP3, AAC) and float files come out as 24-bit
+ * PCM at their own rate: they play, but dec_exact() says that it isn't bit-perfect. Mono
+ * plays the same samples on both sides. The file is read through the descriptor `eta` handed over:
  * etad runs as _eta and can't open the user's files by path. The whole file is read
  * into RAM first (ram_load), so playback never waits on the disk.
  * ponytail: the file's own bytes in RAM, not decoded PCM: a third of the memory, and
@@ -27,6 +27,7 @@ struct dec {
     AudioFileID af;
     ExtAudioFileRef ext;
     uint32_t bpf;
+    bool inexact;            /* lossy or float: made into 24-bit PCM */
     eta_dec *dsd;            /* DSF and DFF: common/eta_decode.c */
 };
 
@@ -107,8 +108,8 @@ dec *dec_open_mem(uint8_t *ram, size_t size, uint32_t *phys, uint32_t *rate, uin
         ExtAudioFileGetProperty(d->ext, kExtAudioFileProperty_FileDataFormat, &sz, &f) ||
         ExtAudioFileGetProperty(d->ext, kExtAudioFileProperty_FileLengthFrames, &nsz, &n)) { *err = "can't read the file's format"; goto fail; }
     uint32_t bits = source_bits(&f);
-    if (!bits) { *err = "not lossless (MP3, AAC or float): it can't play bit-perfect"; goto fail; }
-    if (f.mChannelsPerFrame != 2) { *err = "not stereo"; goto fail; }
+    if (!bits) { d->inexact = true; bits = 24; }
+    if (f.mChannelsPerFrame != 1 && f.mChannelsPerFrame != 2) { *err = "more than two channels"; goto fail; }
     if (bits != 16 && bits != 24 && bits != 32) { *err = "unusual bit depth"; goto fail; }
     *phys = bits == 16 ? ETA_SHM_PHYS_S16 : bits == 24 ? ETA_SHM_PHYS_S24_3 : ETA_SHM_PHYS_S32;
     *rate = (uint32_t)f.mSampleRate;
@@ -123,12 +124,23 @@ dec *dec_open_mem(uint8_t *ram, size_t size, uint32_t *phys, uint32_t *rate, uin
         .mChannelsPerFrame = 2, .mBitsPerChannel = bits,
     };
     if (ExtAudioFileSetProperty(d->ext, kExtAudioFileProperty_ClientDataFormat, sizeof c, &c)) { *err = "can't decode it to integer PCM"; goto fail; }
+    if (f.mChannelsPerFrame == 1) {   /* the one channel on both sides */
+        AudioConverterRef conv = NULL;
+        UInt32 csz = sizeof conv;
+        SInt32 both[2] = { 0, 0 };
+        CFArrayRef none = NULL;   /* tells ExtAudioFile that its converter changed */
+        if (ExtAudioFileGetProperty(d->ext, kExtAudioFileProperty_AudioConverter, &csz, &conv) || !conv ||
+            AudioConverterSetProperty(conv, kAudioConverterChannelMap, sizeof both, both) ||
+            ExtAudioFileSetProperty(d->ext, kExtAudioFileProperty_ConverterConfig, sizeof none, &none)) { *err = "can't play its one channel on both sides"; goto fail; }
+    }
     *err = NULL;
     return d;
 fail:
     dec_close(d);
     return NULL;
 }
+
+bool dec_exact(const dec *d) { return !d->inexact; }
 
 void dec_set_dop(dec *d)
 {

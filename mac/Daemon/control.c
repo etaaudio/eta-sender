@@ -3377,9 +3377,9 @@ char *control_status_json(void)
         if (ps.active) {
             if (json_str(tn, sizeof tn, ps.name, true) < 0) strcpy(tn, "\"\"");
             snprintf(player, sizeof player, "{\"state\":\"%s\",\"track\":%s,\"index\":%d,\"count\":%d,\"format\":\"%s\",\"rate\":%u,"
-                     "\"dsd_rate\":%u,\"dop\":%s,\"position_s\":%.1f,\"duration_s\":%.1f,\"bit_perfect\":true}",
+                     "\"dsd_rate\":%u,\"dop\":%s,\"position_s\":%.1f,\"duration_s\":%.1f,\"bit_perfect\":%s}",
                      ps.pausing ? "pausing" : ps.paused ? "paused" : "playing", tn, ps.index + 1, ps.count, phys_name(ps.phys), ps.rate,
-                     ps.dsd_rate, ps.dop ? "true" : "false", ps.position_s, ps.duration_s);
+                     ps.dsd_rate, ps.dop ? "true" : "false", ps.position_s, ps.duration_s, ps.exact ? "true" : "false");
         }
         static const char *const upn[] = { "", "asking", "sending", "writing", "restarting", "keeping", "done", "failed" };
         char up[420] = "null", ue[200] = "null";   /* SPEC 7.5 */
@@ -3398,7 +3398,7 @@ char *control_status_json(void)
             stname[sm ? sm->st : c.st], sm && sm->ifi >= 0 ? c.ifs[sm->ifi].name : pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, sf, nt, c.pr.paired ? "true" : "false", pmac[0], pmac[1], pmac[2], pmac[3],
             pmac[4], pmac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], paths, b, a, phys_name(phys), rate, sender_modes[atomic_load(&smode)], no_switch ? "false" : "true",
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
-            atomic_load(&s->bit_perfect) && phys != ETA_SHM_PHYS_F32 ? "true" : "false",
+            atomic_load(&s->bit_perfect) && phys != ETA_SHM_PHYS_F32 && (!ps.active || ps.exact) ? "true" : "false",
             live ? wire_name(c.sp.wire) : "", live ? (sm ? sm->max_packet : c.max_packet) : 0, live ? (sm ? sm->ppc : c.sp.ppc) : 0, live ? (sm ? sm->gen : c.sp.gen) : 0,
             atomic_load(&s->rate_offset_ppb) / 1000.0, level, (c.buffer_us ? c.buffer_us : ETA_TARGET_MS * 1000) / 1000.0, group_min_us() / 1000.0, c.block_us / 1000.0, c.block_auto ? "true" : "false", c.block_most / 1000.0,
             live ? c.sp.cycle_us : (c.cycle_fallback ? ETA_CYCLE_US : c.cycle_us), c.cycle_us,

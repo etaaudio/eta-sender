@@ -1,4 +1,4 @@
-/* Design item 41: `eta play`, the bit-perfect player: lossless files (decode.c) or the test
+/* Design item 41: `eta play`, the bit-perfect player: files (decode.c) or the test
  * signal feed the ring in the plug-in's place. SPDX-License-Identifier: MIT
  *
  * It plays the plug-in's part exactly: format fields + format_epoch, a lap
@@ -31,6 +31,7 @@ static struct {
     uint32_t tphys, trate;         /* its format */
     uint32_t tdsd;                 /* a DSD track: its DSD rate; 0 for PCM */
     bool tdop;                     /* that DSD track goes as DoP */
+    bool texact;                   /* bit-perfect: not lossy or float */
     uint64_t tframes, tpos;        /* its length; frames read from it so far */
     int last;                      /* the track read before it, to its end: last_pos frames */
     uint64_t last_pos;
@@ -46,7 +47,7 @@ static struct {
     _Atomic bool again;            /* play_again() */
     uint64_t asked;                /* since when a pause waits for the receiver's answer; 0: none does */
     int songs;                     /* sent ahead (SPEC 10.4): the songs in this stream; 0: not sent ahead */
-    struct { uint64_t pos, from, frames; int idx; uint32_t dsd; bool dop; } song[PLAY_MAX_TRACKS];   /* where each begins: in the stream, in the file */
+    struct { uint64_t pos, from, frames; int idx; uint32_t dsd; bool dop, exact; } song[PLAY_MAX_TRACKS];   /* where each begins: in the stream, in the file */
 } P = { .mu = PTHREAD_MUTEX_INITIALIZER, .seek_ms = -1 };
 
 /* The next track's file, read into RAM in the background while this one plays, so a gapless
@@ -118,6 +119,7 @@ void play_info(play_status *o)
     o->rate = P.rate;
     o->dsd_rate = P.r.file ? P.tdsd : 0;
     o->dop = o->dsd_rate && P.tdop;
+    o->exact = !P.r.file || P.texact;
     o->duration_s = P.rate && P.tframes ? (double)P.tframes / P.rate : 0;
     uint64_t rp = atomic_load_explicit(&s->read_pos, memory_order_acquire);   /* frames sent: what the DAC is about to play */
     o->position_s = P.rate ? (double)((rp > P.seg_pos0 ? rp - P.seg_pos0 : 0) + P.pos_base) / P.rate : 0;
@@ -129,6 +131,7 @@ void play_info(play_status *o)
         snprintf(o->name, sizeof o->name, "%s", P.r.name[o->index]);
         o->dsd_rate = P.song[i].dsd;
         o->dop = P.song[i].dop;
+        o->exact = P.song[i].exact;
         o->duration_s = (double)P.song[i].frames / P.rate;
         o->position_s = (double)(at - P.song[i].pos + P.song[i].from) / P.rate;
         o->pausing = o->paused && P.asked && now - P.asked > 1000000000ull;
@@ -169,6 +172,7 @@ static bool open_track(int i)
     P.trate = rate;
     P.tdsd = dsd;
     P.tdop = dop;
+    P.texact = dec_exact(d);
     P.tframes = frames;
     P.tpos = 0;
     P.pos_base = 0;
@@ -293,6 +297,7 @@ static void add_song(uint64_t pos)
     P.song[P.songs].frames = P.tframes;
     P.song[P.songs].idx = P.idx;
     P.song[P.songs].dsd = P.tdsd;
+    P.song[P.songs].exact = P.texact;
     P.song[P.songs++].dop = P.tdop;
     pthread_mutex_unlock(&P.mu);
 }

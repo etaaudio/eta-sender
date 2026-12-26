@@ -319,6 +319,7 @@ typedef struct {
     uint32_t phys, rate;
     uint32_t dsd_rate;                     /* a DSD file: its DSD rate (e.g. 11289600), sent as DoP or native; else 0 */
     bool dop;
+    bool exact;                            /* bit-perfect: false for a lossy or float file */
     double position_s, duration_s;
 } play_status;
 int  play_start(const play_req *r, const char **err);   /* takes the descriptors */
@@ -336,13 +337,14 @@ void play_again(void);    /* a new stream, at the place that is heard */
 const char *play_name(void);
 void play_info(play_status *o);
 
-/* ---- decode.c: lossless files (WAV, AIFF, CAF, FLAC, ALAC) as integer PCM, DSD files (DSF, DFF) as native DSD, exactly ---- */
+/* ---- decode.c: lossless files (WAV, AIFF, CAF, FLAC, ALAC) as integer PCM, DSD files (DSF, DFF) as native DSD, exactly; lossy and float ones as 24-bit PCM ---- */
 typedef struct dec dec;
 /* Takes ownership of fd. Sets ETA_SHM_PHYS_S16/S24_3/S32, the rate and the length; NULL with *err. */
 uint8_t *ram_load(int fd, size_t *size);   /* the whole file in memory (malloc'd), or NULL */
 dec     *dec_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err);   /* closes fd */
 dec     *dec_open_mem(uint8_t *ram, size_t size, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err);   /* owns ram */
 uint32_t dec_read(dec *d, uint8_t *out, uint32_t frames);   /* frames read; fewer at the end */
+bool     dec_exact(const dec *d);           /* false: lossy or float, so not bit-perfect */
 void     dec_set_dop(dec *d);   /* a DSD file as DoP from now: ETA_SHM_PHYS_S24_3 at 2x the rate, 2x the frames */
 int      dec_seek(dec *d, uint64_t frame);
 void     dec_close(dec *d);

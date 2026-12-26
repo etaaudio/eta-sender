@@ -35,7 +35,7 @@ static void usage(void)
         "       eta group                         (the receivers played to together: role and sync error)\n"
         "       eta group <name|id>,<name|id>...  (play to several at once; the first leads the clock)\n"
         "       eta group --clear                 (one receiver again)\n"
-        "       eta play <files or folders>...   (bit-perfect: FLAC, ALAC, WAV, AIFF, CAF; DSF, DFF in beta; skips macOS's mixer)\n"
+        "       eta play <files or folders>...   (bit-perfect: FLAC, ALAC, WAV, AIFF, CAF; DSF, DFF in beta; also MP3 and AAC; skips macOS's mixer)\n"
         "       eta pause | resume | next | prev | stop\n"
         "       eta play --testsignal <seed> --format S16|S24|S32 --rate <Hz> [--seconds n]\n"
         "  (play and its controls: administrators; folders play in name order, up to 200 tracks)\n");
@@ -61,9 +61,9 @@ static xpc_object_t request(xpc_object_t msg)
 
 /* The status socket (docs/status-socket.md): one command line, one JSON line back. */
 /* ---- eta play: gather the queue ---- */
-static bool lossless_ext(const char *name)
+static bool audio_ext(const char *name)
 {
-    static const char *const ok[] = { ".flac", ".m4a", ".alac", ".wav", ".wave", ".aif", ".aiff", ".aifc", ".caf", ".dsf", ".dff" };
+    static const char *const ok[] = { ".flac", ".m4a", ".alac", ".wav", ".wave", ".aif", ".aiff", ".aifc", ".caf", ".dsf", ".dff", ".mp3", ".aac" };
     const char *dot = strrchr(name, '.');
     for (size_t i = 0; dot && i < sizeof ok / sizeof ok[0]; i++)
         if (!strcasecmp(dot, ok[i])) return true;
@@ -89,7 +89,7 @@ static void gather(const char *path, char **out, int *n, int max)
         snprintf(p, sizeof p, "%s/%s", path, e->d_name);
         struct stat es;
         if (stat(p, &es)) continue;
-        if (S_ISDIR(es.st_mode) || lossless_ext(e->d_name)) names[k++] = strdup(p);
+        if (S_ISDIR(es.st_mode) || audio_ext(e->d_name)) names[k++] = strdup(p);
     }
     closedir(d);
     qsort(names, (size_t)k, sizeof names[0], by_name);
@@ -453,7 +453,7 @@ int main(int argc, char **argv)
         if (!ok) return 1;
         xpc_dictionary_set_value(m, ETA_XPC_P_FILES, files);
         request(m);
-        printf("playing %d track%s bit-perfect; eta pause | next | prev | stop, eta status or eta-tui to watch\n", ok, ok == 1 ? "" : "s");
+        printf("playing %d track%s; eta pause | next | prev | stop, eta status or eta-tui to watch\n", ok, ok == 1 ? "" : "s");
         return 0;
     }
     if (!strcmp(cmd, "play")) {
