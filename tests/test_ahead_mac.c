@@ -155,8 +155,8 @@ int bpf_send(bpf_if *t, const uint8_t dst[6], const void *buf, size_t len)
         say(ETA_T_OPEN_OK, gen);
     }
     if (k[3] == ETA_T_CLOSE) {
-        if (r.open && r.gen == gen) { r.open = false; r.told = r.ahead; r.old_gen = gen; r.old_at = r.song.base; closes++; }
-        say(ETA_T_STATUS, 0);
+        if (r.open && r.gen == gen) { r.open = false; r.told = false; r.old_gen = gen; r.old_at = r.song.base; closes++; say(ETA_T_STATUS, 0); r.told = r.ahead; }   /* as Lyte OS: where it stopped comes only after the fade */
+        else say(ETA_T_STATUS, 0);
     }
     pthread_mutex_unlock(&mu);
     return 0;

@@ -1286,7 +1286,7 @@ static bool songs_status(const eta_tlv_index *t, uint8_t state, uint64_t now)
         return c.st == STREAMING;
     }
     if (ours) ahead_over(eta_get64(at));   /* faded out, or played to the end */
-    else if (!early) ahead_over(AHEAD_LAST);
+    else if (gen && !early) ahead_over(AHEAD_LAST);   /* without a generation it is still fading out: the next report says where, or READY gives up after 2 s */
     if (c.st == STREAMING && state == ETA_ST_STREAMING && !early) {   /* another sender took it while we didn't hear each other */
         set_error("another sender took over receiver %s; this Mac resumes when it stops", c.pr.mac);
         c.yielded = true;
