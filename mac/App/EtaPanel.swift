@@ -316,7 +316,7 @@ struct EtaPanel: View {
             HStack {
                 label.layoutPriority(1)
                 Spacer(minLength: 8)
-                Menu { picker.pickerStyle(.inline).labelsHidden() } label: {
+                Menu { picker.pickerStyle(.inline).labelsHidden().toggleStyle(.automatic) } label: {   // not Apart(): a menu's choices are toggles, and it drew each one twice, dead
                     Value(text: now)
                 }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel(now)
             }
@@ -374,6 +374,7 @@ struct EtaPanel: View {
                 VStack(spacing: 0) {
                     List { sections.lineLimit(nil) }.listStyle(.sidebar).toggleStyle(Apart()).environment(\.defaultMinListRowHeight, 34)
                         .environment(\.controlActiveState, .key)   // it plays on behind other windows, and must stay readable there
+                        .modifier(Hug())
                     if !tell.quiet { Warning(tell: tell).padding(.horizontal, 16).padding(.vertical, 12) }
                     detailsButton
                 }
@@ -847,6 +848,17 @@ struct ReceiverCard: View {
         return "The last send is cut. It still plays; " + [near(false), near(true)].compactMap { $0 }.map(Self.ms).joined(separator: " or ") + " ms fits evenly."
     }
 
+}
+
+/// A list no taller than its rows, so that what follows it sits right below. Before macOS 15 it fills its place.
+struct Hug: ViewModifier {
+    @State private var height: CGFloat?
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content.onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height + $0.contentInsets.top + $0.contentInsets.bottom } action: { _, h in height = h }
+                .frame(maxHeight: height)
+        } else { content }
+    }
 }
 
 /// The way of the sound with the panel closed: the three icons, small. With the mouse over them `over` is set, for a PathTag below.
