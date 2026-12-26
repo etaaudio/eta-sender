@@ -492,14 +492,14 @@ struct Dropouts {
 /// The ways to play. Anything else is the user's own.
 enum PlayMode: CaseIterable {
     case quick, everyday, smooth, ahead
-    var name: String { switch self { case .quick: "Quick"; case .everyday: "Everyday"; case .smooth: "Smooth"; case .ahead: "Ahead" } }
-    var icon: String { switch self { case .quick: "bolt"; case .everyday: "music.note"; case .smooth: "water.waves"; case .ahead: "tray.and.arrow.down" } }
+    var name: String { switch self { case .quick: "Quick"; case .everyday: "Everyday"; case .smooth: "Smooth"; case .ahead: "Stored" } }
+    var icon: String { switch self { case .quick: "bolt"; case .everyday: "music.note"; case .smooth: "water.waves"; case .ahead: "square.stack" } }
     var about: String {
         switch self {
         case .quick: "For video and games. Shortest delay, best with a cable."
         case .everyday: "For music. The normal choice, fitted to your cable or Wi-Fi."
         case .smooth: "For weak Wi-Fi. Starts half a second later, so not for video."
-        case .ahead: "For songs on weak Wi-Fi. Sends whole songs ahead."
+        case .ahead: "For songs on weak Wi-Fi. The receiver stores them whole, and plays on without a network."
         }
     }
     /// Everyday on Wi-Fi: WIFI_CYCLE_US and WIFI_BUFFER_US of eta-send/switch.h, which etad also sets by itself.
