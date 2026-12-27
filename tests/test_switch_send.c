@@ -172,8 +172,8 @@ int main(void)
     device_format(); device_read(b, 1, 0); assert(!b[0]);   /* never at the old rate */
 #endif
     run(1); assert(!s.streaming && s.fmt_wait && !R[OLD].playing);
-    run(5); assert(!s.streaming);
-    device_rate = 44100; run(3); assert(R[OLD].playing && R[OLD].rate == 44100 && !s.fmt_wait);
+    run(5); assert(!s.streaming && strstr(shown_status, "\"bit_perfect\":false"));
+    device_rate = 44100; run(3); assert(R[OLD].playing && R[OLD].rate == 44100 && !s.fmt_wait && strstr(shown_status, "\"bit_perfect\":true"));
     device_rate = 48000; run(1); assert(R[OLD].playing && R[OLD].rate == 48000);
 
     begin("standby: a song that was going stays silent; pressing play ends it", "");
