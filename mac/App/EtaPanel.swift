@@ -21,15 +21,15 @@ struct EtaPanel: View {
     /// The mode picked, until the receiver holds it: etad refuses a buffer under two sends, so what makes room goes first. Given up after 8 s.
     @State private var want: Want?
 
-    static let cycles: [(Int, String)] = [(125, "125 µs: for small buffers"), (250, "250 µs: steadiest wired"), (500, "500 µs: default"), (1000, "1 ms"),
-                                          (2000, "2 ms: lighter load"), (3000, "3 ms"), (4000, "4 ms: Wi-Fi")]
+    static let cycles: [(Int, String)] = [(125, "125 µs: for small buffers"), (250, "250 µs: steadiest on cable"), (500, "500 µs: default"), (1000, "1 ms"),
+                                          (2000, "2 ms: less work for the Mac"), (3000, "3 ms"), (4000, "4 ms: Wi-Fi")]
     /// us; those the receiver can't do are left out: under 10 ms they show only when the receiver offers them (eta-tui's BUFFERS)
     static let buffers: [(Int, String)] = [(1_500, "1.5 ms: may click"), (2_000, "2 ms: may click"),
                                            (3_000, "3 ms: may click"), (4_000, "4 ms: may click"), (5_000, "5 ms: may click"), (6_000, "6 ms: may click"),
-                                           (10_000, "10 ms: real-time kernel"), (12_000, "12 ms"), (20_000, "20 ms"),
-                                           (24_000, "24 ms"), (30_000, "30 ms: quiet wired"), (48_000, "48 ms"),
+                                           (10_000, "10 ms: for real-time receivers"), (12_000, "12 ms"), (20_000, "20 ms"),
+                                           (24_000, "24 ms"), (30_000, "30 ms: cable, quiet network"), (48_000, "48 ms"),
                                            (50_000, "50 ms: default"), (96_000, "96 ms"), (100_000, "100 ms: busy network"), (150_000, "150 ms"),
-                                           (200_000, "200 ms: Wi-Fi"), (300_000, "300 ms: weak Wi-Fi"), (500_000, "500 ms: most robust")]
+                                           (200_000, "200 ms: Wi-Fi"), (300_000, "300 ms: weak Wi-Fi"), (500_000, "500 ms: most reliable")]
     /// Pairs that had thousands of gaps a minute from a Mac to a Pi 4, on one direct cable: the menus leave them out.
     nonisolated static func plays(_ buffer: Int, _ cycle: Int) -> Bool { buffer > 1_000 && (buffer > 2_000 || 4 * cycle <= buffer) }
     var bufferUs: Int { Int(((n("buffer_ms") ?? 50) * 1000).rounded()) }
@@ -170,14 +170,14 @@ struct EtaPanel: View {
         let paired: String? = (p.peers["paired"] as? [String: Any])?["id"] as? String
         let dac: String? = d?["detail"] as? String ?? m["dac"] as? String
         parts.append(dac ?? (id == paired ? s("dac") : ""))
-        parts.append(st == "paired" ? "" : st == "refused" ? "paired to another sender" : st)
+        parts.append(st == "paired" ? "" : st == "refused" ? "paired with another computer" : st)
         if chosen.count > 1 {
             parts.append(m["role"] as? String ?? "")
             let err: Double? = m["sync_error_us"] as? Double ?? (m["sync_error_us"] as? Int).map { Double($0) }
             if let e = err { parts.append(String(format: "sync %+.0f µs", e)) }
             if let n = m["slips"] as? Int { parts.append("\(n) slips") }
         }
-        parts.append(m["last_error"] as? String ?? (members.isEmpty && s("state") == "FAULT" && chosen.first?.key == id ? "not answering" : ""))
+        parts.append(m["last_error"] as? String ?? (members.isEmpty && s("state") == "FAULT" && chosen.first?.key == id ? "not responding" : ""))
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
@@ -229,7 +229,7 @@ struct EtaPanel: View {
                 receiverRow(r, paired: pairedId)
                 if r.id == pairedId || r.name == shownName { outputs.padding(.leading, 16) }
             }
-            if rows.isEmpty { Text("No receivers heard in the last minute").foregroundStyle(.secondary) }
+            if rows.isEmpty { Text("No receivers found in the last minute").foregroundStyle(.secondary) }
         } header: { heading("Receivers") }
     }
 
@@ -255,7 +255,7 @@ struct EtaPanel: View {
             let next = v ? ids + [id] : ids.filter { $0 != id }
             if !next.isEmpty && next.count <= 4 { p.run("rx output " + next.joined(separator: " ")) }
         })) {
-            Text((o["name"] as? String ?? "?") + (ids.count > 1 && ids.first == id ? " (leads)" : ""))
+            Text((o["name"] as? String ?? "?") + (ids.count > 1 && ids.first == id ? " (sets the timing)" : ""))
         }.disabled(on && ids.count == 1)   // keep one playing
     }
 
@@ -318,8 +318,8 @@ struct EtaPanel: View {
         let gaps = rx["gaps"] as? Int ?? 0, dry = rx["underruns"] as? Int ?? 0, late = p.status["late_cycles"] as? Int ?? 0, ppm = n("ppm"), level = n("level_ms") ?? 0
         let off = abs(ppm ?? 0) > 200   // no real DAC clock is further off
         var all = [
-            Reading(icon: "waveform.path.ecg", name: "Dropouts", value: gaps + dry == 0 ? "None" : "\(gaps + dry)", note: "\(gaps) gap\(gaps == 1 ? "" : "s"), \(dry) dry, \(late) late", kind: gaps + dry == 0 ? .good : .bad),
-            Reading(icon: "metronome", name: "Clock", value: ppm.map { String(format: "%+.1f ppm", $0) } ?? "—", note: ppm == nil ? "" : off ? "Far off the DAC's" : "In step with the DAC", kind: ppm == nil ? .ready : off ? .bad : .good),
+            Reading(icon: "waveform.path.ecg", name: "Dropouts", value: gaps + dry == 0 ? "None" : "\(gaps + dry)", note: "\(gaps) gap\(gaps == 1 ? "" : "s"), \(dry) empty, \(late) late", kind: gaps + dry == 0 ? .good : .bad),
+            Reading(icon: "metronome", name: "Clock", value: ppm.map { String(format: "%+.1f ppm", $0) } ?? "—", note: ppm == nil ? "" : off ? "Differs from the DAC" : "Matches the DAC", kind: ppm == nil ? .ready : off ? .bad : .good),
             stored > 0 ? Reading(icon: "memorychip", name: "Buffer", value: Self.long(stored), note: "Songs sent ahead", kind: .ready) :
             Reading(icon: "memorychip", name: "Buffer", value: level > 0 ? String(format: "%.1f ms", level) : "—", note: level > 0 ? String(format: "of %g ms", Double(bufferUs) / 1000) + (rate.map { ", \(Self.samples(bufferUs, $0)) samples" } ?? "") : "Nothing is playing", kind: .ready)]
         if readings { all += counts.map { Reading(icon: $0.name == "Interrupts" ? "bolt" : "cpu", name: $0.name, value: $0.value, note: "", kind: .ready) } }
@@ -348,13 +348,13 @@ struct EtaPanel: View {
     @ViewBuilder func expert(_ paired: Bool) -> some View {
         steps
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 8, alignment: .top)], spacing: 8) { ForEach(tiles) { ReadingTile(r: $0) } }.padding(.vertical, 4)
-        setting("DSD", "waveform", Binding(get: { p.status["dsd"] as? String ?? "auto" }, set: { p.run("dsd \($0)") }), [("auto", "Auto"), ("native", "Native"), ("dop", "DoP")])
+        setting("DSD", "waveform", Binding(get: { p.status["dsd"] as? String ?? "auto" }, set: { p.run("dsd \($0)") }), [("auto", "Automatic"), ("native", "Native"), ("dop", "DoP")])
         let ifs = p.interfaces["interfaces"] as? [[String: Any]] ?? []
         let path = p.interfaces["mode"] as? String ?? "auto"
         setting("Network", "network", Binding(get: { path }, set: { p.run("interface \($0)") }),
-                [("auto", "Auto")] + ifs.map { f in
+                [("auto", "Automatic")] + ifs.map { f in
                     let name = f["name"] as? String ?? "?"
-                    return (name, "\(f["label"] as? String ?? name) (\(name))\(f["link"] as? Bool == true ? "" : ", no link")")
+                    return (name, "\(f["label"] as? String ?? name) (\(name))\(f["link"] as? Bool == true ? "" : ", not connected")")
                 })
         setting("Sender", "paperplane.fill", Binding(get: { p.status["sender_mode"] as? String ?? "normal" }, set: { p.run("sender \($0)") }), [("priority", "Priority"), ("normal", "Normal"), ("standby", "Standby")])
         readingRows
@@ -375,7 +375,7 @@ struct EtaPanel: View {
     @ViewBuilder func expertRows(_ paired: Bool) -> some View {
         expert(paired)
         Toggle(isOn: Binding(get: { p.status["auto_switch"] as? Bool ?? true }, set: { p.run("autoswitch \($0 ? "on" : "off")") })) {
-            SettingLabel(name: "Move to another receiver", icon: "arrow.triangle.swap", about: "The other amp may be louder")
+            SettingLabel(name: "Switch receivers automatically", icon: "arrow.triangle.swap", about: "If this one stops responding. The other amplifier may be louder.")
         }
     }
 
@@ -409,14 +409,14 @@ struct EtaPanel: View {
         }
         .confirmationDialog("Unpair this Mac from the receiver?", isPresented: $confirmUnpair) {
             Button("Unpair", role: .destructive) { p.run("unpair") }
-        } message: { Text("Pair again from the list here once the receiver shows as available.") }
+        } message: { Text("To pair again, choose the receiver in this list when it shows as available.") }
     }
 
     @ViewBuilder var sections: some View {
         let paired = p.status["paired"] as? Bool == true
             let waiting = p.status["rx_waiting"] as? [[String: Any]] ?? []
             if paired && !waiting.isEmpty {   // revision 1.8: other computers asking the receiver to pair
-                Section("Waiting to Pair with \(s("receiver"))") {
+                Section("Asking to Pair with \(s("receiver"))") {
                     ForEach(waiting.indices, id: \.self) { i in
                         let w = waiting[i], id = w["id"] as? String ?? ""
                         HStack {
@@ -433,7 +433,7 @@ struct EtaPanel: View {
                              min: minUs, enabled: paired, receivers: receiverChoices, dacs: dacChoices, cycles: mode == .ahead ? nil : menu(cycleRows, cycleUs, setCycle), buffers: menu(bufferRows, bufferUs, setBuffer),
                              usbs: usbUs > 0 ? menu(usbRows.map { ($0.us, $0.us == 0 && usbAuto ? "Automatic: now \(ReceiverCard.ms(usbUs)) ms" : $0.name) }, usbAuto ? 0 : usbUs) { p.run(usbCommand($0)) } : nil, run: p.run, pick: pick, sidebar: sidebar, stepsBelow: details && !tell.lost)
                 if let e = p.status["last_error"] as? String, !e.isEmpty { Text(e).foregroundStyle(.red).font(.caption) }
-                if let old = p.status["switched_from"] as? String { Text("Switched to \(s("receiver")): \(old) is gone").foregroundStyle(.orange).font(.caption) }
+                if let old = p.status["switched_from"] as? String { Text("Now using \(s("receiver")). \(old) stopped responding.").foregroundStyle(.orange).font(.caption) }
                 if let t = p.status["notice"] as? String { Text(t).foregroundStyle(.orange).font(.caption) }
             }
             if !sidebar {
@@ -498,10 +498,10 @@ enum PlayMode: CaseIterable {
     var icon: String { switch self { case .quick: "bolt"; case .everyday: "music.note"; case .smooth: "water.waves"; case .ahead: "square.stack" } }
     var about: String {
         switch self {
-        case .quick: "For video and games. Shortest delay, best with a cable."
-        case .everyday: "For music. The normal choice, fitted to your cable or Wi-Fi."
-        case .smooth: "For weak Wi-Fi. Starts half a second later, so not for video."
-        case .ahead: "For songs on weak Wi-Fi. The receiver stores them whole, and plays on without a network."
+        case .quick: "For video and games. It has the shortest delay and works best with a cable."
+        case .everyday: "For everyday listening. It adjusts to your cable or Wi-Fi."
+        case .smooth: "For weak Wi-Fi. Sound starts half a second later, so don't use it for video."
+        case .ahead: "For songs on weak Wi-Fi. The receiver stores whole songs, so they keep playing if the network stops."
         }
     }
     /// Everyday on Wi-Fi: WIFI_CYCLE_US and WIFI_BUFFER_US of eta-send/switch.h, which etad also sets by itself.
@@ -531,19 +531,19 @@ struct Tell: Equatable {
 
     static func of(_ st: [String: Any], recent: Bool?, wifi: Bool?, smooth: Bool) -> Tell {
         if st["ok"] as? Bool == false { return Tell(kind: .bad, title: "ETA isn't running", text: st["error"] as? String ?? "", lost: true) }
-        if let u = (st["update"] as? [String: Any])?["state"] as? String, !["done", "failed"].contains(u) { return Tell(kind: .ready, title: "Updating the receiver", text: "Leave it switched on") }
-        if st["paired"] as? Bool != true { return Tell(kind: .ready, title: "No receiver yet", text: "Switch one on, then pair it here", lost: true) }
-        if st["sender_mode"] as? String == "standby" { return Tell(kind: .ready, title: "Standby", text: "Nothing is sent until you press play", quiet: true) }
+        if let u = (st["update"] as? [String: Any])?["state"] as? String, !["done", "failed"].contains(u) { return Tell(kind: .ready, title: "Updating the receiver", text: "Keep it switched on") }
+        if st["paired"] as? Bool != true { return Tell(kind: .ready, title: "No receiver yet", text: "Switch on a receiver, then pair it here", lost: true) }
+        if st["sender_mode"] as? String == "standby" { return Tell(kind: .ready, title: "Standby", text: "No music is sent until you press play", quiet: true) }
         switch st["state"] as? String ?? "" {
         case "STREAMING" where (st["rx"] as? [String: Any])?["output_running"] as? Bool == true:
             if recent == true {
-                let tips = [smooth ? nil : "try Smooth", wifi == true ? "plug in the cable" : nil].compactMap { $0 }.joined(separator: ", or ")
+                let tips = [smooth ? nil : "Try Smooth", wifi == true ? "use a network cable" : nil].compactMap { $0 }.joined(separator: ", or ")
                 return Tell(kind: .bad, title: "The sound dropped out", text: tips.isEmpty ? "The network may be busy" : tips.prefix(1).uppercased() + tips.dropFirst())
             }
             return Tell(kind: .good, title: "Playing well", text: recent == nil ? "No dropouts" : "No new dropouts", quiet: true)
         case "STREAMING", "PROBING", "OPENING": return Tell(kind: .ready, title: "Starting", text: "The music is on its way", quiet: true)
-        case "DISCOVERING": return Tell(kind: .bad, title: "Looking for the receiver", text: "Is it switched on?", lost: true)
-        case "FAULT": return Tell(kind: .bad, title: "The receiver is gone", text: "Check its power and network", lost: true)
+        case "DISCOVERING": return Tell(kind: .bad, title: "Looking for the receiver", text: "Check that it is switched on", lost: true)
+        case "FAULT": return Tell(kind: .bad, title: "The receiver isn't responding", text: "Check its power and network", lost: true)
         default: return Tell(kind: .ready, title: "Ready", text: "Press play", quiet: true)
         }
     }
@@ -620,11 +620,11 @@ struct Fit: Equatable {
     }
     /// What clashes, the worst first; nil: nothing does. 3 ms: measured on a Pi 4 over the cable, 2 gaps in 20 s, and 35 with 2 ms.
     var problem: String? {
-        if networkBad { return "Each send is over half the memory buffer. Pick a shorter send cycle or a bigger buffer." }
-        if usbBad { return "Each USB piece is over half the memory buffer. Pick a shorter USB cycle or a bigger buffer." }
-        if memoryBad { return "The memory buffer is very small. 3 ms and less gave gaps in our tests." }
-        if buffer % cycle != 0 { return "The sends don't fill the buffer evenly. It can still play." }
-        if usb > 0 && buffer % usb != 0 { return "The USB pieces don't fill the buffer evenly. It can still play." }
+        if networkBad { return "Each send is more than half the buffer. Choose a shorter send cycle or a larger buffer." }
+        if usbBad { return "Each USB piece is more than half the buffer. Choose a shorter USB cycle or a larger buffer." }
+        if memoryBad { return "The buffer is very small. In our tests, the sound had gaps at 3 ms or less." }
+        if buffer % cycle != 0 { return "The sends don't fill the buffer evenly. Music can still play." }
+        if usb > 0 && buffer % usb != 0 { return "The USB pieces don't fill the buffer evenly. Music can still play." }
         return nil
     }
 }
@@ -790,7 +790,7 @@ struct PopUp<Icon: View>: View {
 
     var body: some View {
         let several = all.filter(\.on).count > 1
-        let does = "Choose " + [values == nil ? nil : "the \(setting.lowercased())", all.isEmpty ? nil : "another \(what)"].compactMap { $0 }.joined(separator: " or ")
+        let does = "Choose " + [values == nil ? nil : "the \(setting.lowercased())", all.isEmpty ? nil : "a different \(what)"].compactMap { $0 }.joined(separator: " or ")
         Button { open.toggle() } label: { circle.contentShape(Rectangle()) }.buttonStyle(.plain).fixedSize().help(does).accessibilityHint(does)
             .popover(isPresented: $open, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -876,9 +876,9 @@ struct ReceiverCard: View {
     /// Nil when the sends fit; else what is wrong, and what would fit.
     var problem: String? {
         if mode == .ahead { return nil }   // whole songs
-        if buffer < 2 * cycle { return "Too small: it must hold two sends, \(Self.ms(2 * cycle)) ms or more. Or pick a shorter send cycle." }
+        if buffer < 2 * cycle { return "This buffer is too small for two sends. Choose \(Self.ms(2 * cycle)) ms or more, or a shorter send cycle." }
         if buffer % cycle == 0 { return nil }
-        return "The last send is cut. It still plays; " + [near(false), near(true)].compactMap { $0 }.map(Self.ms).joined(separator: " or ") + " ms fits evenly."
+        return "Music still plays, but the sends don't fit evenly. " + [near(false), near(true)].compactMap { $0 }.map(Self.ms).joined(separator: " or ") + " ms would fit."
     }
 
 }
