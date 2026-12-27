@@ -183,6 +183,7 @@ static struct {
     eta_caps caps;               /* formats every member with a DAC lists: the group's choice */
     bool reformat;               /* driver: Windows switched format; re-open */
     bool drv_playing, fmt_wait;  /* fmt_wait: driver plays a rate the DAC doesn't take */
+    uint32_t drv_rate;           /* the driver's rate at the last look; 0: not known */
     uint64_t drv_check_at, drv_idle_since;
     /* switching between senders (SPEC 1.7), driver sources: */
     uint64_t last_sound;         /* when the source last had a non-zero sample (0 = not since it started) */
@@ -499,6 +500,9 @@ static void group_caps(void)
                 if (s.caps.e[a].format == c->e[b].format && s.caps.e[a].rate == c->e[b].rate) { s.caps.e[k++] = s.caps.e[a]; break; }
         s.caps.n = k;
     }
+#if defined(_WIN32) && !defined(ETA_SEND_HOST)
+    if (cfg.driver) drv_takes(&s.caps);
+#endif
 }
 
 static bool lists(const eta_caps *c, eta_format f, uint32_t rate)
@@ -508,6 +512,21 @@ static bool lists(const eta_caps *c, eta_format f, uint32_t rate)
 }
 
 #if HAVE_DRV
+/* The device's format; device_read() goes by the last look. */
+static drv_format device_format(void)
+{
+    drv_format df = drv_get_format();
+    s.drv_rate = df.known ? df.rate : 0;
+    return df;
+}
+/* What the device plays, for the stream at cfg.rate: silence while it plays at another rate, until the stream is opened anew. */
+static void device_read(uint8_t *out, uint32_t frames, uint32_t owed)
+{
+#ifndef ETA_SEND_HOST   /* BAE Sender fades out by itself, and keeps DSD's markers going */
+    if (s.drv_rate != cfg.rate) { memset(out, 0, (size_t)frames * s.bpf); return; }
+#endif
+    drv_read(cfg.fmt, out, frames, owed);
+}
 static const char *state_path(const char *name);
 static void unyield_all(void) { for (int i = 0; i < ng; i++) g[i].yielded = false; }
 #endif
@@ -689,7 +708,7 @@ static void listen_source(uint64_t now)
     s.peek_last += (uint64_t)f * 1000000000ull / cfg.rate;
     while (f) {
         uint32_t k = f < 4096 ? f : 4096;
-        drv_read(cfg.fmt, buf, k, f - k);
+        device_read(buf, k, f - k);
         if (has_sound(buf, (size_t)k * s.bpf)) heard(now);
         f -= k;
     }
@@ -744,7 +763,7 @@ static void send_cycle(uint64_t now)
 #endif
 #if HAVE_DRV
     } else if (cfg.driver) {
-        drv_read(cfg.fmt, gbuf, f, owed);
+        device_read(gbuf, f, owed);
         if (has_sound(gbuf, (size_t)f * s.bpf)) heard(now);
 #endif
     } else {
@@ -871,9 +890,9 @@ static void choose_format(void)
 {
     if (!(cfg.loopback || cfg.driver) || !s.caps.n || s.playing || s.streaming) return;
 #if HAVE_DRV
-    eta_phys ph = cfg.driver ? drv_get_format().phys : ETA_PHYS_F32;   /* loopback: a float mix */
+    eta_phys ph = cfg.driver ? device_format().phys : ETA_PHYS_F32;   /* loopback: a float mix */
     if (cfg.driver) {   /* the device's format now, not the one at startup */
-        drv_format df = drv_get_format();
+        drv_format df = device_format();
         if (df.known) cfg.rate = df.rate;
     }
 #else
@@ -1643,9 +1662,10 @@ static void on_packet(const uint8_t *b, int len, const net_addr *src, uint64_t n
 static bool driver_playing(uint64_t now)
 {
     if (now >= s.drv_check_at) {
-        drv_format df = drv_get_format();
+        drv_format df = device_format();
         s.drv_playing = df.running;
         s.drv_check_at = now + 100 * MS;
+        if (s.streaming && df.running && df.known && df.rate != cfg.rate) s.reformat = true;   /* only silence goes out until the stream is opened anew */
         if (!s.streaming && df.known && s.caps.n) {   /* between streams: follow Windows' format */
             eta_format w = eta_choose_wire(df.phys, df.rate, &s.caps);
             if (w && (s.fmt_wait || w != cfg.fmt || df.rate != cfg.rate)) {
@@ -1697,7 +1717,7 @@ static void publish_status(uint64_t now)
     char in[512], peer[80] = "", a[160], b[160], c[160], d[200], e[160], pl[1200];
     member *m = shown();
     if (m->paired) net_addr_str(&m->peer, peer, sizeof peer);
-    drv_format df = cfg.driver ? drv_get_format() : (drv_format){ 0 };
+    drv_format df = cfg.driver ? device_format() : (drv_format){ 0 };
     drv_stats ds = cfg.driver ? drv_get_stats() : (drv_stats){ 0 };
     bool streaming = s.streaming && m->st == STREAMING;
     int n = snprintf(st, sizeof st,
@@ -1819,12 +1839,15 @@ static void publish_status(uint64_t now)
  * the stream and open it again in the DAC's matching format. */
 static void driver_reformat(uint64_t now)
 {
-    drv_format df = drv_get_format();
+    drv_format df = device_format();
     eta_format w = eta_choose_wire(df.phys, df.rate, &s.caps);
     s.reformat = false;
     if (!w) {
         fprintf(stderr, "eta-send: the DAC doesn't take %u Hz; " RATE_HINT "\n", df.rate);
-        return;   /* keep streaming the old format: silence until Windows plays something the DAC takes */
+        stop_group(now, true);   /* driver_playing() opens it again once the device plays something the DAC takes */
+        s.fmt_wait = true;
+        check_members(now);
+        return;
     }
     fprintf(stderr, "eta-send: " HOST " switched to %u Hz; re-opening as %s\n", df.rate, fmt_name((uint8_t)w));
     cfg.rate = df.rate;
@@ -2234,7 +2257,7 @@ static void report(uint64_t now)
         drv_stats ds = drv_get_stats();
         fprintf(stderr, "          driver: level %.1f ms, silent %llu frames, resyncs %llu\n", ds.level_ms,
                 (unsigned long long)ds.silent, (unsigned long long)ds.resyncs);
-        drv_format df = drv_get_format();
+        drv_format df = device_format();
         if (df.known && df.rate != cfg.rate) s.reformat = true;
         if (df.known && s.caps.n && eta_choose_wire(df.phys, df.rate, &s.caps) != cfg.fmt) s.reformat = true;
     }
@@ -2838,9 +2861,9 @@ int main(int argc, char **argv)
     if (cfg.driver) {
         while (drv_open() && !stop) Sleep(1000);   /* at logon or during a driver update the device may not be there yet */
         if (stop) return 1;
-        drv_format df = drv_get_format();
+        drv_format df = device_format();
         if (!df.known) fprintf(stderr, "eta-send: waiting for " HOST " to play to ETA\n");
-        while (!df.known && !stop) { Sleep(200); df = drv_get_format(); }
+        while (!df.known && !stop) { Sleep(200); df = device_format(); }
         cfg.rate = df.rate;
         cfg.fmt = ETA_FMT_S32_LE;   /* provisional: the receiver's CAPS picks the real one */
     }

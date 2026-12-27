@@ -66,7 +66,6 @@ typedef struct {
 #define MIN_FRAMES  32
 #define MAX_FRAMES  8192
 #define PREF_FRAMES 512
-static const double RATES[] = { 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000, 1411200 };   /* as eta-rx offers; the receiver's CAPS decides what plays */
 
 struct Eta {
     const EtaVtbl *vt;
@@ -232,8 +231,8 @@ static ASIOError a_bufsize(Eta *e, long *mn, long *mx, long *pref, long *gran)
 
 static ASIOError a_can_rate(Eta *e, double r)
 {
-    (void)e;
-    for (size_t i = 0; i < sizeof RATES / sizeof RATES[0]; i++) if (r == RATES[i]) return ASE_OK;
+    unsigned takes = e->shm ? e->shm->takes : 0;
+    for (size_t i = 0; i < ETA_DIRECT_NRATES; i++) if (r == ETA_DIRECT_RATES[i] && (!takes || takes >> i & 1)) return ASE_OK;
     return ASE_NoClock;
 }
 
