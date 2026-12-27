@@ -51,7 +51,7 @@ static struct {
     eta_mutex mu;
     track q[MAXQ];
     int n, cur;              /* the queue; the track that is due */
-    bool on, paused, started;
+    bool on, paused, started, pressed;
     player_who who;
     unsigned gen;            /* a new queue: loads for the old one are dropped */
     bool seek_req;
@@ -281,6 +281,15 @@ bool player_take_started(void)
     return s;
 }
 
+bool player_take_pressed(void)
+{
+    eta_lock(&P.mu);
+    bool s = P.pressed;
+    P.pressed = false;
+    eta_unlock(&P.mu);
+    return s;
+}
+
 /* JSON string: UTF-8 kept (file names in any language), quotes, backslashes and controls escaped */
 static size_t jstr(char *o, size_t cap, const char *s)
 {
@@ -343,7 +352,7 @@ static void clear_queue(void)   /* locked */
     P.d = NULL;
     P.d_idx = -1;
     P.n = P.cur = 0;
-    P.on = P.paused = P.seek_req = P.held = false;
+    P.on = P.paused = P.seek_req = P.held = P.pressed = false;
     P.jump = P.songs;
     P.nm = 0;
     P.err[0] = 0;
@@ -383,7 +392,7 @@ void player_command(const char *cmd, const player_who *who, char *reply, size_t 
             }
             P.who = *who;
             P.cur = (int)start;
-            P.on = P.started = true;
+            P.on = P.started = P.pressed = true;
             fprintf(stderr, "eta-send: player: %d track%s from %s\n", P.n, P.n == 1 ? "" : "s", P.q[P.cur].name);
             snprintf(reply, cap, "{\"ok\":true,\"count\":%d}", P.n);
         }
@@ -392,9 +401,9 @@ void player_command(const char *cmd, const player_who *who, char *reply, size_t 
     } else if (!strcmp(cmd, "play pause")) {
         P.paused = true; OK();
     } else if (!strcmp(cmd, "play resume")) {
-        P.paused = false; OK();
+        P.paused = false; P.pressed = true; OK();
     } else if (!strcmp(cmd, "play toggle")) {
-        P.paused = !P.paused; OK();
+        P.paused = !P.paused; P.pressed = !P.paused; OK();
     } else if (!strcmp(cmd, "play stop")) {
         clear_queue(); OK();
     } else if (ahead && (!strcmp(cmd, "play next") || !strcmp(cmd, "play prev") || !strncmp(cmd, "play seek ", 10))) {   /* from what the DAC plays, not from what is decoded */
@@ -403,19 +412,20 @@ void player_command(const char *cmd, const player_who *who, char *reply, size_t 
         else if (cmd[5] == 'n') go_to(now.idx + 1, 0);
         else go_to(now.idx - (now.idx && (double)now.from / now.rate <= 3.0), 0);
         if (P.cur >= P.n) clear_queue();
+        else if (cmd[5] != 's') P.pressed = true;
         P.jump = true;
         OK();
     } else if (!strcmp(cmd, "play next")) {
         if (P.cur + 1 >= P.n) clear_queue();
         else if (P.held) go_to(P.cur + 1, 0);   /* a track decoded for a stream sent ahead may be somewhere in its middle */
         else P.cur++;
-        P.paused = P.held = false; OK();
+        P.paused = P.held = false; P.pressed = P.on; OK();
     } else if (!strcmp(cmd, "play prev")) {   /* restarts the track after 3 s, as on the Mac */
         bool restart = P.held ? (double)P.h.from / P.h.rate > 3.0 : P.d && P.d_idx == P.cur && P.d_rate && (double)P.d_pos / P.d_rate > 3.0;
         if (restart || P.cur == 0) { P.seek_req = true; P.seek_s = 0; }
         else if (P.held) go_to(P.cur - 1, 0);
         else P.cur--;
-        P.paused = P.held = false; OK();
+        P.paused = P.held = false; P.pressed = true; OK();
     } else if (!strncmp(cmd, "play seek ", 10)) {
         P.seek_s = strtod(cmd + 10, NULL);
         P.seek_req = true;

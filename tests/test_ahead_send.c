@@ -253,7 +253,7 @@ void drv_read(eta_format w, uint8_t *o, uint32_t f, uint32_t owed) { (void)w; (v
 void drv_set_ppb(int64_t p) { (void)p; }
 drv_stats drv_get_stats(void) { return (drv_stats){ 0 }; }
 static char shown_status[16384], if_mode[80];
-static int ahead_req = -1;
+static int ahead_req = -1, mode_req = -1;
 static char if_req[80], group_req[80];
 const char *status_default_path(void) { return ""; }
 int status_start(const char *p) { (void)p; return 0; }
@@ -263,7 +263,7 @@ uint32_t status_take_cycle(void) { return 0; }
 int status_take_dsd(void) { return -1; }
 uint32_t status_take_rx_buffer(void) { return 0; }
 int status_take_rx_block(void) { return -1; }
-int status_take_mode(void) { return -1; }
+int status_take_mode(void) { int v = mode_req; mode_req = -1; return v; }
 int status_take_autoswitch(void) { return -1; }
 int status_take_ahead(void) { int v = ahead_req; ahead_req = -1; return v; }
 bool status_take_interface(char *o, size_t n) { bool any = if_req[0]; if (any) snprintf(o, n, "%s", if_req); if_req[0] = 0; return any; }
@@ -296,6 +296,7 @@ static int track(void) { const char *p = strstr(shown_status, "\"index\":"); ret
 static bool says(const char *x) { return strstr(shown_status, x); }
 static void cmd(const char *c) { player_who w = { 0 }; char o[300]; player_command(c, &w, o, sizeof o); if (!strstr(o, "\"ok\":true")) { printf("%s: %s\n", c, o); abort(); } usleep(50000); }
 static void must(bool ok, const char *what) { if (!ok) { printf("FAIL %s\n%s\nplayed %u, streams %d\n", what, shown_status, nplayed, R.opens); exit(1); } printf("     %s\n", what); }
+static void standby(void) { mode_req = MODE_STANDBY; run(2); assert(s.mode == MODE_STANDBY && !R.streaming); }
 /* A frame's number: which file, and where in it */
 static uint32_t num(int f, uint32_t i) { return ((uint32_t)f + 1) << 26 | i; }
 static bool counts(uint32_t from, uint32_t to)   /* played[from..to] is one unbroken run */
@@ -453,6 +454,33 @@ int main(void)
     strcpy(group_req, "Shelf"); run(4);
     must(ng == 1 && R.streaming && R.opens == 2 && counts(starts[1], nplayed), "one receiver again: it plays on");
     cmd("play stop"); run(1);
+
+    puts("standby, chosen while a song plays");
+    for (int ahead = 0; ahead < 2; ahead++) {
+        ahead_req = ahead; run(1);
+        play(0, 1); run(2); assert(R.streaming && R.ahead == ahead);
+        cmd("play next"); run(1);
+        standby(); run(3);
+        must(s.mode == MODE_STANDBY && !R.streaming, ahead ? "songs sent ahead: the song stays silent, though next was pressed before" : "live: the song stays silent, though next was pressed before");
+        cmd("play seek 9"); run(1);
+        must(s.mode == MODE_STANDBY && !R.streaming, "a seek isn't pressing play");
+        cmd("play prev"); run(2);
+        must(s.mode == MODE_NORMAL && R.streaming && track() == 1 && played[starts[nstarts - 1]] == num(1, 0), "previous, 9 s into a song: it plays from its start");
+        cmd("play prev"); run(1);
+        must(track() == 0, "the song before");
+        standby(); cmd("play next"); run(2);
+        must(s.mode == MODE_NORMAL && R.streaming && track() == 1 && played[starts[nstarts - 1]] == num(1, 0), "next: the next song plays");
+        standby(); cmd("play resume"); run(2);
+        must(s.mode == MODE_NORMAL && R.streaming, "resume: it plays on");
+        standby(); cmd("play pause"); run(1); assert(s.mode == MODE_STANDBY);
+        cmd("play toggle"); run(2);
+        must(s.mode == MODE_NORMAL && R.streaming, "paused, then play: it plays on");
+        standby(); cmd("play next"); run(2);
+        must(s.mode == MODE_STANDBY && says("\"player\":null"), "next after the last song: nothing to play, so it stays in standby");
+        play(0, -1); run(2);
+        must(s.mode == MODE_NORMAL && R.streaming, "a new song plays");
+        cmd("play stop"); run(1);
+    }
 
     puts("an update to the receiver");
     eta_update u = { 0 };

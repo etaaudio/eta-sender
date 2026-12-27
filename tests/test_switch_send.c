@@ -41,6 +41,7 @@ void player_unplayable(const char *w) { (void)w; }
 uint32_t player_read(uint8_t *o, uint32_t f) { (void)o; (void)f; return 0; }
 void player_json(char *o, size_t n) { snprintf(o, n, "null"); }
 bool player_take_started(void) { return false; }
+bool player_take_pressed(void) { return false; }
 void player_songs_begin(eta_phys p, uint32_t r) { (void)p; (void)r; }
 void player_songs_heard(uint64_t f, bool u) { (void)f; (void)u; }
 bool player_songs_stop(void) { return false; }
