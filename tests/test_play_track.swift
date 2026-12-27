@@ -68,8 +68,8 @@ import AppKit
         ck(read("hw:1,0").isEmpty && panel([:]).counts.isEmpty)
         // the experts' tiles
         func tile(_ st: [String: Any], _ i: Int) -> String { let r = panel(st).tiles[i]; return "\(r.value)|\(r.note)|\(r.kind)" }
-        ck(tile(["rx": ["gaps": 1, "underruns": 0]], 0) == "1|1 gap, 0 dry, 0 late|bad" && tile([:], 0) == "None|0 gaps, 0 dry, 0 late|good")
-        ck(tile(["ppm": -500.0], 1) == "-500.0 ppm|Far off the DAC's|bad" && tile(["ppm": -23.4], 1) == "-23.4 ppm|In step with the DAC|good" && tile([:], 1).hasSuffix("ready"))
+        ck(tile(["rx": ["gaps": 1, "underruns": 0]], 0) == "1|1 gap, 0 empty, 0 late|bad" && tile([:], 0) == "None|0 gaps, 0 empty, 0 late|good")
+        ck(tile(["ppm": -500.0], 1) == "-500.0 ppm|Differs from the DAC|bad" && tile(["ppm": -23.4], 1) == "-23.4 ppm|Matches the DAC|good" && tile([:], 1).hasSuffix("ready"))
         ck(tile(["stored_s": 400.0, "buffer_ms": 20], 2) == "6 min|Songs sent ahead|ready")
         ck(tile(["level_ms": 19.8, "buffer_ms": 20], 2) == "19.8 ms|of 20 ms|ready" && tile([:], 2).hasPrefix("—"))
         ck(tile(["level_ms": 19.8, "buffer_ms": 20, "rate": 44_100], 2) == "19.8 ms|of 20 ms, 882 samples|ready")
@@ -109,7 +109,7 @@ import AppKit
         ck([(500, 1000), (1000, 1000), (4000, 500), (500, 0)].map { Fit(buffer: 20_000, cycle: $0.0, usb: $0.1).ratio } == ["2 sends make 1 USB piece", "1 send makes 1 USB piece", "1 send makes 8 USB pieces", "These settings fit together"])
         func clash(_ b: Int, _ c: Int, _ u: Int) -> String { (Fit(buffer: b, cycle: c, usb: u).problem ?? "fits").components(separatedBy: ".")[0] }
         ck(clash(20_000, 500, 2_000) == "fits" && clash(5_000, 500, 125) == "fits" && clash(500_000, 1_000, 0) == "fits")
-        ck(clash(6_000, 4_000, 125).hasPrefix("Each send") && clash(3_000, 500, 2_000).hasPrefix("Each USB piece") && clash(3_000, 500, 125).hasPrefix("The memory"))
+        ck(clash(6_000, 4_000, 125).hasPrefix("Each send") && clash(3_000, 500, 2_000).hasPrefix("Each USB piece") && clash(3_000, 500, 125).hasPrefix("The buffer is very small"))
         ck(clash(5_000, 2_000, 125).hasPrefix("The sends") && clash(5_000, 500, 2_000).hasPrefix("The USB pieces"))
         for b in EtaPanel.buffers.map(\.0) { for c in EtaPanel.cycles.map(\.0) { for u in [0, 125, 250, 500, 1_000, 2_000] {
             let f = Fit(buffer: b, cycle: c, usb: u); ck(f.window > 0 && f.window <= b && f.window / min(c, u > 0 ? u : c) <= 32)
@@ -129,15 +129,15 @@ import AppKit
         }
         let play: [String: Any] = ["state": "STREAMING", "rx": ["output_running": true]]
         ck(t(play) == "good Playing well: No dropouts" && t(play, false) == "good Playing well: No new dropouts")
-        ck(t(play, true) == "bad The sound dropped out: Try Smooth, or plug in the cable")
+        ck(t(play, true) == "bad The sound dropped out: Try Smooth, or use a network cable")
         // the headline only shows when there is something to do
         let q = { (st: [String: Any], recent: Bool?) in Tell.of(["ok": true, "paired": true].merging(st) { $1 }, recent: recent, wifi: true, smooth: false).quiet }
         ck(q(play, nil) && q(play, false) && q([:], nil) && !q(play, true) && !q(["paired": false], nil) && !q(["state": "FAULT"], nil))
-        ck(t(play, true, wifi: false) == "bad The sound dropped out: Try Smooth" && t(play, true, smooth: true) == "bad The sound dropped out: Plug in the cable")
+        ck(t(play, true, wifi: false) == "bad The sound dropped out: Try Smooth" && t(play, true, smooth: true) == "bad The sound dropped out: Use a network cable")
         ck(t(play, true, wifi: false, smooth: true) == "bad The sound dropped out: The network may be busy" && t(play, true, wifi: nil, smooth: true).hasSuffix("busy"))
         let lost = { (st: [String: Any]) in Tell.of(["ok": true, "paired": true].merging(st) { $1 }, recent: nil, wifi: true, smooth: false).lost }   // what comes after the receiver is grey
         ck(lost(["state": "FAULT"]) && lost(["state": "DISCOVERING"]) && lost(["paired": false]) && !lost(play) && !lost(["state": "READY"]))
-        ck(t(["state": "READY"]) == "ready Ready: Press play" && t(["state": "FAULT"]).hasPrefix("bad The receiver is gone") && t(["paired": false]).hasPrefix("ready No receiver"))
+        ck(t(["state": "READY"]) == "ready Ready: Press play" && t(["state": "FAULT"]).hasPrefix("bad The receiver isn't responding") && t(["paired": false]).hasPrefix("ready No receiver"))
         ck(t(["state": "FAULT", "update": ["state": "restarting"]]).hasPrefix("ready Updating") && t(["state": "READY", "update": ["state": "done"]]).hasPrefix("ready Ready"))
         ck(t(["state": "STREAMING"]).hasPrefix("ready Starting") && t(["ok": false, "error": "x"]) == "bad ETA isn't running: x" && t(["sender_mode": "standby"]).hasPrefix("ready Standby"))
         print("ok   the receiver card: modes, dropouts, what it says")
