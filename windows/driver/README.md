@@ -39,7 +39,7 @@ devcon install x64\Release\package\SimpleAudioSample.inf ROOT\ETA
 ## Use
 
 ```bat
-eta-send.exe --iface Ethernet --driver
+eta-send.exe --iface auto --driver
 ```
 
 Then pick Speakers (ETA) as the output in Windows or in the player.

@@ -2320,6 +2320,17 @@ static bool wired_first(const net_if *l, int n, int k, char name[80])   /* the k
     return false;
 }
 
+/* Where `auto` begins: the system's own choice if it is connected, else the first with a link, else any (its cable may come later). */
+static bool first_interface(char name[80])
+{
+    static net_if l[MAX_IFS];
+    int n = net_list(l, MAX_IFS);
+    for (int i = 0; i < n; i++) if (l[i].usual && l[i].link) { snprintf(name, 80, "%s", l[i].name); return true; }
+    if (wired_first(l, n, 0, name)) return true;
+    if (n) snprintf(name, 80, "%s", l[0].name);
+    return n;
+}
+
 /* The one after the one in use; round again at the end. False: there is no other. */
 static bool next_interface(char name[80])
 {
@@ -2336,13 +2347,12 @@ static void choose_interface(const char *name, uint64_t now)
 {
     if (s.cable_open) { net_tx_close(&s.cable); s.cable_open = false; }
     if (!strcmp(name, "auto")) {
-        static net_if l[MAX_IFS];
         char best[80];
         s.if_auto = true;
         s.if_heard = now;
         bool answered = false;
         for (int i = 0; i < ng; i++) answered |= answers(&g[i]);
-        if (!answered && wired_first(l, net_list(l, MAX_IFS), 0, best) && strcmp(best, cfg.iface)) use_interface(best, now);   /* else stay: it works */
+        if (!answered && first_interface(best) && strcmp(best, cfg.iface)) use_interface(best, now);   /* else stay: it works */
     } else if (!strcmp(name, cfg.iface) || use_interface(name, now)) s.if_auto = false;
     else return;
     save_interface(name);
@@ -2417,7 +2427,7 @@ static void interface_gone(void)
     quit(0, "stopped");
 }
 
-/* Kept with the --iface it was chosen under: setting ETA up again for another one counts more. */
+/* Kept with the --iface it was chosen under: setting ETA up again for another one counts more, but not for `auto`. */
 static const char *iface_given;
 static void save_interface(const char *choice)
 {
@@ -2433,7 +2443,7 @@ static bool saved_interface(char choice[80])
     if (f && (!fgets(given, 80, f) || !fgets(choice, 80, f))) choice[0] = 0;
     if (f) fclose(f);
     given[strcspn(given, "\r\n")] = choice[strcspn(choice, "\r\n")] = 0;
-    return choice[0] && !strcmp(given, cfg.iface);
+    return choice[0] && (!strcmp(given, cfg.iface) || !strcmp(cfg.iface, "auto"));
 }
 #endif
 
@@ -2682,6 +2692,7 @@ static void usage(void)
         "          /run/eta-send/eta-send.sock, %%LOCALAPPDATA%%\\ETA\\eta-send.sock on Windows).\n"
         "          eta-tui plays files through it: eta-tui play <files or folders>.\n"
         "  --player: no other source: send only what eta-tui plays (no --format or --rate).\n"
+        "  --iface auto: the connected network the system uses; another when no receiver answers there.\n"
 #endif
         );
     exit(2);
@@ -2872,15 +2883,21 @@ int main(int argc, char **argv)
     s.ts = (eta_ts){ cfg.seed, 0, cfg.fmt == ETA_FMT_S16_LE ? 16 : cfg.fmt == ETA_FMT_S32_LE ? 32 : 24 };
 #if HAVE_DRV
     static char chosen_if[80], best_if[80];
-    static net_if ifs[MAX_IFS];
     iface_given = cfg.iface;
     bool opened = false;
     if (saved_interface(chosen_if)) {   /* `interface`, last time */
         s.if_auto = !strcmp(chosen_if, "auto");
-        if (s.if_auto && wired_first(ifs, net_list(ifs, MAX_IFS), 0, best_if)) cfg.iface = best_if;
+        if (s.if_auto && first_interface(best_if)) cfg.iface = best_if;
         else if (!s.if_auto) cfg.iface = chosen_if;
         opened = !net_tx_open(&s.net, cfg.iface, cfg.binding);
         if (!opened) { cfg.iface = iface_given; fprintf(stderr, "eta-send: back to %s\n", cfg.iface); }
+    }
+    if (!opened && !strcmp(cfg.iface, "auto")) {   /* --iface auto; there may be no network yet */
+        s.if_auto = true;
+        for (bool told = false; !(opened = first_interface(best_if) && !net_tx_open(&s.net, best_if, cfg.binding)) && !stop; Sleep(1000))
+            if (!told) told = true, fprintf(stderr, "eta-send: waiting for a network interface\n");
+        if (!opened) return 1;
+        cfg.iface = best_if;
     }
     if (!opened)
 #endif
