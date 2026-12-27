@@ -883,14 +883,69 @@ struct ReceiverCard: View {
 
 }
 
-/// A list no taller than its rows, so that what follows it sits right below. Before macOS 15 it fills its place.
+/// A list no taller than its rows, so that what follows it sits right below.
 struct Hug: ViewModifier {
     @State private var height: CGFloat?
     func body(content: Content) -> some View {
         if #available(macOS 15, *) {
             content.onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height + $0.contentInsets.top + $0.contentInsets.bottom } action: { _, h in height = h }
                 .frame(maxHeight: height)
-        } else { content }
+        } else { content.background { ScrollSize { h, _ in if height != h { height = h } } }.frame(maxHeight: height) }
+    }
+}
+
+/// How tall the rows of the list in front of it are, and the list itself. For macOS 14, where SwiftUI doesn't tell.
+struct ScrollSize: NSViewRepresentable {
+    let tell: (_ rows: CGFloat, _ list: CGFloat) -> Void
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ v: Probe, context: Context) { v.tell = tell; v.soon() }
+
+    final class Probe: NSView {
+        var tell: (CGFloat, CGFloat) -> Void = { _, _ in }
+        private weak var list: NSScrollView?
+        private var tries = 0
+        private var foot: CGFloat?   // the room below the last row, known once the list is too short for its rows
+
+        override func viewDidMoveToWindow() { tries = 0; soon() }
+        override func hitTest(_ p: NSPoint) -> NSView? { nil }
+        func soon() { DispatchQueue.main.async { [weak self] in self?.measure() } }   // not while SwiftUI lays out
+
+        @objc private func measure() {
+            guard window != nil else { return }
+            if list?.window == nil { find() }
+            guard let list, let rows = list.documentView else {
+                tries += 1; if tries < 20 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.measure() } }   // the list may come after this
+                return
+            }
+            var h = rows.frame.height
+            if let t = rows as? NSTableView {   // it is never shorter than its place, its rows are
+                guard t.numberOfRows > 0 else { return }
+                let end = t.rect(ofRow: t.numberOfRows - 1).maxY
+                if h > list.contentView.bounds.height + 0.5 { foot = h - end }
+                h = end + (foot ?? t.rect(ofRow: 0).minY)
+            }
+            tell(h + list.contentInsets.top + list.contentInsets.bottom, list.frame.height)
+        }
+
+        /// The nearest list at the same place in the window.
+        private func find() {
+            NotificationCenter.default.removeObserver(self)
+            let here = convert(bounds, to: nil), middle = NSPoint(x: here.midX, y: here.midY)
+            func inside(_ v: NSView) -> NSScrollView? {
+                if let s = v as? NSScrollView { return s.convert(s.bounds, to: nil).contains(middle) ? s : nil }
+                for u in v.subviews { if let s = inside(u) { return s } }
+                return nil
+            }
+            var up = superview
+            while let u = up, list?.window == nil { list = inside(u); up = u.superview }
+            guard let list, let rows = list.documentView else { return }
+            for v in [list, rows] {
+                v.postsFrameChangedNotifications = true
+                NotificationCenter.default.addObserver(self, selector: #selector(changed), name: NSView.frameDidChangeNotification, object: v)
+            }
+        }
+        @objc private func changed() { soon() }
     }
 }
 
