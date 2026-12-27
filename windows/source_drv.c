@@ -31,6 +31,7 @@ static int64_t ppb_set = INT64_MIN;
 static drv_stats st;
 static drv_format cur;
 static eta_direct_shm *shm;
+static unsigned takes;   /* for shm->takes, also before shm is there */
 static uint64_t kernel_retry;   /* GetTickCount64 ms of the next try at the speaker */
 static uint64_t seen_wp = UINT64_MAX, seen_at;   /* the last write_pos and when it moved (0: not since we started) */
 
@@ -80,6 +81,7 @@ static void open_shm(void)
     HANDLE m = CreateFileMappingA(f, NULL, PAGE_READWRITE, 0, sizeof(eta_direct_shm), NULL);
     CloseHandle(f);
     if (m) shm = MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(eta_direct_shm));   /* kept for the process's life */
+    if (shm) shm->takes = takes;
 }
 
 /* One READ: header, and up to `want_bytes` from `from`. */
@@ -167,7 +169,7 @@ void drv_read(eta_format w, uint8_t *out, uint32_t frames, uint32_t owed)
     memset(out, 0, (size_t)frames * wbpf);
     const eta_drv_read *r = read_prop(UINT64_MAX, 0);
     if (!r) { st.silent += frames; return; }
-    note_format(r);
+    cur.running = r->gen & 0x80000000u ? live(r) : r->running;   /* not its rate: the stream may be at the old one */
     uint32_t ba = r->block_align;
     eta_phys p;
     if (!ba || !r->rate || !phys_of(r, &p) || r->rate != cur.rate || p != cur.phys) { st.silent += frames; return; }
@@ -204,6 +206,13 @@ void drv_set_ppb(int64_t ppb)
     LONG v = (LONG)ppb;
     DWORD got;
     if (DeviceIoControl(h, IOCTL_KS_PROPERTY_, &in, sizeof in, &v, sizeof v, &got, NULL)) ppb_set = ppb;
+}
+
+void drv_takes(const eta_caps *c)
+{
+    takes = 0;
+    for (unsigned i = 0; i < ETA_DIRECT_NRATES; i++) if (eta_choose_wire(ETA_PHYS_S32, ETA_DIRECT_RATES[i], c)) takes |= 1u << i;
+    if (shm) shm->takes = takes;
 }
 
 drv_stats drv_get_stats(void) { return st; }

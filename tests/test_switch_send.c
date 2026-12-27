@@ -163,6 +163,19 @@ int main(void)
     run(1); assert(s.streaming && cfg.rate == 44100 && R[OLD].rate == 44100 && R[OLD].opens == 2);
     device_rate = 48000;
 
+    begin("the music goes on at a rate the DAC doesn't take: the stream ends at once, and is back with one it takes", "");
+    music = true; run(3); assert(R[OLD].playing && cfg.rate == 48000);
+    device_rate = 384000;
+#ifndef ETA_SEND_HOST
+    uint8_t b[8];
+    device_read(b, 1, 0); assert(b[0]);
+    device_format(); device_read(b, 1, 0); assert(!b[0]);   /* never at the old rate */
+#endif
+    run(1); assert(!s.streaming && s.fmt_wait && !R[OLD].playing);
+    run(5); assert(!s.streaming && strstr(shown_status, "\"bit_perfect\":false"));
+    device_rate = 44100; run(3); assert(R[OLD].playing && R[OLD].rate == 44100 && !s.fmt_wait && strstr(shown_status, "\"bit_perfect\":true"));
+    device_rate = 48000; run(1); assert(R[OLD].playing && R[OLD].rate == 48000);
+
     begin("standby: a song that was going stays silent; pressing play ends it", "");
     song = true; run(3); assert(s.playing && R[OLD].playing);
     mode_asked = MODE_STANDBY; run(3); assert(s.mode == MODE_STANDBY && !R[OLD].playing);

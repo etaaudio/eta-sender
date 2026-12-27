@@ -85,6 +85,7 @@ int main(int argc, char **argv)
     drv_stats before = drv_get_stats();
     for (int t = 0; t < 300; t++) {   /* 3 s in 10 ms reads, roughly eta-send's pace */
         Sleep(10);
+        if (t % 10 == 0) drv_get_format();   /* every 100 ms, as eta-send: drv_read goes by it */
         drv_stats s0 = drv_get_stats();
         drv_read(ETA_FMT_S32_LE, out, chunk, 0);
         drv_stats s1 = drv_get_stats();
@@ -100,6 +101,24 @@ int main(int argc, char **argv)
         }
     }
     drv_stats after = drv_get_stats();
+    /* The host goes on at another rate: silence until drv_get_format() was asked, never its samples. */
+    bool quiet = !eta->vt->setSampleRate(eta, rate == 96000 ? 48000 : 96000);
+    for (int t = 0; t < 20; t++) {
+        Sleep(10);
+        memset(out, 1, (size_t)chunk * 8);
+        drv_read(ETA_FMT_S32_LE, out, chunk, 0);
+        for (uint32_t i = 0; i < chunk * 8; i++) quiet &= !out[i];
+    }
+    quiet &= drv_get_format().rate == (rate == 96000 ? 48000 : 96000);
+    /* A DAC to 192 kHz: the host is told no above it; every rate while no DAC is known. */
+    eta_caps dac = { .n = 2, .e = { { .format = ETA_FMT_S32_LE, .rate = 48000 }, { .format = ETA_FMT_S32_LE, .rate = 192000 } } };
+    unsigned was = eta->shm->takes;
+    drv_takes(&dac);
+    bool told = !eta->vt->canSampleRate(eta, 192000) && eta->vt->canSampleRate(eta, 384000) && eta->vt->setSampleRate(eta, 384000) && eta->vt->canSampleRate(eta, 44100);
+    dac.n = 0;
+    drv_takes(&dac);
+    told &= !eta->vt->canSampleRate(eta, 384000);
+    eta->shm->takes = was;   /* eta-send may run */
     /* A host killed while playing: its clock stops and the ring's running stays set. eta-send must read it as stopped. */
     eta->running = 0;
     WaitForSingleObject(eta->thread, INFINITE);
@@ -114,5 +133,6 @@ int main(int argc, char **argv)
     printf("direct-check: %u frames checked, %u wrong; %llu resyncs, %llu silent (start-up and Sleep jitter)\n",
            checked, bad, (unsigned long long)(after.resyncs - before.resyncs), (unsigned long long)(after.silent - before.silent));
     printf("direct-check: a stopped clock with running set reads as %s\n", stale_seen ? "stopped (ok)" : "RUNNING (bad)");
-    return bad || checked < chunk * 100 || !stale_seen ? 1 : 0;
+    printf("direct-check: after a change of rate the old stream gets %s; rates the DAC doesn't take are %s\n", quiet ? "silence (ok)" : "SOUND (bad)", told ? "refused (ok)" : "NOT refused (bad)");
+    return bad || checked < chunk * 100 || !stale_seen || !quiet || !told ? 1 : 0;
 }
