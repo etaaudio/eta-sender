@@ -161,6 +161,7 @@ int main(int argc, char **argv)
         uint32_t nf = (uint32_t)(due - rframes);
         if (nf > rate) nf = rate;
         if (!nf) continue;
+        drv_get_format();   /* drv_read goes by it */
         drv_read(w, in, nf, 0);
         rframes += nf;
         uint8_t *q = in;

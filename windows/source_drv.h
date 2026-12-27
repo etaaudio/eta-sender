@@ -33,11 +33,15 @@ int drv_open(void);
 drv_format drv_get_format(void);
 
 /* `frames` stereo frames in wire format `w`; missing audio becomes silence. `owed`: frames due
- * after these that the next calls will ask for (a late sender's backlog), so they are kept. */
+ * after these that the next calls will ask for (a late sender's backlog), so they are kept.
+ * They are in the format drv_get_format() last told; silence once the device has another. */
 void drv_read(eta_format w, uint8_t *out, uint32_t frames, uint32_t owed);
 
 /* Make the device play at nominal * (1 + ppb / 1e9): the sender's DAC offset. */
 void drv_set_ppb(int64_t ppb);
+
+/* Windows only: what the DAC takes (none: not known), so that ETA Direct can refuse the rest. */
+void drv_takes(const eta_caps *c);
 
 drv_stats drv_get_stats(void);
 
