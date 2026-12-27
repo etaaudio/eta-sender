@@ -1,7 +1,7 @@
 /* IPv6 link-local UDP binding (SPEC 2.5) for eta-send on Windows: the Winsock
  * mirror of linux/eta-send/net_tx_udp.c. SPDX-License-Identifier: MIT
  * --iface takes the adapter's name as Windows shows it ("Ethernet", "Wi-Fi"),
- * or its interface index; --list-interfaces prints them. */
+ * or its interface index; --list-interfaces prints them. `auto` is main.c's. */
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
@@ -64,6 +64,8 @@ int net_list(net_if *out, int cap)
 {
     if (!wsa_ready()) return 0;
     IP_ADAPTER_ADDRESSES *aa = all_adapters();
+    DWORD usual = 0;
+    if (GetBestInterface(htonl(0x08080808), &usual)) usual = 0;   /* only asks the route table: nothing is sent */
     int n = 0;
     for (IP_ADAPTER_ADDRESSES *a = aa; a && n < cap; a = a->Next) {
         bool w = a->IfType == IF_TYPE_IEEE80211;
@@ -75,6 +77,7 @@ int net_list(net_if *out, int cap)
         if (!WideCharToMultiByte(CP_UTF8, 0, a->Description, -1, i->label, sizeof i->label, NULL, NULL)) snprintf(i->label, sizeof i->label, "%s", i->name);
         i->wifi = w;
         i->link = a->OperStatus == IfOperStatusUp && has_ll(a);
+        i->usual = usual && a->IfIndex == usual;
         i->mtu = (uint32_t)a->Mtu;
         n++;
     }

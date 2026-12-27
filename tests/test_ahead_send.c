@@ -204,7 +204,7 @@ static void receiver(void)
 
 /* ---- what main.c asks for ---- */
 static char ifname[80] = "eth0";
-static struct { const char *name; bool wifi, link; } ifs[3] = { { "eth0", false, true }, { "eth1", false, false }, { "wlan0", true, true } };
+static struct { const char *name; bool wifi, link, usual; } ifs[3] = { { "eth0", false, true, false }, { "eth1", false, false, false }, { "wlan0", true, true, false } };
 static bool open_fails;
 int net_raw_open(net_tx *n, const char *i)
 {
@@ -244,7 +244,7 @@ int net_list(net_if *o, int cap)
 {
     assert(cap >= 3);
     memset(o, 0, 3 * sizeof *o);
-    for (int i = 0; i < 3; i++) { strcpy(o[i].name, ifs[i].name); o[i].wifi = ifs[i].wifi; o[i].link = ifs[i].link; }
+    for (int i = 0; i < 3; i++) { strcpy(o[i].name, ifs[i].name); o[i].wifi = ifs[i].wifi; o[i].link = ifs[i].link; o[i].usual = ifs[i].usual; }
     return 3;
 }
 int drv_open(void) { return 0; }
@@ -483,6 +483,12 @@ int main(void)
     char c[80];
     cfg.iface = "eth0"; must(saved_interface(c) && !strcmp(c, "wlan0"), "it is kept...");
     cfg.iface = "eth1"; must(!saved_interface(c) || strcmp(c, "wlan0"), "...until ETA is set up for another");
+    cfg.iface = "auto"; must(saved_interface(c) && !strcmp(c, "wlan0"), "set up for automatic, a choice of the user's stays");
+    must(first_interface(c) && !strcmp(c, "eth0"), "automatic begins with a cable");
+    ifs[2].usual = true; must(first_interface(c) && !strcmp(c, "wlan0"), "or with what the system uses");
+    ifs[2].link = false; must(first_interface(c) && !strcmp(c, "eth0"), "if that is connected");
+    ifs[0].link = false; must(first_interface(c) && !strcmp(c, "eth0"), "nothing is connected yet: it starts all the same");
+    ifs[2].usual = false; ifs[0].link = ifs[2].link = true;
     cfg.iface = "wlan0";
     strcpy(if_req, "auto"); run(15);
     must(!strcmp(cfg.iface, "wlan0") && !strcmp(if_mode, "auto") && says("\"interface_mode\":\"auto\""), "automatic: it stays where the receiver answers");

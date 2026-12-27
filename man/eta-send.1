@@ -66,7 +66,13 @@ do it.
 .SH OPTIONS
 .TP
 .BI \-\-iface " if"
-Network interface toward the receiver.
+Network interface toward the receiver, or
+.B auto
+(with
+.B \-\-driver
+or
+.BR \-\-player ):
+the connected one the system uses, and another one when no receiver answers there.
 Required.
 Another one chosen over the status socket
 .RB ( "interface" )

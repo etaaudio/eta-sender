@@ -55,7 +55,7 @@ bool net_wifi(const char *ifname);   /* is it a Wi-Fi interface? */
 /* The computer's own network interfaces, a cable's or Wi-Fi: no loopback, bridges or tunnels. Takes a few ms. */
 typedef struct {
     char name[80], label[128];   /* what net_tx_open takes; what the user knows it by */
-    bool wifi, link;
+    bool wifi, link, usual;   /* usual: the system's own way out, its default route (Windows only) */
     uint32_t mtu;
 } net_if;
 int net_list(net_if *out, int cap);
