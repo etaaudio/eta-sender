@@ -691,22 +691,17 @@ struct Choice: Identifiable, Equatable {
     static func useful(_ all: [Choice]) -> [Choice] { all.contains { !$0.on } || all.count > 1 ? all : [] }
 }
 
-/// Clear glass with light on its edge; without glass, a plain shape.
+/// macOS's glass; without it, a plain shape.
 struct Glass<S: InsettableShape>: ViewModifier {
     let shape: S
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var plain
 
     func body(content: Content) -> some View {
-        Group {
-            if #available(macOS 26, *), !plain {
-                content.background(.white.opacity(scheme == .dark ? 0.1 : 0.35), in: shape).glassEffect(.clear.interactive(), in: shape)
-            } else {
-                content.background(scheme == .dark ? Color(white: 0.4) : .white, in: shape)
-            }
+        if #available(macOS 26, *) { content.glassEffect(.regular, in: shape) } else {   // its rim, its shadow and Reduce Transparency are macOS's
+            content.background(scheme == .dark ? Color(white: 0.4) : .white, in: shape)
+                .overlay { shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.7), .white.opacity(0.1)], startPoint: .top, endPoint: .bottom), lineWidth: 1).allowsHitTesting(false) }
+                .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
         }
-        .overlay { shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.7), .white.opacity(0.1)], startPoint: .top, endPoint: .bottom), lineWidth: 1).allowsHitTesting(false) }
-        .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
     }
 }
 
