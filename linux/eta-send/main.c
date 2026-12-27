@@ -2624,10 +2624,15 @@ static void timers(uint64_t now)
     int dsd = status_take_dsd();
     if (dsd >= 0) set_dsd(dsd);
     int sm = status_take_mode();
+#ifdef ETA_SEND_HOST
+    bool pressed = false;   /* no file player there */
+#else
+    bool pressed = player_take_pressed();   /* asked every time: one from before standby must not end it */
+#endif
     if (s.mode == MODE_STANDBY || sm == MODE_STANDBY) {   /* pressing play ends standby; a song that was going when it was chosen doesn't */
         eta_phys ph;
         uint32_t r;
-        bool on = songs_pending() || player_want(&ph, &r), fresh = player_take_started();
+        bool on = songs_pending() || player_want(&ph, &r), fresh = player_take_started() || pressed;
         if (sm < 0 && (fresh || (on && !s.song_on))) { sm = MODE_NORMAL; unyield_all(); }
         s.song_on = on;
     }

@@ -49,6 +49,9 @@ void player_json(char *out, size_t cap);
 /* Main loop: true when the player was told to start (a new `play files`), once. Starting
  * playback is new audio: it takes the receiver from another sender (SPEC 1.7). */
 bool player_take_started(void);
+/* Main loop: true when the user pressed play since the last call: start, resume, next or previous, but not a seek.
+ * That ends standby. */
+bool player_take_pressed(void);
 
 /* Songs sent ahead (SPEC 10.4), main loop. player_read then runs minutes ahead of the DAC; what `player_json` shows and
  * the commands mean is what the DAC plays, which player_songs_heard says (frames of the stream; unsure: the receiver
