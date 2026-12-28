@@ -114,7 +114,8 @@ static DWORD WINAPI capture(LPVOID arg)
     for (;;) {
         Sleep(2);
         UINT32 next = 0;
-        while (SUCCEEDED(IAudioCaptureClient_GetNextPacketSize(L.cc, &next)) && next) {
+        HRESULT hr;
+        while (SUCCEEDED(hr = IAudioCaptureClient_GetNextPacketSize(L.cc, &next)) && next) {
             BYTE *data;
             UINT32 frames;
             DWORD flags;
@@ -140,8 +141,11 @@ static DWORD WINAPI capture(LPVOID arg)
             atomic_store_explicit(&L.head, h, memory_order_release);
             IAudioCaptureClient_ReleaseBuffer(L.cc, frames);
         }
+        if (FAILED(hr)) {   /* unplugged, switched off or given another format: this capture is over */
+            fprintf(stderr, "eta-send: \"%s\" is gone or has changed (0x%08lx): silence until eta-send is started again\n", L.name, (unsigned long)hr);
+            return 0;
+        }
     }
-    return 0;
 }
 
 int loop_open(const char *name, uint32_t *rate)
@@ -198,8 +202,12 @@ void loop_read(eta_format w, uint8_t *out, uint32_t frames)
     static float tmp[8960 * 2];
     static bool playing;
     static uint32_t since_adjust;
+    static uint64_t read_at;   /* ms */
     uint64_t t = atomic_load_explicit(&L.tail, memory_order_relaxed);
     uint64_t h = atomic_load_explicit(&L.head, memory_order_acquire);
+    uint64_t now = GetTickCount64();
+    if (now - read_at > 500) t = h;   /* no stream until now: from the present, not what was captured meanwhile */
+    read_at = now;
     uint64_t have = h - t, target = (uint64_t)L.rate * TARGET_MS / 1000, band = (uint64_t)L.rate * BAND_MS / 1000;
     if (frames > sizeof tmp / sizeof tmp[0] / 2) frames = sizeof tmp / sizeof tmp[0] / 2;
     if (!playing && have >= target) playing = true;
@@ -227,8 +235,8 @@ void loop_read(eta_format w, uint8_t *out, uint32_t frames)
             tmp[i * 2 + 1] = L.buf[(t % FIFO_FRAMES) * 2 + 1];
             t++;
         }
-        atomic_store_explicit(&L.tail, t, memory_order_release);
     }
+    atomic_store_explicit(&L.tail, t, memory_order_release);
     L.st.fifo_ms = L.rate ? (uint32_t)((h - t) * 1000 / L.rate) : 0;
     eta_shape_run(drv_shape, ETA_PHYS_F32, w, L.rate, (const uint8_t *)tmp, out, frames);
 }

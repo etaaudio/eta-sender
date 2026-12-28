@@ -16,10 +16,11 @@ if [ "$(uname)" = Linux ]; then   # songs sent ahead, receiver updates, network 
         linux/eta-send/player.c linux/eta-send/updates.c mac/Daemon/update.c $P/eta_update.c $X/monocypher/monocypher.c $X/monocypher/monocypher-ed25519.c $X/sha-2/sha-256.c \
         $P/eta_decode.c $P/eta_flac.c $P/eta_proto.c $P/eta_timeline.c $P/eta_clock.c $P/eta_testsignal.c $P/eta_format.c $P/eta_conf.c -lm -lpthread -o "$OUT/test_ahead_send"
     W="$OUT/win"; mkdir -p "$W"   # ETA Direct and the ETA tab of Windows: tests/win_stub.h is every Windows header they include
-    for h in windows winsock2 afunix commctrl prsht shlobj setupapi newdev; do echo '#include "win_stub.h"' > "$W/$h.h"; done
+    for h in windows winsock2 afunix commctrl prsht shlobj setupapi newdev initguid mmdeviceapi audioclient functiondiscoverykeys_devpkey ksmedia; do echo '#include "win_stub.h"' > "$W/$h.h"; done
     $CC -D_GNU_SOURCE -I "$W" -I tests -I windows tests/test_direct.c windows/source_drv.c $P/eta_format.c $P/eta_proto.c -lm -o "$OUT/test_direct"
     $CC -D_GNU_SOURCE -I "$W" -I tests -I windows tests/test_proppage.c -o "$OUT/test_proppage"
     $CC -D_GNU_SOURCE -I "$W" -I tests -I windows tests/test_eta_driver.c -o "$OUT/test_eta_driver"
-    more="ahead_send direct proppage eta_driver"
+    $CC -D_GNU_SOURCE -I "$W" -I tests -I windows tests/test_loopback.c $P/eta_format.c $P/eta_proto.c -lm -o "$OUT/test_loopback"
+    more="ahead_send direct proppage eta_driver loopback"
 fi
 for t in drv_point drv_clock switch_send ${more:-}; do echo "== $t"; "$OUT/test_$t"; done
