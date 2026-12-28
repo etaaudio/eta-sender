@@ -268,6 +268,7 @@ extern _Atomic int sender_pace;   /* sender.c's thread: the `sender` mode, set b
 int control_set_sender_mode(const char *name, const char **err);   /* `sender priority|normal|standby` */
 int control_set_autoswitch(const char *how, const char **err);     /* `autoswitch on|off` (SPEC 11.5) */
 int  control_set_cycle(uint32_t us, const char **err);   /* SPEC 1.6; persisted; restarts a running stream */
+int  control_set_album_queue(bool on);         /* `play album-queue on|off`: eta_dec_queue, from the next song; persisted; 0 or -errno */
 int  control_set_ahead(bool on);               /* `ahead on|off`: songs sent ahead (SPEC 10.4); persisted; 0 or -errno (saving) */
 /* SPEC 7.4: ask the paired receiver for a buffer level (0 = leave it) and/or a device (NULL = leave it). */
 int  control_rx_set(uint32_t buffer_us, const char *output_id, const char **err);
@@ -331,8 +332,10 @@ void play_info(play_status *o);
 typedef struct dec dec;
 /* Takes ownership of fd. Sets ETA_SHM_PHYS_S16/S24_3/S32, the rate and the length; NULL with *err. */
 uint8_t *ram_load(int fd, size_t *size, bool (*quit)(void));   /* the whole file in memory (malloc'd), or NULL; also once quit() says so */
-dec     *dec_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err);   /* closes fd */
+dec     *dec_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err, bool (*quit)(void));   /* closes fd; quit as in ram_load */
+dec     *dec_open_part(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, bool (*quit)(void));   /* a DSD file that doesn't fit in memory (eta_dec_open_part), else NULL; fd stays open */
 dec     *dec_open_mem(uint8_t *ram, size_t size, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err);   /* owns ram */
+uint32_t dec_ready(dec *d);   /* eta_dec_ready */
 uint32_t dec_read(dec *d, uint8_t *out, uint32_t frames);   /* frames read; fewer at the end */
 bool     dec_exact(const dec *d);           /* false: lossy or float, so not bit-perfect */
 bool     dec_live(const dec *d);            /* a pipe: no length, no seeking, and nothing to send ahead */

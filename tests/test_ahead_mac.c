@@ -428,6 +428,7 @@ static void files(int n, const int fd[])
 static void no_dsd(void)   /* DSD to a DAC without it: as PCM, in the stream of the songs around it. What can't be played at all is skipped and said, and nothing waits */
 {
     const char *err;
+    assert(!control_set_album_queue(false) && strstr(json(), "\"album_queue\":false") && !control_set_album_queue(true) && strstr(json(), "\"album_queue\":true"));
     assert(control_set_dither("maybe", &err) && strstr(json(), "\"dither\":\"auto\""));
     files(5, (int[]){ file(0, HZ, HZ), dsf(3072000, 94), dsf(2822400, 90), file(2, 192000, 192000), file(3, HZ, HZ) });
     UNTIL(info().index == 1, 4000);

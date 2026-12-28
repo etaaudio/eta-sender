@@ -4,8 +4,8 @@
  * (reads files into RAM and opens decoders, never holding the lock while it does), and the
  * main loop (decodes from RAM, a cycle's worth at a time). Decoders the main loop is done
  * with go to the loader to free, so a cycle never waits on freeing a large buffer.
- * ponytail: the whole file in RAM, as on the Mac: a 24-bit/192 kHz album track is ~150 MB.
- * Streaming from disk is the upgrade if a small Pi runs out of memory. */
+ * The whole file is in RAM, as on the Mac: a 24-bit/192 kHz album track is ~150 MB. A DSD file
+ * that doesn't fit there is loaded while it plays (eta_dec_open_part). */
 #include "player.h"
 #include "eta_decode.h"
 #include "eta_thread.h"
@@ -15,6 +15,8 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
 #else
 #include <fcntl.h>
 #include <grp.h>
@@ -227,11 +229,13 @@ uint32_t player_read(uint8_t *out, uint32_t frames)
     while (done < frames && settle()) {
         if (P.songs && (!P.nm || P.m[P.nm - 1].idx != P.d_idx) && P.nm < MAXQ)
             P.m[P.nm++] = (mark){ P.put, P.d_pos, P.d_frames, P.d_idx, P.d_ph, P.d_rate, P.d_dop, P.d_dsd };
-        uint32_t k = eta_dec_read(P.d, out + (size_t)done * phys_bpf(P.d_ph), frames - done);
+        uint32_t want = frames - done, there = P.songs ? eta_dec_ready(P.d) : want;   /* sent ahead: what isn't loaded yet comes later. Live: it is silent */
+        if (want > there) want = there;
+        uint32_t k = want ? eta_dec_read(P.d, out + (size_t)done * phys_bpf(P.d_ph), want) : 0;
         P.d_pos += k;
         P.put += k;
         done += k;
-        if (done == frames) break;
+        if (done == frames || (k == want && there != UINT32_MAX)) break;
         /* the end of this track: the next one carries on gaplessly if it is loaded and the same format */
         eta_phys ph = P.d_ph;
         uint32_t rate = P.d_rate;
@@ -469,6 +473,8 @@ void player_command(const char *cmd, const player_who *who, char *reply, size_t 
         P.seek_s = strtod(cmd + 10, NULL);
         P.seek_req = true;
         P.paused = P.held = false; OK();
+    } else if (!strcmp(cmd, "play album-queue on") || !strcmp(cmd, "play album-queue off")) {
+        eta_dec_queue = cmd[18] == 'n'; OK();   /* eta-send's main loop saves it */
     } else {
         FAIL("unknown play command");
     }
@@ -482,13 +488,22 @@ void player_command(const char *cmd, const player_who *who, char *reply, size_t 
 #ifdef _WIN32
 static const char NOT_FOUND[] = "file not found";
 
-static uint8_t *read_file(const char *path, const player_who *who, size_t most, size_t *size, const char **err)
+#define close _close
+
+static int open_as(const char *path, const player_who *who, const char **err)
 {
     (void)who;   /* eta-send runs as the user on Windows: their own files */
     wchar_t w[4096];
-    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 4096)) { *err = "file name too long"; return NULL; }
-    FILE *f = _wfopen(w, L"rb");
-    if (!f) { *err = errno == ENOENT ? NOT_FOUND : "can't open the file"; return NULL; }
+    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 4096)) { *err = "file name too long"; return -1; }
+    int fd = _wopen(w, _O_RDONLY | _O_BINARY | _O_NOINHERIT);
+    if (fd < 0) *err = errno == ENOENT ? NOT_FOUND : "can't open the file";
+    return fd;
+}
+
+static uint8_t *read_fd(int fd, size_t most, size_t *size, const char **err)
+{
+    FILE *f = _fdopen(fd, "rb");   /* closes fd too */
+    if (!f) { _close(fd); *err = "can't open the file"; return NULL; }
     _fseeki64(f, 0, SEEK_END);
     long long n = _ftelli64(f);
     rewind(f);
@@ -540,10 +555,8 @@ static int open_as(const char *path, const player_who *who, const char **err)
     return fd;
 }
 
-static uint8_t *read_file(const char *path, const player_who *who, size_t most, size_t *size, const char **err)
+static uint8_t *read_fd(int fd, size_t most, size_t *size, const char **err)   /* closes fd */
 {
-    int fd = open_as(path, who, err);
-    if (fd < 0) return NULL;
     struct stat st;
     uint8_t *b = NULL;
     if (fstat(fd, &st) || !S_ISREG(st.st_mode)) *err = "not a file";
@@ -562,7 +575,11 @@ static uint8_t *read_file(const char *path, const player_who *who, size_t most, 
 }
 #endif
 
-uint8_t *player_read_file(const char *path, const player_who *who, size_t most, size_t *size, const char **err) { return read_file(path, who, most, size, err); }
+uint8_t *player_read_file(const char *path, const player_who *who, size_t most, size_t *size, const char **err)
+{
+    int fd = open_as(path, who, err);
+    return fd < 0 ? NULL : read_fd(fd, most, size, err);
+}
 
 static void *loader(void *arg)
 {
@@ -589,11 +606,16 @@ static void *loader(void *arg)
         if (!path) continue;
         const char *err = NULL;
         size_t size = 0;
-        uint8_t *ram = read_file(path, &who, 0, &size, &err);
         eta_phys ph = ETA_PHYS_S16;
         uint32_t rate = 0;
         uint64_t frames = 0;
-        eta_dec *d = ram ? eta_dec_open(ram, size, &ph, &rate, &frames, &err) : NULL;   /* takes ram */
+        int fd = open_as(path, &who, &err);
+        eta_dec *d = fd < 0 ? NULL : eta_dec_open_part(fd, &ph, &rate, &frames, &err, NULL);
+        if (d) close(fd);
+        else if (fd >= 0) {
+            uint8_t *ram = read_fd(fd, 0, &size, &err);
+            if (ram) d = eta_dec_open(ram, size, &ph, &rate, &frames, &err);   /* takes ram */
+        }
         free(path);
         eta_lock(&P.mu);
         if (gen == P.gen && P.q[pick].state == T_LOADING) {
