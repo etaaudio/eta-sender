@@ -135,6 +135,7 @@ typedef struct {
     uint32_t slips;
     uint64_t lag_at;
     eta_caps caps;               /* its last CAPS formats */
+    eta_caps refused;            /* those its DAC didn't open with since (SPEC 9.1) */
     uint32_t block_us;   /* its USB block, CAPS BLOCK_US (SPEC 1.13); 0 = it doesn't say */
     bool block_auto;
     uint32_t block_most;   /* the largest it takes, us (BLOCK_MAX_US, SPEC 1.18) */
@@ -185,7 +186,8 @@ static struct {
     int leader;                  /* the member whose DAC the clock follows; -1 = none streaming */
     /* our counters */
     uint64_t packets, late_cycles, dropped;
-    eta_caps caps;               /* formats every member with a DAC lists: the group's choice */
+    eta_caps caps;               /* formats every member with a DAC lists, but for those they all refused: the group's choice */
+    bool listed;                 /* they list any at all */
     bool reformat;               /* driver: Windows switched format; re-open */
     bool drv_playing, fmt_wait;  /* fmt_wait: driver plays a rate the DAC doesn't take */
     uint32_t drv_rate;           /* the driver's rate at the last look; 0: not known */
@@ -348,6 +350,10 @@ _Noreturn static void quit(int code, const char *why)
     exit(code);
 }
 
+/* One receiver, and it can't play: a command line's stream has nothing left to do and ends. The installed sender and the
+ * player run on: the next song, or the receiver's next CAPS, may change it. */
+static bool ends(void) { return ng == 1 && !cfg.driver && !cfg.player_only; }
+
 /* ---- control packets out ---- */
 
 static uint8_t cbuf[ETA_MAX_PACKET], abuf[ETA_MAX_PACKET], rbuf[ETA_MAX_PACKET + 64];
@@ -487,6 +493,14 @@ static void set_level(void)
     eta_clock_set_target_us(&s.clk, s.streaming && ng > 1 && s.level_us > us ? s.level_us : us);
 }
 
+static bool lists(const eta_caps *c, eta_format f, uint32_t rate)
+{
+    for (uint32_t i = 0; i < c->n; i++) if (c->e[i].format == f && c->e[i].rate == rate) return true;
+    return false;
+}
+
+static bool takes(const member *m, eta_format f, uint32_t rate) { return lists(&m->caps, f, rate) && !lists(&m->refused, f, rate); }
+
 /* Formats every member with a DAC lists (a group plays one stream format). One that joined by itself never lowers the
  * quality (SPEC 11.8): it counts only when no other is left. */
 static void group_caps(void)
@@ -509,6 +523,12 @@ static void group_caps(void)
 #if defined(_WIN32) && !defined(ETA_SEND_HOST)
     if (cfg.driver) drv_takes(&s.caps);
 #endif
+    s.listed = s.caps.n > 0;
+    uint32_t left = 0;   /* one that nobody's DAC opens with is no choice before a CAPS (SPEC 9.1) */
+    for (uint32_t a = 0; a < s.caps.n; a++)
+        for (int i = 0; i < ng; i++)
+            if (g[i].paired && takes(&g[i], s.caps.e[a].format, s.caps.e[a].rate)) { s.caps.e[left++] = s.caps.e[a]; break; }
+    s.caps.n = left;
 #if HAVE_DRV
     bool same = was.n == s.caps.n;
     for (uint32_t i = 0; same && i < was.n; i++) same = was.e[i].format == s.caps.e[i].format && was.e[i].rate == s.caps.e[i].rate;
@@ -516,12 +536,6 @@ static void group_caps(void)
 #else
     (void)was;
 #endif
-}
-
-static bool lists(const eta_caps *c, eta_format f, uint32_t rate)
-{
-    for (uint32_t i = 0; i < c->n; i++) if (c->e[i].format == f && c->e[i].rate == rate) return true;
-    return false;
 }
 
 #if HAVE_DRV
@@ -904,7 +918,7 @@ static bool new_epoch(member *m, uint16_t epoch)
 /* The format to send, chosen from the formats every member lists (driver and loopback sources). */
 static void choose_format(void)
 {
-    if (!(cfg.loopback || cfg.driver) || !s.caps.n || s.playing || s.streaming) return;
+    if (!(cfg.loopback || cfg.driver) || !s.listed || s.playing || s.streaming) return;
 #if HAVE_DRV
     eta_phys ph = cfg.driver ? device_format().phys : ETA_PHYS_F32;   /* loopback: a float mix */
     if (cfg.driver) {   /* the device's format now, not the one at startup */
@@ -929,18 +943,18 @@ static void choose_format(void)
     }
 }
 
-/* Whether each member lists the format we send; one that doesn't sits out (alone, we stop). */
+/* Whether each member takes the format we send; one that doesn't sits out (alone, we stop if it doesn't list it). */
 static void check_members(uint64_t now)
 {
     for (int i = 0; i < ng; i++) {
         member *m = &g[i];
         if (!m->paired) continue;
         bool was = m->pair_ok;
-        m->pair_ok = !s.fmt_wait && lists(&m->caps, cfg.fmt, cfg.rate);
-        if (!m->pair_ok && m->caps.n && !s.fmt_wait && !s.playing && !cfg.player_only) {
+        m->pair_ok = !s.fmt_wait && takes(m, cfg.fmt, cfg.rate);
+        if (!lists(&m->caps, cfg.fmt, cfg.rate) && m->caps.n && !s.fmt_wait && !s.playing && !cfg.player_only) {
             fprintf(stderr, "%s: receiver doesn't list %s at %u Hz. It lists:", who(m), fmt_name((uint8_t)cfg.fmt), cfg.rate);
             for (uint32_t k = 0; k < m->caps.n; k++) fprintf(stderr, " %s@%u", fmt_name(m->caps.e[k].format), m->caps.e[k].rate);
-            if (ng == 1) quit(1, "");
+            if (ends()) quit(1, "");
             fprintf(stderr, "; it sits this stream out\n");
             snprintf(m->last_error, sizeof m->last_error, "doesn't list %s at %u Hz", fmt_name((uint8_t)cfg.fmt), cfg.rate);
         }
@@ -1042,7 +1056,7 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
         m->rx_out[m->n_rx_out++].name[nl] = 0;
         i += 3 + il + nl;
     }
-    m->caps.n = 0;
+    m->caps.n = m->refused.n = 0;
     for (size_t i = 0; i + 5 <= t->nlist[1] && m->caps.n < ETA_CAPS_MAX; i += 5)
         m->caps.e[m->caps.n++] = (eta_cap_entry){ t->list[1][i], eta_get32(t->list[1] + i + 1) };
     if (!m->caps.n) snprintf(m->last_error, sizeof m->last_error, "the receiver finds no DAC");
@@ -1177,26 +1191,35 @@ static void on_error(member *m, const tlvs *t, uint64_t now)
     }
     switch (code) {
     case ETA_ERR_UNSUPPORTED_VERSION:
-        if (ng == 1) quit(1, "no protocol version in common");
+        if (ends()) quit(1, "no protocol version in common");
         snprintf(m->last_error, sizeof m->last_error, "no protocol version in common");
         m->pair_ok = false;
         if (m->st == STREAMING) member_stop(m, now, READY);
         break;
     case ETA_ERR_NOT_PAIRED:
         snprintf(m->last_error, sizeof m->last_error, "receiver is paired with another sender: pair this PC from the receiver");
-        if (!cfg.driver && ng == 1) quit(1, "receiver is paired with another sender (eta-rx --unpair clears it)");
-        if (m->st == STREAMING) member_stop(m, now, DISCOVERING);   /* driver or group: run on, so pairing from the receiver just works */
+        if (ends()) quit(1, "receiver is paired with another sender (eta-rx --unpair clears it)");
+        if (m->st == STREAMING) member_stop(m, now, DISCOVERING);   /* run on, so pairing from the receiver just works */
         m->paired = false;
         m->have_peer_id = false;
         go(m, DISCOVERING);
         break;
     case ETA_ERR_UNSUPPORTED_FORMAT:
-        if (ng == 1) quit(1, "receiver refused the format");
-        snprintf(m->last_error, sizeof m->last_error, "refused %s at %u Hz", fmt_name((uint8_t)cfg.fmt), cfg.rate);
-        m->pair_ok = false;   /* until its next CAPS */
+        if (ends()) quit(1, "receiver refused the format");
+        snprintf(m->last_error, sizeof m->last_error, "refused %s at %u Hz", fmt_name((uint8_t)m->fmt), m->rate);
+        if (takes(m, m->fmt, m->rate)) m->refused.e[m->refused.n++] = (eta_cap_entry){ (uint8_t)m->fmt, m->rate };   /* until its next CAPS */
         if (m->st == STREAMING) member_stop(m, now, READY); else go(m, READY);
+        m->retry_at = now + 300 * MS;   /* another format: receivers send one ERROR a second, so its first tries may go unanswered and the last won't */
+        group_caps();
+        choose_format();
+        check_members(now);
         break;
-    case ETA_ERR_NO_DAC:              m->pair_ok = false; if (m->st == STREAMING) member_stop(m, now, READY); else go(m, READY); break;
+    case ETA_ERR_NO_DAC:   /* whatever its CAPS said: wait for the next (SPEC 9.1) */
+        m->caps.n = 0;
+        if (m->st == STREAMING) member_stop(m, now, READY); else go(m, READY);
+        group_caps();
+        check_members(now);
+        break;
     case ETA_ERR_BUSY:   /* another paired sender is playing: wait, then try again */
         if (m->st != OPENING) break;   /* only ever a reply to OPEN */
         if (!m->busy_said) fprintf(stderr, "%s: the receiver is playing from another sender; waiting\n", who(m));
@@ -1682,7 +1705,7 @@ static bool driver_playing(uint64_t now)
         s.drv_playing = df.running;
         s.drv_check_at = now + 100 * MS;
         if (s.streaming && df.running && df.known && df.rate != cfg.rate) s.reformat = true;   /* only silence goes out until the stream is opened anew */
-        if (!s.streaming && df.known && s.caps.n) {   /* between streams: follow Windows' format */
+        if (!s.streaming && df.known && s.listed) {   /* between streams: follow Windows' format */
             eta_format w = eta_choose_wire(df.phys, df.rate, &s.caps);
             if (w && (s.fmt_wait || w != cfg.fmt || df.rate != cfg.rate)) {
                 fprintf(stderr, "eta-send: " HOST " plays at %u Hz: sending as %s\n", df.rate, fmt_name((uint8_t)w));
@@ -2170,7 +2193,7 @@ static bool player_pick(uint64_t now)
 {
     eta_phys ph;
     uint32_t r;
-    for (int tries = 0; tries < 400 && s.caps.n && player_want(&ph, &r); tries++) {
+    for (int tries = 0; tries < 400 && s.listed && player_want(&ph, &r); tries++) {
         eta_format w = eta_choose_wire(ph, r, &s.caps);
         if (ph == ETA_PHYS_DSD32) {
             eta_phys p;
@@ -2309,8 +2332,8 @@ static void report(uint64_t now)
         fprintf(stderr, "          driver: level %.1f ms, silent %llu frames, resyncs %llu\n", ds.level_ms,
                 (unsigned long long)ds.silent, (unsigned long long)ds.resyncs);
         drv_format df = device_format();
-        if (df.known && df.rate != cfg.rate) s.reformat = true;
-        if (df.known && s.caps.n && eta_choose_wire(df.phys, df.rate, &s.caps) != cfg.fmt) s.reformat = true;
+        eta_caps as = { 1, { { (uint8_t)cfg.fmt, cfg.rate } } };   /* what goes out carries it: no reason to stop, though another format may be chosen by now */
+        if (df.known && !eta_choose_wire(df.phys, df.rate, &as)) s.reformat = true;
     }
 #endif
 }
@@ -2547,7 +2570,7 @@ static void member_timers(member *m, uint64_t now, bool want)
     case CLOSING:
         if (now < m->timer) break;
         if (++m->tries > 25) {
-            if (ng == 1) quit(1, "receiver never reported IDLE after CLOSE");
+            if (ends()) quit(1, "receiver never reported IDLE after CLOSE");
             fprintf(stderr, "%s: never reported IDLE after CLOSE\n", who(m));
             go(m, FAULT);
             break;
@@ -2612,9 +2635,9 @@ static void timers(uint64_t now)
     } else {
         if (s.finished && !closing) exit(0);
         bool ready = false;
-        /* fmt_wait: the device is at a rate the DAC doesn't take. want_audio() still has to look: the player
-         * may have a track the DAC does take, and the device may be at another rate by now. */
-        for (int i = 0; i < ng; i++) ready |= g[i].st == READY && (g[i].pair_ok || (s.fmt_wait && s.caps.n));
+        /* listed: want_audio() has to look, also when no member takes what is due: the device may be at another
+         * rate by now, and the player skips such a track, or has another. */
+        for (int i = 0; i < ng; i++) ready |= g[i].st == READY && (g[i].pair_ok || s.listed);
         bool held = updating();
 #if HAVE_DRV
         held |= songs_pending() && !waiting;   /* waiting: they have only just been agreed */

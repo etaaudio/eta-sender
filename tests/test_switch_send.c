@@ -36,12 +36,14 @@ drv_stats drv_get_stats(void) { return (drv_stats){ 0 }; }
 volatile bool eta_dec_queue = true;
 void player_init(void) {}
 static bool song;   /* the file player has one going */
-bool player_want(eta_phys *p, uint32_t *r) { *p = ETA_PHYS_S16; *r = 48000; return song; }
+static uint32_t song_rate = 48000, song_next;   /* song_next: the one after it, 0 = none */
+bool player_want(eta_phys *p, uint32_t *r) { *p = ETA_PHYS_S16; *r = song_rate; return song; }
 void player_dop(void) {}
 bool player_pcm(eta_phys p, uint32_t r, bool d) { (void)p; (void)r; (void)d; return false; }
 bool player_dsd_anew(void) { return false; }
 void player_dsd_changed(void) {}
-void player_unplayable(const char *w) { (void)w; }
+static int skipped;
+void player_unplayable(const char *w) { (void)w; skipped++; song = song_next; song_rate = song_next ? song_next : 48000; song_next = 0; }
 uint32_t player_read(uint8_t *o, uint32_t f) { (void)o; (void)f; return 0; }
 void player_json(char *o, size_t n) { snprintf(o, n, "null"); }
 bool player_take_started(void) { return false; }
@@ -142,6 +144,54 @@ static void start(const char *chosen)
     set_group(chosen, T);
 }
 
+/* ---- SPEC 9.1: a format the CAPS list, and the DAC doesn't open with ---- */
+static void refusals(void)
+{
+    begin("its DAC refuses what the computer plays: we run on, and don't ask for it again", "");
+    R[OLD].wont = 48000; music = true; run(20); assert(!R[OLD].playing && R[OLD].opens == 1 && says_error("refused S16_LE at 48000 Hz"));
+    puts("     the computer plays at another rate: it plays; back at the refused one: silent, not asked");
+    device_rate = 44100; run(3); assert(R[OLD].playing && R[OLD].rate == 44100 && R[OLD].opens == 2);
+    music = false; run(12); device_rate = 48000; R[OLD].wont = 0; run(1); music = true; run(3); assert(R[OLD].playing && R[OLD].rate == 48000);   /* a CAPS came meanwhile */
+    begin("the same, and only its next CAPS makes us ask again", "");
+    R[OLD].wont = 48000; music = true; run(20); R[OLD].wont = 0; run(20); assert(R[OLD].opens == 1); rx_says(OLD, ETA_T_CAPS); run(3); assert(R[OLD].playing && R[OLD].opens == 2);
+
+    begin("it refuses one format and takes another at that rate: that one plays, without a break", "");
+    R[OLD].wide = 1; R[OLD].wont = 48000; rx_says(OLD, ETA_T_CAPS); music = true; run(40);
+    assert(R[OLD].playing && R[OLD].fmt == ETA_FMT_S32_LE && R[OLD].opens == 2);
+    begin("it refuses both: a song is skipped, the next one plays", "");
+    R[OLD].wide = 2; R[OLD].wont = 48000; rx_says(OLD, ETA_T_CAPS); skipped = 0; song = true; song_next = 44100; run(4); assert(skipped == 1 && R[OLD].playing && R[OLD].rate == 44100);
+    song = false; run(1); song_rate = 48000;
+
+    begin("its DAC is changed for one without this rate while it plays: we run on, and play once the rate is one it takes", "");
+    music = true; run(3); assert(R[OLD].playing); R[OLD].only = 44100; R[OLD].playing = false; rx_says(OLD, ETA_T_CAPS); run(10); assert(!s.streaming && s.fmt_wait);
+    device_rate = 44100; run(3); assert(R[OLD].playing && R[OLD].rate == 44100); device_rate = 48000;
+
+    begin("a song in a format it refuses is skipped: the next one plays", "");
+    R[OLD].wont = 48000; skipped = 0; song = true; song_next = 44100; run(10); assert(skipped == 1 && R[OLD].playing && R[OLD].rate == 44100 && R[OLD].opens == 2);
+    song = false; run(1); song_rate = 48000;
+    cfg.player_only = true; cfg.driver = false;
+    begin("the player alone (--player), and its only song: skipped too, and we run on", "");
+    R[OLD].wont = 48000; song = true; run(10); assert(!song && !R[OLD].playing && R[OLD].opens == 1 && says_error("refused"));
+    song = true; song_rate = 44100; run(3); assert(R[OLD].playing);
+    song = false; run(1); song_rate = 48000; cfg.player_only = false; cfg.driver = true;
+
+    begin("a group whose receivers all refuse a song's format: the next one they take plays", "");
+    R[D].on = true; run(2); choose(BETA "," KITCHEN); run(5); R[OLD].wont = R[D].wont = 48000; skipped = 0; song = true; song_next = 44100; run(10);
+    assert(skipped == 1 && R[OLD].playing && R[D].playing && R[OLD].opens == 2 && R[D].opens == 2);
+    song = false; run(1); song_rate = 48000;
+    puts("     what the computer plays, too, once it is at another rate");
+    music = true; run(10); assert(!R[OLD].playing && !R[D].playing); device_rate = 44100; run(3); assert(R[OLD].playing && R[D].playing); device_rate = 48000;
+
+    begin("a group, and one refuses the song: the other plays it; the one isn't asked again before its next CAPS", "");
+    autoswitch(false); R[D].on = true; run(2); choose(BETA "," KITCHEN); run(5); R[D].wont = 48000; song = true; run(20); assert(R[OLD].playing && !R[D].playing && R[OLD].opens == 1 && R[D].opens == 1);
+    song = false; run(1); song = true; run(5); assert(R[OLD].playing && R[OLD].opens == 2 && R[D].opens == 1);
+    song = false; run(1); autoswitch(true); run(1);
+
+    begin("it says NO_DAC to an OPEN: asked again once its CAPS list formats, not before", "");
+    R[OLD].wont = 48000; R[OLD].lost_dac = true; song = true; run(20); assert(song && R[OLD].opens == 1); R[OLD].wont = 0; rx_says(OLD, ETA_T_CAPS); run(3); assert(R[OLD].playing);
+    song = false; run(1);
+}
+
 int main(void)
 {
     if (!freopen(LOG_TO, "w", stderr) || !mkdtemp(dir)) return 1;
@@ -189,6 +239,8 @@ int main(void)
     song = false; run(1); assert(s.mode == MODE_STANDBY);
     song = true; run(3); assert(s.mode == MODE_NORMAL && R[OLD].playing);
     song = false; run(1); remove(state_path("sender_mode"));
+
+    refusals();
 
     begin("--receivers: never", "");
     cfg.receivers = "Beta-OS"; set_group("Beta-OS", T); run(3);

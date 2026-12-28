@@ -16,7 +16,12 @@ typedef struct {
     bool other;   /* another sender on this computer plays to it (ETA beside BAE Sender) */
     int taken;    /* times we took it from that one */
     uint16_t err;
+    uint8_t fmt;
     uint32_t only;    /* the one rate it can play; 0 = 48000 and 44100 */
+    uint32_t wont;    /* it lists S16 at this rate, but its DAC doesn't open with it */
+    int wide;         /* 1: it takes S32 at 48000 too; 2: it lists that, and its DAC doesn't open with it either */
+    bool lost_dac;    /* it says NO_DAC then, not UNSUPPORTED_FORMAT */
+    uint64_t err_at;  /* its last ERROR: one a second at most */
     int32_t off;      /* ns out of sync with the others */
     bool nosync;      /* it reports no lag (Lyte OS, beta-OS, receivers before revision 1.9) */
     int32_t target;   /* the lag asked for in the last SYNC */
@@ -71,6 +76,7 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
             if (tag == ETA_TAG_CYCLE_US) r->cycle = eta_get16(v);
             if (tag == ETA_TAG_GENERATION) r->gen = eta_get16(v);
             if (tag == ETA_TAG_RATE) r->rate = eta_get32(v);
+            if (tag == ETA_TAG_FORMAT) r->fmt = v[0];
             if (type == ETA_T_OPEN) r->target = 0;
             if (tag == ETA_TAG_BUFFER_US) level = eta_get32(v);
             if (tag == ETA_TAG_BUFFER_MS) level = eta_get16(v) * 1000u;
@@ -86,7 +92,12 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
             r->err = ETA_ERR_BUSY;
             if (r->other && takeover) { r->other = false; r->taken++; }
             if (r->how == PLAYS_ANOTHER || r->other) back = ETA_T_ERROR;
+            else if (r->wont && r->rate == r->wont && (r->fmt == ETA_FMT_S16_LE || r->wide == 2)) { r->err = r->lost_dac ? ETA_ERR_NO_DAC : ETA_ERR_UNSUPPORTED_FORMAT; back = ETA_T_ERROR; }
             else if (r->how != NEVER && (r->how != ONLY_DEFAULTS || (r->cycle == 500 && r->buffer == 20000))) { r->playing = true; back = ETA_T_OPEN_OK; }
+        }
+        if (back == ETA_T_ERROR) {
+            if (r->err_at && T - r->err_at < 1000000000ull) continue;
+            r->err_at = T;
         }
         if (back) { reply[nreply].who = i; reply[nreply++].type = back; }
     }
@@ -94,16 +105,17 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
 
 static void rx_says(int i, int type)
 {
-    uint8_t b[512], v = ETA_VERSION, st = R[i].busy || R[i].other ? ETA_ST_STREAMING : ETA_ST_IDLE, id[ETA_DEVID_LEN], f[10] = { ETA_FMT_S16_LE, 0, 0, 0, 0, ETA_FMT_S16_LE }, p[2], mac[6] = { 2, 0, 0, 0, 0, R[i].mac };
+    uint8_t b[512], v = ETA_VERSION, st = R[i].busy || R[i].other ? ETA_ST_STREAMING : ETA_ST_IDLE, id[ETA_DEVID_LEN], f[15] = { ETA_FMT_S16_LE, 0, 0, 0, 0, ETA_FMT_S16_LE, 0, 0, 0, 0, ETA_FMT_S32_LE }, p[2], mac[6] = { 2, 0, 0, 0, 0, R[i].mac };
     memset(id, R[i].id, sizeof id);
     eta_put32(f + 1, R[i].only ? R[i].only : 48000);
     eta_put32(f + 6, R[i].only ? R[i].only : 44100);
+    eta_put32(f + 11, 48000);
     eta_ctrl_begin(b, sizeof b, (uint8_t)type, R[i].epoch ? R[i].epoch : R[i].id);
     if (type == ETA_T_CAPS) {
         eta_put16(p, 1500);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_VERSIONS, &v, 1);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_NAME, R[i].name, (uint8_t)strlen(R[i].name));
-        eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_FORMATS, f, R[i].how == NO_DAC ? 0 : 10);
+        eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_FORMATS, f, R[i].how == NO_DAC ? 0 : R[i].wide ? 15 : 10);
         uint8_t bu[8];
         eta_put32(bu, R[i].buffer);
         eta_put32(bu + 4, 1000);
