@@ -53,13 +53,16 @@ static struct {
 
 /* The next track's file, read into RAM in the background while this one plays, so a gapless
  * change never waits on the disk. */
-static struct { pthread_t t; bool running; int i; uint8_t *ram; size_t size; } pre;
+static struct { pthread_t t; bool running; _Atomic bool quit; int i; uint8_t *ram; size_t size; } pre;
+
+static bool stopping(void) { return atomic_load(&P.stop); }
+static bool pre_quit(void) { return atomic_load(&pre.quit) || stopping(); }
 
 static void *pre_main(void *arg)
 {
     (void)arg;
     int fd = dup(P.r.fd[pre.i]);
-    pre.ram = ram_load(fd, &pre.size);
+    pre.ram = ram_load(fd, &pre.size, pre_quit);
     if (fd >= 0) close(fd);
     return NULL;
 }
@@ -68,6 +71,7 @@ static void *pre_main(void *arg)
 static uint8_t *pre_take(int i, size_t *size)
 {
     if (!pre.running) return NULL;
+    if (pre.i != i) atomic_store(&pre.quit, true);
     pthread_join(pre.t, NULL);
     pre.running = false;
     if (pre.i == i && pre.ram) { *size = pre.size; return pre.ram; }
@@ -80,6 +84,7 @@ static void pre_start(int i)
     if (i < 0 || i >= P.r.n) return;
     pre.i = i;
     pre.ram = NULL;
+    atomic_store(&pre.quit, false);
     pre.running = !pthread_create(&pre.t, NULL, pre_main, NULL);
 }
 
@@ -109,7 +114,7 @@ const char *play_name(void) { return P.name; }
 void play_info(play_status *o)
 {
     memset(o, 0, sizeof *o);
-    o->active = atomic_load(&P.active);
+    o->active = atomic_load(&P.active) && !stopping();   /* stopped: whatever is still being put away doesn't play */
     if (!o->active) return;
     eta_shm *s = W.shm;
     pthread_mutex_lock(&P.mu);
@@ -149,6 +154,8 @@ static bool open_track(int i)
     const char *err;
     size_t size = 0;
     uint8_t *ram = pre_take(i, &size);
+    if (!ram) ram = ram_load(P.r.fd[i], &size, stopping);
+    if (stopping()) { free(ram); return false; }
     uint32_t phys, rate;
     uint64_t frames;
     /* dup: keep the original, so `previous` can reopen it */
@@ -199,7 +206,7 @@ static bool open_track(int i)
 /* The next playable track from i on (in direction dir), or false at the end. */
 static bool open_from(int i, int dir)
 {
-    for (; i >= 0 && i < P.r.n; i += dir)
+    for (; i >= 0 && i < P.r.n && !stopping(); i += dir)
         if (open_track(i)) return true;
     return false;
 }
@@ -524,20 +531,26 @@ done:
     return NULL;
 }
 
-int play_start(const play_req *r, const char **err)
+static int begin(const play_req *r, const char **err)
 {
+    if (r->file && r->start >= 0 && r->start < r->n && r->fd[r->start] < 0) { *err = "can't open this song"; return -1; }
     if (atomic_load(&P.active)) {
         play_stop();
         for (int i = 0; i < 200 && atomic_load(&P.active); i++) usleep(10000);
         if (atomic_load(&P.active)) { *err = "previous play did not stop"; return -1; }
     }
+    pthread_mutex_lock(&P.mu);
     P.r = *r;
-    P.idx = 0;
+    P.idx = r->file && r->start > 0 && r->start < r->n ? r->start : 0;   /* what status shows while it loads */
+    if (r->file && r->n > 0) snprintf(P.name, sizeof P.name, "%s", r->name[P.idx]);
+    P.phys = P.rate = P.tdsd = 0;
+    P.tframes = 0;
     P.d = NULL;
     P.total = 0;
     P.last_pos = 0;
     P.pos_base = 0;
     P.seg_pos0 = UINT64_MAX;
+    pthread_mutex_unlock(&P.mu);
     P.limit = 0;
     *err = NULL;
     if (!r->file) {
@@ -572,4 +585,11 @@ int play_start(const play_req *r, const char **err)
     control_play();
     control_wake();
     return 0;
+}
+
+int play_start(const play_req *r, const char **err)
+{
+    int e = begin(r, err);
+    for (int i = 0; e && r->file && i < r->n; i++) if (r->fd[i] >= 0) close(r->fd[i]);   /* else they stay open for good, until none can be opened any more */
+    return e;
 }

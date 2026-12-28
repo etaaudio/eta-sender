@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #include <xpc/xpc.h>
 
@@ -94,7 +95,7 @@ static void on_cli(xpc_connection_t p, xpc_object_t msg)
         size_t size;
         uint8_t *file = NULL;
         if (len > 256 << 20) err = "This isn't an update file.";
-        else file = ram_load(fd, &size);
+        else file = ram_load(fd, &size, NULL);
         if (fd >= 0) close(fd);
         eta_update what;
         bool ask = xpc_dictionary_get_bool(msg, ETA_XPC_P_ASK);
@@ -118,8 +119,7 @@ static void on_cli(xpc_connection_t p, xpc_object_t msg)
                 for (size_t i = 0; i < n && q.n < PLAY_MAX_TRACKS; i++) {
                     xpc_object_t f = xpc_array_get_value(files, i);
                     if (xpc_get_type(f) != XPC_TYPE_DICTIONARY) continue;
-                    int fd = xpc_dictionary_dup_fd(f, ETA_XPC_P_FD);
-                    if (fd < 0) continue;
+                    int fd = xpc_dictionary_dup_fd(f, ETA_XPC_P_FD);   /* -1: it keeps its place, or `start` would mean another song */
                     const char *name = xpc_dictionary_get_string(f, ETA_XPC_P_NAME);
                     q.fd[q.n] = fd;
                     snprintf(q.name[q.n], sizeof q.name[0], "%s", name ? name : "file");
@@ -248,6 +248,11 @@ int main(int argc, char **argv)
     struct passwd *ca = getpwnam("_coreaudiod");
     if (ca) coreaudiod_uid = ca->pw_uid;
     if (status_sock_open()) fprintf(stderr, "etad: warning: no status socket (eta-tui and eta interfaces won't work)\n");
+    struct rlimit most;   /* launchd's 256 are too few: a queue has up to 200 songs, and the next one comes before the last is closed */
+    if (!getrlimit(RLIMIT_NOFILE, &most) && most.rlim_cur < 4096) {
+        most.rlim_cur = most.rlim_max < 4096 ? most.rlim_max : 4096;
+        if (setrlimit(RLIMIT_NOFILE, &most)) perror("etad: open files");
+    }
     drop_privileges();
     etad_cfg cfg = { state, iface };
     control_start(&cfg, ifs, nifs);

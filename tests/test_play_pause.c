@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT */
 #include "../mac/Daemon/source_test.c"
 #include <assert.h>
+#include <fcntl.h>
 #include <math.h>
 #include <stdlib.h>
 #define RATE_ 44100
@@ -137,6 +138,30 @@ int main(void)
     play_stop();
     for (int i = 0; i < 500 && play_active(); i++) cycles(1);
     assert(!play_active());
+    /* Many quick clicks: the song that was chosen, and no file stays open */
+    static play_req q = { .file = true, .n = 3, .start = 2, .name = { "one", "two", "three" } };
+    play_status st;
+    q.fd[0] = -1; q.fd[1] = dup(fileno(f)); q.fd[2] = dup(fileno(f));
+    assert(!play_start(&q, &err));
+    play_info(&st);
+    assert(st.active && st.index == 2 && !strcmp(st.name, "three"));   /* also while it loads */
+    while (!play_ready()) usleep(1000);
+    play_info(&st);
+    assert(st.index == 2 && !strcmp(st.name, "three"));
+    play_stop();
+    play_info(&st);
+    assert(!st.active);   /* at once, not when everything is put away */
+    for (int i = 0; i < 500 && play_active(); i++) cycles(1);
+    assert(!play_active() && fcntl(q.fd[1], F_GETFD) < 0);
+    q.fd[0] = dup(fileno(f)); q.fd[1] = dup(fileno(f)); q.fd[2] = -1;
+    assert(play_start(&q, &err) && !play_active() && fcntl(q.fd[0], F_GETFD) < 0);   /* the chosen one can't be opened: no other in its place */
+    q.fd[0] = dup(fileno(f)); q.fd[1] = dup(fileno(f)); q.fd[2] = dup(fileno(f));
+    atomic_store(&P.active, true);   /* one that doesn't end */
+    assert(play_start(&q, &err) && fcntl(q.fd[0], F_GETFD) < 0 && fcntl(q.fd[2], F_GETFD) < 0);
+    atomic_store(&P.active, false);
+    size_t size;
+    assert(stopping() && !ram_load(fileno(f), &size, stopping));   /* loading ends with a stop */
+    puts("ok   the song that was chosen plays, and Stop is at once");
     fclose(f);
     puts("ok   ETA Player's pause fades out, and the song goes on where it stopped");
     return 0;
