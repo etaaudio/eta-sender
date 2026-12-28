@@ -20,7 +20,8 @@ static void usage(void)
         "       eta interfaces\n"
         "       eta interface <name|auto>        (choose the path to the receiver; Wi-Fi is experimental)\n"
         "       eta failover on|off               (with interface auto: switch to another wired path if this one dies)\n"
-        "       eta dsd auto|native|dop           (DSD files, beta: native DSD, DoP, or auto: native if the DAC takes it, else DoP)\n"
+        "       eta dsd auto|native|dop|pcm       (DSD files, beta: native DSD, DoP, PCM, or auto: native if the DAC takes it, else DoP, else PCM)\n"
+        "       eta dither auto|on|off            (auto: only for DSD made into PCM; on: also when other apps' sound is rounded; off: never)\n"
         "       eta ahead <on|off>                (send whole songs ahead; the receiver stores them)\n"
         "       eta cycle <us>                    (send cycle 125..4000 us, default 500: longer = fewer, bigger packets)\n"
         "       eta autoswitch on|off             (play to another receiver when yours is gone; default on)\n"
@@ -223,7 +224,7 @@ int main(int argc, char **argv)
         free(j);
         return 0;
     }
-    if (!strcmp(cmd, "dsd") && argc == 3 && (!strcmp(argv[2], "auto") || !strcmp(argv[2], "native") || !strcmp(argv[2], "dop"))) {
+    if (!strcmp(cmd, "dsd") && argc == 3 && (!strcmp(argv[2], "auto") || !strcmp(argv[2], "native") || !strcmp(argv[2], "dop") || !strcmp(argv[2], "pcm"))) {
         char c[32];
         snprintf(c, sizeof c, "dsd %s", argv[2]);
         char *j = sock_cmd(c);
@@ -393,6 +394,15 @@ int main(int argc, char **argv)
             if (!strcmp(st, "failed")) { fprintf(stderr, "eta: %s\n", e); return 1; }
             if (!strcmp(st, "done")) { printf("the receiver runs %s\n", ver); return 0; }
         }
+    }
+    if (!strcmp(cmd, "dither") && argc == 3) {
+        char c[32];
+        snprintf(c, sizeof c, "dither %s", argv[2]);
+        char *j = sock_cmd(c);
+        if (print_reply_error(j)) return 1;
+        free(j);
+        printf("dither %s\n", argv[2]);
+        return 0;
     }
     if (!strcmp(cmd, "autoswitch") && argc == 3) {   /* SPEC 11.5 */
         char c[32];

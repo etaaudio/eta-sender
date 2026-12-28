@@ -29,6 +29,7 @@ int net_list(net_if *o, int cap) { (void)o; (void)cap; return 0; }
 int drv_open(void) { return 0; }
 static uint32_t device_rate = 48000;
 drv_format drv_get_format(void) { return (drv_format){ .rate = device_rate, .phys = ETA_PHYS_S16, .known = true, .running = music }; }
+eta_dither *drv_dither;
 void drv_read(eta_format w, uint8_t *o, uint32_t f, uint32_t owed) { (void)owed; memset(o, music, (size_t)f * eta_bytes_per_frame(w)); }
 void drv_set_ppb(int64_t p) { (void)p; }
 drv_stats drv_get_stats(void) { return (drv_stats){ 0 }; }
@@ -36,6 +37,8 @@ void player_init(void) {}
 static bool song;   /* the file player has one going */
 bool player_want(eta_phys *p, uint32_t *r) { *p = ETA_PHYS_S16; *r = 48000; return song; }
 void player_dop(void) {}
+bool player_pcm(eta_phys p, uint32_t r, bool d) { (void)p; (void)r; (void)d; return false; }
+bool player_dsd_anew(void) { return false; }
 void player_dsd_changed(void) {}
 void player_unplayable(const char *w) { (void)w; }
 uint32_t player_read(uint8_t *o, uint32_t f) { (void)o; (void)f; return 0; }
@@ -54,6 +57,7 @@ void status_publish(const char *a, const char *b, const char *i) { (void)i; snpr
 bool status_take_unpair(void) { return false; }
 uint32_t status_take_cycle(void) { return 0; }
 int status_take_dsd(void) { return -1; }
+int status_take_dither(void) { return -1; }
 int status_take_ahead(void) { return -1; }
 bool status_take_interface(char *o, size_t n) { (void)o; (void)n; return false; }
 void status_interface(const char *m, const char *n) { (void)m; (void)n; }

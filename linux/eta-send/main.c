@@ -82,7 +82,8 @@ static struct {
     uint32_t rate, max_packet;   /* max_packet 0 = interface MTU */
     uint32_t cycle_us;           /* --cycle (SPEC 1.6): 125..4000 us, default 500 */
     uint32_t cycle_set;          /* the chosen cycle; cycle_us falls back to 500 for an older receiver */
-    int dsd;                     /* DSD files: 0 auto (native if the DAC lists it, else DoP), 1 native, 2 DoP */
+    int dsd;                     /* DSD files: 0 auto (native if the DAC lists it, else DoP, else PCM), 1 native, 2 DoP, 3 PCM */
+    int dither;                  /* 0 auto (only for DSD made into PCM), 1 on (also for float sound), 2 off */
     double seconds;
     uint64_t seed;
     int binding;                 /* NET_RAW, or NET_UDP with --udp */
@@ -94,7 +95,8 @@ static struct {
     const char *receivers;       /* --receivers a,b (revision 1.9); NULL = the saved group, else one receiver */
 } cfg = { .seed = 1, .cycle_us = ETA_CYCLE_US, .cycle_set = 0 };
 #if HAVE_DRV
-static const char *const dsd_names[3] = { "auto", "native", "dop" };   /* cfg.dsd */
+static const char *const dsd_names[4] = { "auto", "native", "dop", "pcm" };   /* cfg.dsd */
+static const char *const dither_names[3] = { "auto", "on", "off" };   /* cfg.dither */
 static const char *const mode_names[3] = { "normal", "priority", "standby" };   /* s.mode */
 #endif
 
@@ -487,6 +489,7 @@ static void set_level(void)
 static void group_caps(void)
 {
     bool first = true, chosen = false;
+    eta_caps was = s.caps;
     s.caps.n = 0;
     for (int j = 0; j < 2 * ng && (j < ng || !chosen); j++) {
         int i = j % ng;
@@ -502,6 +505,13 @@ static void group_caps(void)
     }
 #if defined(_WIN32) && !defined(ETA_SEND_HOST)
     if (cfg.driver) drv_takes(&s.caps);
+#endif
+#if HAVE_DRV
+    bool same = was.n == s.caps.n;
+    for (uint32_t i = 0; same && i < was.n; i++) same = was.e[i].format == s.caps.e[i].format && was.e[i].rate == s.caps.e[i].rate;
+    if (!same) player_dsd_changed();   /* another DAC may take DSD, or not */
+#else
+    (void)was;
 #endif
 }
 
@@ -1720,6 +1730,7 @@ static void publish_status(uint64_t now)
     drv_format df = cfg.driver ? device_format() : (drv_format){ 0 };
     drv_stats ds = cfg.driver ? drv_get_stats() : (drv_stats){ 0 };
     bool streaming = s.streaming && m->st == STREAMING;
+    player_json(pl, sizeof pl);
     int n = snprintf(st, sizeof st,
         "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":%s,\"interface_mode\":%s,"
         "\"paired\":%s,\"peer\":%s,\"receiver\":%s,\"dac\":%s,\"device_format\":\"%s\",\"rate\":%u,"
@@ -1728,12 +1739,12 @@ static void publish_status(uint64_t now)
         jstr(peer, c, sizeof c), jstr(m->rx_name, d, sizeof d), jstr(m->dac_name, e, sizeof e),
         s.playing ? physname[s.pfmt] : cfg.driver && df.known ? physname[df.phys] : "?", cfg.rate, mode_names[s.mode], s.no_switch ? "false" : "true",
         s.playing || (cfg.driver && df.running) ? "true" : "false", s.playing && streaming ? "true" : "false",
-        s.playing || (cfg.driver && df.known && df.phys != ETA_PHYS_F32 && !s.fmt_wait) ? "true" : "false",
+        s.playing ? strstr(pl, "\"bit_perfect\":false") ? "false" : "true" : cfg.driver && df.known && df.phys != ETA_PHYS_F32 && !s.fmt_wait ? "true" : "false",   /* false: DSD made into PCM */
         s.playing ? "ETA player" : cfg.driver ? (df.running ? HOST " (ETA driver)" : "idle (ETA driver)") : cfg.loopback ? "loopback capture" : cfg.file ? "file" : "test signal");
     n += snprintf(st + n, sizeof st - (size_t)n,
-        "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"dsd\":\"%s\",\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"usb_block_ms\":%g,\"usb_block_auto\":%s,\"usb_block_max_ms\":%g,"
+        "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"dsd\":\"%s\",\"dither\":\"%s\",\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"usb_block_ms\":%g,\"usb_block_auto\":%s,\"usb_block_max_ms\":%g,"
         "\"gaps\":%u,\"late_cycles\":%llu,\"underruns\":%u,\"packets\":%llu,\"overwrites\":0,\"late_io\":0,\"dropped\":%llu,",
-        cfg.cycle_us, cfg.cycle_set, dsd_names[cfg.dsd], streaming ? jstr(fmt_name((uint8_t)cfg.fmt), a, sizeof a) : "null", m->max_packet, streaming ? m->ppc : 0, m->gen,
+        cfg.cycle_us, cfg.cycle_set, dsd_names[cfg.dsd], dither_names[cfg.dither], streaming ? jstr(fmt_name((uint8_t)cfg.fmt), a, sizeof a) : "null", m->max_packet, streaming ? m->ppc : 0, m->gen,
         s.clk.ppb / 1000.0, streaming && !s.songs.on ? eta_clock_level_ms(&s.clk) : 0.0, group_buffer_us() / 1000.0, group_min_us() / 1000.0, g[0].block_us / 1000.0, g[0].block_auto ? "true" : "false", g[0].block_most / 1000.0, m->counters[0], (unsigned long long)s.late_cycles,
         m->counters[3], (unsigned long long)s.packets, (unsigned long long)s.dropped);
     const char *why = songs_not();
@@ -1756,7 +1767,6 @@ static void publish_status(uint64_t now)
     if (cfg.driver)
         n += snprintf(st + n, sizeof st - (size_t)n, "\"driver\":{\"level_ms\":%.2f,\"silent\":%llu,\"resyncs\":%llu},",
                       ds.level_ms, (unsigned long long)ds.silent, (unsigned long long)ds.resyncs);
-    player_json(pl, sizeof pl);
     n += snprintf(st + n, sizeof st - (size_t)n, "\"player\":%s,", pl);
     {   /* the first receiver's (revision 1.5, 1.8): `rx output` and `rx pair` go to it */
         const member *r = &g[0];
@@ -1875,6 +1885,15 @@ static const char *state_path(const char *name)
 #endif
     return p;
 }
+
+#ifndef ETA_SEND_HOST
+static void use_dither(int mode)
+{
+    static eta_dither state;
+    cfg.dither = mode;
+    drv_dither = mode == 1 ? &state : NULL;
+}
+#endif
 
 /* `dsd <mode>` from ETA Player or eta-tui: saved, as the Mac's etad does; from the next DSD track. */
 static void set_dsd(int mode)
@@ -2124,17 +2143,27 @@ static void rx_pair(const char *hex)
 
 #if HAVE_DRV
 /* The player's track that is due, in a format the DAC takes: cfg.fmt, cfg.rate and s.pfmt set.
- * DSD: as cfg.dsd says (auto: native if the DAC lists it, else DoP); a track the DAC takes in no form is skipped. */
+ * DSD: as cfg.dsd says if the DAC takes that, else as PCM (eta_dsd_way); a track the DAC takes in no form is skipped. */
 static bool player_pick(uint64_t now)
 {
     eta_phys ph;
     uint32_t r;
     for (int tries = 0; tries < 400 && s.caps.n && player_want(&ph, &r); tries++) {
         eta_format w = eta_choose_wire(ph, r, &s.caps);
-        if (ph == ETA_PHYS_DSD32 && (cfg.dsd == 2 || (!w && cfg.dsd == 0))) { player_dop(); continue; }
+        if (ph == ETA_PHYS_DSD32) {
+            eta_phys p;
+            uint32_t to;
+            int way = eta_dsd_way(cfg.dsd, r, &s.caps, &p, &to);
+            if (way == ETA_DSD_DOP) { player_dop(); continue; }
+#ifndef ETA_SEND_HOST
+            if (way == ETA_DSD_PCM && player_pcm(p, to, cfg.dither != 2)) continue;
+        } else if (!w && player_dsd_anew()) {
+            continue;
+#endif
+        }
         if (!w) {
             char why[96];
-            if (ph == ETA_PHYS_DSD32) snprintf(why, sizeof why, "the DAC lists no native DSD at %u Hz (DSD is set to native)", r * 32);
+            if (ph == ETA_PHYS_DSD32) snprintf(why, sizeof why, "the DAC takes no DSD at %u Hz, and no PCM made from it", r * 32);
             else snprintf(why, sizeof why, "the DAC doesn't take this track's format at %u Hz", r);
             player_unplayable(why);
             continue;
@@ -2623,6 +2652,16 @@ static void timers(uint64_t now)
     if (block >= 0) rx_set_block((uint32_t)block);
     int dsd = status_take_dsd();
     if (dsd >= 0) set_dsd(dsd);
+#ifndef ETA_SEND_HOST
+    int di = status_take_dither();
+    if (di >= 0) {
+        use_dither(di);
+        player_dsd_changed();
+        FILE *f = fopen(state_path("dither"), "w");
+        if (f) { fprintf(f, "%s\n", dither_names[di]); fclose(f); }
+        fprintf(stderr, "eta-send: dither %s\n", dither_names[di]);
+    }
+#endif
     int sm = status_take_mode();
 #ifdef ETA_SEND_HOST
     bool pressed = false;   /* no file player there */
@@ -2944,8 +2983,15 @@ int main(int argc, char **argv)
     FILE *df = fopen(state_path("dsd"), "r");
     char dm[16] = "";
     if (df && fscanf(df, "%15s", dm) == 1)
-        for (int i = 0; i < 3; i++) if (!strcmp(dm, dsd_names[i])) cfg.dsd = i;
+        for (int i = 0; i < 4; i++) if (!strcmp(dm, dsd_names[i])) cfg.dsd = i;
     if (df) fclose(df);
+#ifndef ETA_SEND_HOST
+    FILE *tf = fopen(state_path("dither"), "r");
+    char tm_[8] = "";
+    if (tf && fscanf(tf, "%7s", tm_) == 1)
+        for (int i = 0; i < 3; i++) if (!strcmp(tm_, dither_names[i])) use_dither(i);
+    if (tf) fclose(tf);
+#endif
     cfg.cycle_set = cfg.cycle_us;
     known_load(&s.known, state_path("known"));
     known_load(&s.out, state_path("taken_out"));

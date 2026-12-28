@@ -6,6 +6,7 @@
 uint64_t pretend_now_ns(void) { return T; }
 etad_t W;
 _Atomic int sender_pace;
+_Atomic bool sender_dither;
 const uint8_t etad_broadcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 static eta_shm *shm;
 static bpf_if ifs[2] = { { .fd = 1, .name = "en3", .mtu = 1500, .ufd = -1 }, { .fd = 2, .name = "en0", .wifi = true, .mtu = 1500, .ufd = -1 } };

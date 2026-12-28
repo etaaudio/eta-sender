@@ -9,7 +9,9 @@
 static float heard[RATE_ * 4];
 static _Atomic uint32_t n_heard;
 static uint32_t epoch;
-bool control_dsd_use_dop(uint32_t r) { (void)r; return false; }
+int control_dsd_way(uint32_t w, uint32_t *p, uint32_t *r, bool *d) { (void)w; (void)p; (void)r; (void)d; return DSD_NATIVE; }
+bool control_takes(uint32_t p, uint32_t r) { (void)p; (void)r; return true; }
+void control_skips(uint32_t r, uint32_t d) { (void)r; (void)d; }
 void control_wake(void) {}
 static int woken;   /* times play was pressed: control.c ends standby then */
 void control_play(void) { woken++; }

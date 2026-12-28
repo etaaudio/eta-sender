@@ -163,6 +163,8 @@ drv_format drv_get_format(void)
     return cur;
 }
 
+eta_dither *drv_dither;
+
 void drv_read(eta_format w, uint8_t *out, uint32_t frames, uint32_t owed)
 {
     uint32_t wbpf = eta_bytes_per_frame(w);
@@ -191,7 +193,7 @@ void drv_read(eta_format w, uint8_t *out, uint32_t frames, uint32_t owed)
     const eta_drv_read *d = read_prop(rpos, want);
     uint32_t have = d && d->start == rpos && d->gen == gen ? d->bytes / ba : 0;
     if (have > frames) have = frames;
-    if (have && eta_convert(p, w, (const uint8_t *)(d + 1), out, have)) have = 0;
+    if (have && eta_convert_dithered(drv_dither, p, w, (const uint8_t *)(d + 1), out, have)) have = 0;
     st.silent += frames - have;
     rpos += (uint64_t)frames * ba;   /* keep time even across a gap; the level check resyncs */
 }

@@ -45,6 +45,7 @@ typedef struct {             /* a track in a stream sent ahead: where it begins 
     eta_phys ph;
     uint32_t rate;
     bool dop;
+    uint32_t dsd;            /* a DSD file: its DSD rate, else 0 */
 } mark;
 
 static struct {
@@ -65,7 +66,8 @@ static struct {
     uint32_t d_rate;         /* likewise: DoP runs at twice the DSD word rate */
     uint64_t d_frames, d_pos;
     bool d_dop;
-    uint32_t dop_rate;       /* DSD at this word rate goes as DoP (the DAC has no native DSD there); 0 = none */
+    uint32_t d_dsd;          /* a DSD file: its DSD rate, else 0 */
+    struct { uint32_t word_rate, rate; eta_phys ph; bool dither; } as;   /* DSD at this word rate (0: none) goes as PCM in this format, or as DoP (ph DSD32) */
     char err[192];           /* the last track skipped, and why */
     /* songs sent ahead (SPEC 10.4): cur and d are what is decoded, minutes before the DAC plays it */
     bool songs, jump, unsure;   /* jump: the user went elsewhere, so where the DAC stops doesn't matter */
@@ -91,6 +93,21 @@ static void skipped(const char *name, const char *why)
 
 static uint32_t phys_bpf(eta_phys p) { return p == ETA_PHYS_S16 ? 4 : p == ETA_PHYS_S24_3 ? 6 : 8; }
 
+/* Locked. The DSD track being read goes as P.as says from here on. */
+static bool dsd_as(void)
+{
+    uint32_t to = P.as.ph == ETA_PHYS_DSD32 ? P.d_rate * 2 : P.as.rate;
+    if (P.as.ph != ETA_PHYS_DSD32) {
+        if (!eta_dec_set_pcm(P.d, P.as.ph, to, P.as.dither)) return false;
+    } else eta_dec_set_dop(P.d);
+    P.d_dop = P.as.ph == ETA_PHYS_DSD32;
+    P.d_ph = P.d_dop ? ETA_PHYS_S24_3 : P.as.ph;
+    P.d_frames = P.d_frames * to / P.d_rate;
+    P.d_pos = P.d_pos * to / P.d_rate;
+    P.d_rate = to;
+    return true;
+}
+
 /* Locked. Make the main loop's track the one due, applying a seek. false: nothing to send. */
 static bool settle(void)
 {
@@ -115,13 +132,8 @@ static bool settle(void)
             P.d_frames = t->frames;
             P.d_pos = 0;
             P.d_dop = false;
-            if (P.d_ph == ETA_PHYS_DSD32 && P.dop_rate == P.d_rate) {
-                eta_dec_set_dop(P.d);
-                P.d_dop = true;
-                P.d_ph = ETA_PHYS_S24_3;
-                P.d_rate *= 2;
-                P.d_frames *= 2;
-            }
+            P.d_dsd = P.d_ph == ETA_PHYS_DSD32 ? P.d_rate * 32 : 0;
+            if (P.d_dsd && P.as.word_rate == P.d_rate) dsd_as();
         }
         if (P.seek_req) {
             P.seek_req = false;
@@ -147,7 +159,7 @@ bool player_want(eta_phys *phys, uint32_t *rate)
 void player_dsd_changed(void)
 {
     eta_lock(&P.mu);
-    P.dop_rate = 0;   /* "DoP at this rate" was auto's choice: the next DSD track asks again */
+    P.as.word_rate = 0;   /* the next DSD track asks again */
     eta_unlock(&P.mu);
 }
 
@@ -155,16 +167,43 @@ void player_dop(void)
 {
     eta_lock(&P.mu);
     if (P.d && P.d_ph == ETA_PHYS_DSD32) {
-        P.dop_rate = P.d_rate;
-        eta_dec_set_dop(P.d);
-        P.d_dop = true;
-        P.d_ph = ETA_PHYS_S24_3;
-        P.d_rate *= 2;
-        P.d_frames *= 2;
-        P.d_pos *= 2;
-        fprintf(stderr, "eta-send: player: the DAC lists no native DSD at %u Hz: sending DoP\n", P.dop_rate * 32);
+        P.as.word_rate = P.d_rate;
+        P.as.ph = ETA_PHYS_DSD32;
+        dsd_as();
+        fprintf(stderr, "eta-send: player: the DAC lists no native DSD at %u Hz: sending DoP\n", P.d_dsd);
     }
     eta_unlock(&P.mu);
+}
+
+bool player_pcm(eta_phys phys, uint32_t rate, bool dither)
+{
+    eta_lock(&P.mu);
+    bool ok = true;   /* another track meanwhile: it is asked for again */
+    if (P.d && P.d_ph == ETA_PHYS_DSD32) {
+        P.as.word_rate = P.d_rate;
+        P.as.rate = rate;
+        P.as.ph = phys;
+        P.as.dither = dither;
+        ok = dsd_as();
+        if (ok) fprintf(stderr, "eta-send: player: DSD at %u Hz made into PCM%s\n", P.d_dsd, dither ? ", with dither" : "");
+    }
+    eta_unlock(&P.mu);
+    return ok;
+}
+
+bool player_dsd_anew(void)
+{
+    eta_lock(&P.mu);
+    bool r = P.d && P.d_dsd && P.d_ph != ETA_PHYS_DSD32;
+    if (r) {
+        P.as.word_rate = 0;
+        if (!P.seek_req) { P.seek_req = true; P.seek_s = (double)P.d_pos / P.d_rate; }
+        toss(P.d);
+        P.d = NULL;
+        P.d_idx = -1;
+    }
+    eta_unlock(&P.mu);
+    return r;
 }
 
 void player_unplayable(const char *why)
@@ -187,7 +226,7 @@ uint32_t player_read(uint8_t *out, uint32_t frames)
     if (P.songs && P.jump) frames = 0;   /* this stream is about to be closed: what is read now belongs into the next one */
     while (done < frames && settle()) {
         if (P.songs && (!P.nm || P.m[P.nm - 1].idx != P.d_idx) && P.nm < MAXQ)
-            P.m[P.nm++] = (mark){ P.put, P.d_pos, P.d_frames, P.d_idx, P.d_ph, P.d_rate, P.d_dop };
+            P.m[P.nm++] = (mark){ P.put, P.d_pos, P.d_frames, P.d_idx, P.d_ph, P.d_rate, P.d_dop, P.d_dsd };
         uint32_t k = eta_dec_read(P.d, out + (size_t)done * phys_bpf(P.d_ph), frames - done);
         P.d_pos += k;
         P.put += k;
@@ -315,7 +354,7 @@ void player_json(char *out, size_t cap)
     mark m = { .idx = P.cur };
     if (ahead) m = playing_now();
     else if (P.held && P.h.idx == P.cur) m = P.h;
-    else if (loaded) m = (mark){ 0, P.d_pos, P.d_frames, P.cur, P.d_ph, P.d_rate, P.d_dop };
+    else if (loaded) m = (mark){ 0, P.d_pos, P.d_frames, P.cur, P.d_ph, P.d_rate, P.d_dop, P.d_dsd };
     if (!P.on || m.idx >= P.n) {
         snprintf(out, cap, "null");
         eta_unlock(&P.mu);
@@ -327,10 +366,10 @@ void player_json(char *out, size_t cap)
     double rate = have ? m.rate : 1;
     int n = snprintf(out, cap,
         "{\"state\":\"%s\",\"track\":%s,\"index\":%d,\"count\":%d,\"format\":\"%s\",\"rate\":%u,\"dsd_rate\":%u,\"dop\":%s,"
-        "\"position_s\":%.1f,\"duration_s\":%.1f,\"bit_perfect\":true",
+        "\"position_s\":%.1f,\"duration_s\":%.1f,\"bit_perfect\":%s",
         P.paused ? ahead && P.unsure ? "pausing" : "paused" : ahead || loaded ? "playing" : "loading", name, m.idx, P.n, have ? names[m.ph] : "?", m.rate,
-        !have ? 0 : m.dop ? m.rate / 2 * 32 : m.ph == ETA_PHYS_DSD32 ? m.rate * 32 : 0, m.dop ? "true" : "false",
-        (double)m.from / rate, (double)m.frames / rate);
+        m.dsd, m.dop ? "true" : "false",
+        (double)m.from / rate, (double)m.frames / rate, m.dsd && !m.dop && m.ph != ETA_PHYS_DSD32 ? "false" : "true");
     if (P.err[0] && n > 0 && (size_t)n < cap) {
         n += snprintf(out + n, cap - (size_t)n, ",\"error\":");
         if ((size_t)n < cap) n += (int)jstr(out + n, cap - (size_t)n, P.err);

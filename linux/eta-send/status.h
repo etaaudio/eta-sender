@@ -27,8 +27,10 @@ bool status_take_unpair(void);
 
 /* Main loop: a `cycle <us>` / `rx buffer <ms>` a client asked for (validated), once; 0 if none. */
 uint32_t status_take_cycle(void);
-/* `dsd auto|native|dop`: 0, 1, 2; -1 when not asked. */
+/* `dsd auto|native|dop|pcm`: 0 to 3; -1 when not asked. */
 int status_take_dsd(void);
+/* `dither auto|on|off`: 0, 1, 2; -1 when not asked. */
+int status_take_dither(void);
 uint32_t status_take_rx_buffer(void);
 /* `rx usb <ms|auto>`: the USB block, us, 0 = automatic; -1 when not asked. */
 int status_take_rx_block(void);
