@@ -1,14 +1,15 @@
-/* The ETA tab of the Windows sound settings: its own code (win_stub.h) against a pretend eta-send that takes and refuses
- * settings as linux/eta-send does. SPDX-License-Identifier: MIT */
+/* The ETA tab of the Windows sound settings: its own code (win_stub.h) against a pretend eta-send (pretend_send.h).
+ * tab_check.c shows the real page on Windows. SPDX-License-Identifier: MIT */
 #include "win_stub.h"
+#include "pretend_send.h"
 #define socket(...) 1
 #define connect(...) (up ? 0 : -1)
 #define setsockopt(s, l, o, v, n) ((void)(v))
 #define send(s, b, n, f) hear(b, n)
-#define recv(s, b, n, f) answer(b, n)
+#define recv(s, b, n, f) reply(b, n)
 static bool up;
 static void hear(const char *b, int n);
-static int answer(char *b, int cap);
+static int reply(char *b, int cap);
 #include "proppage.c"
 
 uint64_t win_ms;
@@ -16,45 +17,15 @@ LONG_PTR win_result;
 static char said[300];   /* the last message box */
 int MessageBoxA(HWND w, const char *text, const char *title, UINT flags) { (void)w; (void)title; (void)flags; snprintf(said, sizeof said, "%s", text); return 0; }
 
-/* ---- eta-send (main.c, status.c) and a receiver ---- */
-static unsigned cycle = 500, buffer = 5000;   /* us */
-static unsigned want_cycle, want_buffer, on_its_way, sets;     /* asked for on the socket; at the receiver; how many SETs */
-static bool paired = true, lost;                               /* lost: the receiver never gets the SET */
-static char err[100], told[300], line[100];                    /* told: `status`, as published last */
+void Sleep(unsigned long ms) { for (; ms; ms--) { win_ms++; a_ms(); } }
 
-static void publish(void)
-{
-    snprintf(told, sizeof told, "{\"ok\":true,\"state\":\"READY\",\"paired\":%s,\"receiver\":\"Attic\",\"dac\":\"DAC\",\"rate\":48000,\"cycle_setting_us\":%u,\"buffer_ms\":%g,\"buffer_min_ms\":2%s%s%s}\n",
-             paired ? "true" : "false", cycle, paired ? buffer / 1000.0 : 50, err[0] ? ",\"last_error\":\"" : "", err, err[0] ? "\"" : "");
-}
-
-void Sleep(unsigned long ms)
-{
-    for (; ms; ms--) {
-        if (++win_ms % 20 == 0 && on_its_way) { buffer = on_its_way; on_its_way = 0; }   /* CAPS */
-        if (win_ms % 200 == 0) publish();
-        if (want_cycle) {   /* the cycle first, as main.c takes them */
-            if (want_cycle * 2 > buffer) snprintf(err, sizeof err, "cycle: the %g ms buffer needs half that or less", buffer / 1000.0);
-            else { cycle = want_cycle; err[0] = 0; }
-        }
-        if (want_buffer) {
-            if (want_buffer < 2 * cycle) snprintf(err, sizeof err, "rx buffer: %g ms needs a send cycle of half that or less", want_buffer / 1000.0);
-            else { if (!lost) on_its_way = want_buffer; err[0] = 0; sets++; }
-        }
-        want_cycle = want_buffer = 0;
-    }
-}
-
+static char line[100];
 static void hear(const char *b, int n) { strncat(line, b, (size_t)n); }
-static int answer(char *b, int cap)
+static int reply(char *b, int cap)
 {
-    double ms = 0;
-    const char *r = "{\"ok\":true}\n";
-    if (!strcmp(line, "status\n")) r = told;
-    else if (sscanf(line, "cycle %u\n", &want_cycle) != 1 && sscanf(line, "rx buffer %lf\n", &ms) != 1) r = "{\"ok\":false,\"error\":\"unknown command\"}\n";
-    if (ms > 0) want_buffer = (unsigned)(ms * 1000 + 0.5);
+    int n = snprintf(b, (size_t)cap, "%s", answer(line));
     line[0] = 0;
-    return snprintf(b, (size_t)cap, "%s", r);
+    return n;
 }
 
 /* ---- the page's boxes ---- */
@@ -111,6 +82,9 @@ int main(void)
     check(!set(0, 50000) && said[0] && buffer == 20000);
     lost = false;
     check(set(0, 50000) && buffer == 50000);
+    refuses = true;
+    check(!set(0, 100000) && strstr(said, "refused") && buffer == 50000);
+    refuses = false;
     check(set(0, 5000) && !set(4000, 0) && strstr(said, "twice") && cycle == 500 && buffer == 5000);   /* they don't fit: neither changes */
     check(!set(4000, 0));
     refresh();
