@@ -17,7 +17,7 @@ static const unsigned ETA_DIRECT_RATES[] = { 44100, 48000, 88200, 96000, 176400,
 #define ETA_DIRECT_NRATES (sizeof ETA_DIRECT_RATES / sizeof ETA_DIRECT_RATES[0])
 
 typedef struct {
-    eta_drv_read hdr;          /* written by the DLL; start and bytes unused, write_pos updated last */
+    eta_drv_read hdr;          /* written by the DLL; gen says whose stream it is (eta_direct.c, heard()), start and bytes unused, write_pos updated last */
     volatile long long ppb;    /* written by eta-send, clamped to +-ETA_DRV_PPB_CAP */
     unsigned char ring[ETA_DRV_RING_BYTES];   /* byte p of the stream is at ring[p % ETA_DRV_RING_BYTES] */
     volatile unsigned takes;   /* written by eta-send: bit i for ETA_DIRECT_RATES[i]; 0: not known (no receiver, or an older eta-send). Last, so an older version still finds the rest */

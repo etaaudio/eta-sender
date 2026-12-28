@@ -228,6 +228,14 @@ static void taken(void)
     assert(!s.streaming && g[0].st == READY && says_error("another sender took over")); run(20); assert(R[OLD].other && !R[OLD].taken);
     puts("     it stops: ours plays");
     R[OLD].other = false; run(3); assert(R[OLD].playing);
+    puts("     nothing plays here any more: that is said until the other one stops");
+    R[OLD].playing = false; R[OLD].other = true; run(.5); music = false; run(20); assert(says_error("another sender took over")); R[OLD].other = false; run(2); assert(!g[0].last_error[0]);
+    puts("     the same, and our music waited for a while");
+    music = true; run(3); R[OLD].playing = false; R[OLD].other = true; run(5); assert(says_error("waiting")); music = false; run(20); assert(says_error("waiting"));
+    R[OLD].other = false; run(2); assert(!g[0].last_error[0] && !strstr(shown_status, "last_error"));
+    puts("     and in a group");
+    autoswitch(false); R[D].on = true; run(2); choose(BETA "," KITCHEN); music = true; run(5); assert(ng == 2 && R[D].playing); R[D].playing = false; R[D].other = true; run(.5); music = false; run(20);
+    assert(strstr(g[1].last_error, "another sender")); R[D].other = false; run(2); assert(!g[1].last_error[0]); autoswitch(true); forget();
 
     begin("the same with one that joined by itself: it is let go, and the first plays on", "");
     music = true; run(5); R[D].on = true; run(10); assert(R[D].playing && ng == 2); R[D].playing = false; R[D].other = true; run(1); assert(ng == 1);
