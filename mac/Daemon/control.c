@@ -2876,6 +2876,7 @@ char *control_peers_json(void)
 
 /* Pair with a receiver from `peers`: it becomes the peer, its interface is pinned, and
  * discovery starts over there with a unicast HELLO so its next CAPS brings us to READY. */
+static int set_group(char sel[][65], int k, uint64_t now);
 int control_pair(const char *id, const char **err)
 {
     __block int r = 0;
@@ -2894,6 +2895,19 @@ int control_pair(const char *id, const char **err)
             }
         }
         if (!d || d->ifi < 0 || d->ifi >= c.nifs || c.ifs[d->ifi].fd < 0) { e = "unknown device"; r = -1; return; }
+        if (ng > 1) {   /* in the first one's place, as `group` does it. One wanted in two places would be answered in neither */
+            char sel[MAX_MEMBERS][65] = { { 0 } };
+            int k = 1;
+            strlcpy(sel[0], id, sizeof sel[0]);
+            for (int i = 0; i < ng; i++) {
+                if (g[i].off) continue;
+                if (sel_is(g[i].sel, d->name, d->has_id ? d->devid : NULL)) return;   /* it plays in the group */
+                if (i) strlcpy(sel[k++], g[i].sel, sizeof sel[0]);
+            }
+            r = set_group(sel, k, now);
+            if (r) e = "could not save the group";
+            return;
+        }
         char p[512];
         path(p, sizeof p, "taken_out");
         if (ng == 1 && c.pr.has_id && answers(0) && d->has_id && !same_id(d->devid)) known_use(&c.out, c.pr.id, true, p);   /* SPEC 11.8: this one instead */
@@ -3086,6 +3100,15 @@ static int leave_out_gone(char sel[][65], int k, uint64_t now)
     return n;
 }
 
+static int set_group(char sel[][65], int k, uint64_t now)
+{
+    c.any = false;
+    take_out(sel, k);
+    k = leave_out_gone(sel, k, now);
+    if (!only_leave_out(sel, k, now)) apply_group(sel, k, now);
+    return save_chosen();
+}
+
 int control_set_group(const char *list, const char **err)
 {
     __block struct { char s[MAX_MEMBERS][65]; } sel;   /* a block can't take an array, a struct it can */
@@ -3093,12 +3116,7 @@ int control_set_group(const char *list, const char **err)
     if (k < 0) { *err = "group: at most 8 receivers, each a NAME or DEVICE_ID under 65 bytes"; return -1; }
     __block int r = 0;
     dispatch_sync(q, ^{
-        uint64_t now = etad_now_ns();
-        c.any = false;
-        take_out(sel.s, k);
-        int n = leave_out_gone(sel.s, k, now);
-        if (!only_leave_out(sel.s, n, now)) apply_group(sel.s, n, now);
-        r = save_chosen();
+        r = set_group(sel.s, k, etad_now_ns());
     });
     *err = r ? "could not save the group" : NULL;
     return r;

@@ -11,6 +11,7 @@ static eta_shm *shm;
 static bpf_if ifs[2] = { { .fd = 1, .name = "en3", .mtu = 1500, .ufd = -1 }, { .fd = 2, .name = "en0", .wifi = true, .mtu = 1500, .ufd = -1 } };
 static disc_rec none[DISC_MAX];
 static char dir[] = "/tmp/switch-XXXXXX";
+#define BEDROOM "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
 static bool only_ours[2];   /* what each interface's filter lets in */
 int bpf_set_peer(bpf_if *t, const uint8_t m[6]) { only_ours[t - ifs] = m; return 0; }
 int bpf_send(bpf_if *t, const uint8_t dst[6], const void *b, size_t n) { (void)n; rig_send((int)(t - ifs), dst, b); return 0; }
@@ -221,6 +222,19 @@ int main(void)
     TRYING("a buffer only the cycle being tried fits in: that cycle is kept");
     assert(!control_rx_set(3000, NULL, &e)); run(10); assert(R[OLD].buffer == 3000 && cycle_now() == 500);
     { char p[512], v[16] = ""; path(p, sizeof p, "cycle_us"); assert(eta_state_load(p, v, sizeof v - 1) > 0 && !strcmp(v, "500\n")); }
+
+    autoswitch(false);
+    begin("a group, and `pair` with one of it: all play on", "");
+    R[D].on = R[C].on = true; run(2); choose(BETA "," KITCHEN); music = true; run(5); assert(!control_pair(KITCHEN, &e)); run(60);
+    assert(R[OLD].playing && R[D].playing && R[OLD].opens == 1 && R[D].opens == 1 && saved_choice(BETA "," KITCHEN));
+    puts("     with another one: it plays in the first one's place, also after a restart");
+    rx_says(C, ETA_T_CAPS); assert(!control_pair(BEDROOM, &e)); run(5); assert(R[C].playing && R[D].playing && !R[OLD].playing && saved_choice(BEDROOM "," KITCHEN));
+    autoswitch(true); run(30); assert(!R[OLD].playing && chosen() == 2);
+    puts("     with one that was taken out a moment ago");
+    choose(BEDROOM); run(2); assert(!R[D].playing); rx_says(D, ETA_T_CAPS); assert(!control_pair(KITCHEN, &e)); run(10); assert(R[D].playing && !R[C].playing && saved_choice(KITCHEN));
+    begin("nobody was chosen and another joined by itself, and `pair` with a third: that one is the user's choice", "");
+    R[D].on = true; music = true; run(20); assert(R[D].playing && c.any); autoswitch(false); R[C].on = true; run(1); rx_says(C, ETA_T_CAPS);
+    assert(!control_pair(BEDROOM, &e)); run(5); assert(R[C].playing && !R[OLD].playing && saved_choice(BEDROOM)); autoswitch(true);
 
     begin("the music stops for a moment and another has joined by itself: both keep their stream, silent, as one alone does", "");
     music = true; run(5); R[D].on = true; run(20); assert(R[D].playing && g[1].aut);
