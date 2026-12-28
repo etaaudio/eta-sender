@@ -87,6 +87,7 @@ static struct {
     known_rx out, failed;             /* SPEC 11.8, not joined again until chosen: taken out by hand (kept); fell out of sync (until a restart) */
     uint8_t cant[ETA_DEVID_LEN];      /* told last: this one didn't join, at this rate; 1: the playing one can't be followed */
     uint32_t cant_rate;
+    bool any;                         /* the user chose no receiver: one joined by itself, and g[0].sel only says which is the first */
     char switched_from[64];           /* SPEC 11.5: the receiver this one took the place of, for the apps */
     uint64_t switched_at;
     gone_rx gone[GONE_MAX];           /* SPEC 11.6: switched off, not answering */
@@ -1921,7 +1922,7 @@ static void say(uint64_t now, const char *text)
 static int save_chosen(void)
 {
     char list[MAX_MEMBERS * 66] = "";
-    bool any = false;
+    bool any = c.any && !g[0].off;   /* nobody was chosen: whoever answers first */
     for (int aut = 0; aut < 2 && !any; aut++)
         for (int i = 0; i < ng; i++) {
             if (g[i].off || g[i].aut != aut) continue;
@@ -1940,6 +1941,7 @@ static void part(int i, uint64_t now)
         c.sp.out0 = true;
         c.tries = 1;
         if (open) { go(CLOSING); send_close(now); }
+        else if (c.st == PROBING) go(READY);
     } else {
         g[i].tries = 1;
         if (open) { mgo(&g[i], CLOSING); send_mclose(&g[i], now); }
@@ -2077,6 +2079,7 @@ static void maybe_join(int ifi, const uint8_t *b, size_t len, const uint8_t src[
     }
     if (at == MAX_MEMBERS || (at < ng && g[at].st == CLOSING)) return;   /* its last stream is still closing */
     if (ng == 1) {   /* one receiver becomes a group of one: its stream goes on as it is */
+        c.any = !g[0].sel[0];
         eta_devid_hex(c.pr.id, g[0].sel);
         g[0].off = g[0].aut = false;
         g[0].w = (sync_watch){ 0 };
@@ -2447,6 +2450,7 @@ static void group_tick(uint64_t now, bool want, bool sound)
             c.stream_start = now;
             c.snd_underruns_seen = atomic_load(&W.underruns);
             grp.first_ok = grp.grown_at = 0;
+            for (int i = 0; i < ng; i++) g[i].w.good = g[i].w.bad = 0;   /* those were times in the last stream */
             grp.leader = pick_leader();
             grp.level_us = group_buffer_us();
             /* the leader starts at its own level: a larger one begins as silence, before the first sound */
@@ -2791,6 +2795,7 @@ int control_pair_reset(void)
     __block int r = 0;
     dispatch_sync(q, ^{
         uint64_t now = etad_now_ns();
+        if (c.any) { char none[MAX_MEMBERS][65]; apply_group(none, 0, now); }   /* the user made no group: back to one receiver */
         stop_stream(now, false);
         r = unpair_now(now);
         c.failed.n = 0;
@@ -3026,6 +3031,10 @@ static void apply_group(char sel[][65], int k, uint64_t now)
         else unpair_now(now);
         if (played) c.trial.st = TRY_OFF;   /* it played on its own already */
     }
+    if (c.any) {   /* for the next start, and from now on once one is left: whoever answers first */
+        save_group("");
+        if (k == 1) c.any = false, g[0].sel[0] = 0;
+    }
     int pin = atomic_load(&c.pinned);   /* a group hears every member on the pinned interface */
     if (pin >= 0 && c.pr.paired && c.st != FAULT) bpf_set_peer(&c.ifs[pin], hears());
     if (c.caps.n || ng > 1) publish_caps();
@@ -3070,6 +3079,7 @@ int control_set_group(const char *list, const char **err)
     __block int r = 0;
     dispatch_sync(q, ^{
         uint64_t now = etad_now_ns();
+        c.any = false;
         take_out(sel.s, k);
         int n = leave_out_gone(sel.s, k, now);
         if (!only_leave_out(sel.s, n, now)) apply_group(sel.s, n, now);

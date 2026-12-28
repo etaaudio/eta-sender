@@ -75,6 +75,14 @@ static void set_wifi(bool on) { for (int i = 0; on && i < 4; i++) if (i != OLD) 
 static void takes_over(int i) { R[i].playing = false; R[i].other = true; R[i].err = ETA_ERR_TAKEN_OVER; rx_says(i, ETA_T_ERROR); }
 /* Another sender has receiver i, and only its report says so */
 static void reports_other(int i) { R[i].playing = false; R[i].other = true; rx_says(i, ETA_T_STATUS); }
+static bool saved_choice(const char *want)
+{
+    char p[512], v[80] = "";
+    path(p, sizeof p, "group");
+    eta_state_load(p, v, sizeof v - 1);
+    v[strcspn(v, "\n")] = 0;
+    return !strcmp(v, want);
+}
 static void hop(int i, bool wifi)
 {
     R[i].ifi = wifi;
@@ -148,6 +156,29 @@ int main(void)
         R[i].wont = 0; rx_says(i, ETA_T_CAPS); run(3); assert(R[OLD].playing && R[D].playing);
     }
     autoswitch(true);
+
+    begin("the music pauses before a newcomer is in sync: it plays along afterwards", "");
+    music = true; run(5); R[D].on = true; R[D].off = 3000000; WAIT(R[D].playing); run(2); music = false; run(12);
+    R[D].off = 0; R[D].knows = false; music = true; WAIT(R[D].playing); run(.1); R[D].knows = true; run(20); assert(R[D].playing && R[OLD].playing && chosen() == 2);   /* its first report comes a moment after the stream began */
+
+    begin("nobody was chosen, and another joined by itself; it goes, then unpaired: whoever answers first", "");
+    R[D].on = true; music = true; run(20); assert(R[D].playing); off(D); run(70); music = false; run(12); assert(ng == 1 && c.pr.paired && saved_choice(""));
+    assert(!control_pair_reset()); off(OLD); R[C].on = true; run(3); ON("Bedroom");
+    begin("the same, unpaired while both play", "");
+    R[D].on = true; music = true; run(20); assert(R[D].playing); assert(!control_pair_reset() && !R[OLD].playing && !R[D].playing);
+    off(OLD); off(D); R[C].on = true; run(3); ON("Bedroom"); assert(ng == 1);
+    begin("the same, but the first one goes", "");
+    R[D].on = true; music = true; run(20); assert(R[D].playing); off(OLD); run(70); music = false; run(12); assert(ng == 1 && saved_choice("")); ON("Kitchen");
+    assert(!control_pair_reset()); off(D); R[C].on = true; run(3); ON("Bedroom");
+    begin("the user chose the first: it stays the one", "Beta-OS");
+    R[D].on = true; music = true; run(20); assert(R[D].playing); off(D); run(70); music = false; run(12); assert(ng == 1 && saved_choice(BETA));
+    assert(!control_pair_reset()); off(OLD); R[C].on = true; run(20); ON(""); R[OLD].on = true; run(3); ON("Beta-OS");
+    begin("the user takes the newcomer out: the first is chosen from then on", "");
+    R[D].on = true; music = true; run(20); assert(R[D].playing); choose(BETA); run(5); assert(saved_choice(BETA)); music = false; run(12); assert(ng == 1 && !strcmp(g[0].sel, BETA));
+
+    begin("the first is taken out while its packet size is being asked for: it stays out", "");
+    R[D].on = true; run(2); choose(BETA "," KITCHEN); music = true; run(10); assert(R[OLD].playing && R[D].playing);
+    R[OLD].playing = false; R[OLD].epoch = 0x55; WAIT(c.st == PROBING); choose(KITCHEN); run(60); assert(!R[OLD].playing && R[D].playing && R[D].opens == 1 && chosen() == 1);
 
     begin("the receiver chosen by name: the choice moves too, for the next start", "Beta-OS");
     off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS");
