@@ -70,6 +70,11 @@ static bool autoswitch_kept(bool on)
 }
 static const char *says_switched(void) { return c.switched_from[0] && T - c.switched_at < SWITCH_SHOWN ? c.switched_from : ""; }
 static void set_wifi(bool on) { for (int i = 0; on && i < 4; i++) if (i != OLD) R[i].ifi = 1; }
+/* Steps until x, 20 s at most */
+#define WAIT(x) do { uint64_t t0_ = T; while (!(x) && T - t0_ < 20 * SWITCH_SEC) run(.1); assert(x); } while (0)
+static void takes_over(int i) { R[i].playing = false; R[i].other = true; R[i].err = ETA_ERR_TAKEN_OVER; rx_says(i, ETA_T_ERROR); }
+/* Another sender has receiver i, and only its report says so */
+static void reports_other(int i) { R[i].playing = false; R[i].other = true; rx_says(i, ETA_T_STATUS); }
 static void hop(int i, bool wifi)
 {
     R[i].ifi = wifi;
@@ -106,6 +111,29 @@ int main(void)
     shm->bytes_per_frame = 4;
     q = dispatch_queue_create("test", DISPATCH_QUEUE_SERIAL);
     cases();
+
+    /* ---- SPEC 11.8, for the first receiver too ---- */
+    begin("the first of a group is off for over a minute and joins again by itself: never taken from another computer either", "");
+    music = true; run(8); R[D].on = true; run(2); choose(BETA "," KITCHEN); run(5); off(OLD); run(70); assert(chosen() == 1); R[OLD].on = true; run(20);
+    assert(R[OLD].playing && R[D].playing && R[D].opens == 1);
+    music = false; run(12); R[OLD].other = true; music = true; run(20); assert(R[OLD].other && !R[OLD].taken && R[D].playing);
+    puts("     nor asked for again until a minute after that one stopped");
+    { int n = R[OLD].opens; run(60); assert(R[OLD].opens == n && chosen() == 1); R[OLD].other = false; run(50); assert(!R[OLD].playing); run(20); assert(R[OLD].playing); }
+    puts("     the other computer takes it back while it plays: it leaves");
+    takes_over(OLD); { int n = R[OLD].opens; run(100); assert(R[OLD].other && !R[OLD].taken && R[OLD].opens == n && chosen() == 1 && R[D].playing && R[D].opens == 2); }
+    puts("     after a pause its place is still not one of the user's choice");
+    R[OLD].other = false; run(70); assert(R[OLD].playing); R[C].on = true; run(10); assert(chosen() == 3); off(C); run(70); assert(chosen() == 2);
+    music = false; run(12); assert(ng == 2 && g[0].aut); R[OLD].other = true; music = true; run(20); assert(R[OLD].other && !R[OLD].taken && R[D].playing);
+
+    begin("another computer takes it and the message about it gets lost: its reports tell, and it isn't taken back", "");
+    music = true; WAIT(c.st == STREAMING); reports_other(OLD); assert(c.st == STREAMING);   /* from just before our stream */
+    R[OLD].playing = true; R[OLD].other = false; run(5); reports_other(OLD); assert(c.st == READY && says_error("took over receiver"));
+    run(20); assert(R[OLD].other && !R[OLD].taken); R[OLD].other = false; run(5); assert(R[OLD].playing);
+    puts("     the same with one of a group, and with one that joined by itself: that one is let go");
+    autoswitch(false); R[D].on = true; run(2); choose(BETA "," KITCHEN); run(5); autoswitch(true); assert(!g[1].aut); reports_other(D);
+    assert(g[1].st == READY && strstr(g[1].last_error, "took over") && chosen() == 2 && R[OLD].playing); run(20); assert(R[D].other && !R[D].taken && chosen() == 2);
+    R[D].other = false; run(5); assert(R[D].playing); R[C].on = true; run(15); assert(R[C].playing); reports_other(C); assert(chosen() == 2);
+    { int n = R[C].opens; run(30); assert(R[C].opens == n && !R[C].taken && R[D].playing && R[OLD].playing); }
 
     begin("the receiver chosen by name: the choice moves too, for the next start", "Beta-OS");
     off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS");

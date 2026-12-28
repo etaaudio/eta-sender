@@ -511,7 +511,7 @@ static const char *songs_not(void)
 
 static void send_open(uint64_t now)
 {
-    open_msg(c.sp.gen, c.max_packet, c.sp.ppc, c.yielded);
+    open_msg(c.sp.gen, c.max_packet, c.sp.ppc, c.yielded || g[0].aut);
     if (c.ahead && !songs_not() && play_active() && play_whole()) {
         uint64_t most = c.ahead_bytes / c.sp.bpf_wire;
         uint8_t v[4];
@@ -1301,6 +1301,30 @@ static bool songs_status(const eta_tlv_index *t, uint8_t state, uint64_t now)
     return false;
 }
 
+/* SPEC 11.8: BUSY or TAKEN_OVER from one that joined by itself: another sender wants it, and nobody chose it here. */
+static bool let_go(int i, uint16_t code, uint64_t now)
+{
+    enum st st = mstate(i);
+    if (!g[i].aut || !((code == ETA_ERR_BUSY && st == OPENING) || (code == ETA_ERR_TAKEN_OVER && (st == OPENING || st == STREAMING)))) return false;
+    const uint8_t *id = i ? g[i].id : c.pr.id;
+    for (int k = 0; k < c.seen.n; k++) if (c.seen.e[k].has_id && !memcmp(c.seen.e[k].devid, id, ETA_DEVID_LEN)) c.seen.e[k].busy_at = now;
+    if (!i) c.yielded = true;   /* it stays the paired one when no other is left */
+    switch_off(i, now);
+    return true;
+}
+
+/* SPEC 1.7: another sender's new audio has the first receiver. It said so, or its reports are about another stream. */
+static void taken_over(uint64_t now)
+{
+    if (let_go(0, ETA_ERR_TAKEN_OVER, now)) return;
+    set_error("another sender took over receiver %s; this Mac resumes when it stops", c.pr.mac);
+    if (c.st == STREAMING) leave(now);
+    ahead_over(AHEAD_LAST);
+    c.yielded = true;
+    c.busy_until = now + 1000 * MS;
+    go(READY);
+}
+
 static void on_status(const eta_tlv_index *t, uint16_t epoch, uint64_t now)
 {
 #define HAS(tag, len) (t->v[tag] && t->n[tag] == (len))
@@ -1343,7 +1367,11 @@ static void on_status(const eta_tlv_index *t, uint16_t epoch, uint64_t now)
         count_failure(0, false, now);
         return;
     }
-    if (c.st != STREAMING || !streaming || eta_get16(t->v[ETA_TAG_GENERATION]) != c.sp.gen) return;
+    if (c.st != STREAMING || !streaming) return;
+    if (c.rx.gen != c.sp.gen) {   /* TAKEN_OVER got lost, or this is from just before our OPEN_OK */
+        if (now - c.join_at > 300 * MS) taken_over(now);
+        return;
+    }
     if (atomic_load_explicit(&W.started_epoch, memory_order_acquire) != c.sp.epoch) return;   /* sender hasn't begun */
     g[0].have_lag = HAS(ETA_TAG_SYNC_LAG, 8);   /* revision 1.9 (SPEC 10.3) */
     if (g[0].have_lag) {
@@ -1370,6 +1398,7 @@ static void on_error(const eta_tlv_index *t, const uint8_t src[6], uint64_t now)
     uint16_t code = eta_get16(t->v[ETA_TAG_ERROR_CODE]);
     fprintf(stderr, "etad: receiver %02x:%02x:%02x:%02x:%02x:%02x ERROR 0x%04x %.*s\n", src[0], src[1], src[2], src[3], src[4], src[5],
             code, t->v[ETA_TAG_ERROR_TEXT] ? t->n[ETA_TAG_ERROR_TEXT] : 0, (const char *)t->v[ETA_TAG_ERROR_TEXT]);
+    if (let_go(0, code, now)) return;
     switch (code) {
     case ETA_ERR_UNSUPPORTED_VERSION:   /* keep discovering: another receiver may answer; the log says why */
         set_error("receiver %s has no protocol version in common with this Mac", src);
@@ -1394,13 +1423,7 @@ static void on_error(const eta_tlv_index *t, const uint8_t src[6], uint64_t now)
         go(READY);
         break;
     case ETA_ERR_TAKEN_OVER:   /* SPEC 1.7: another sender's new audio has the receiver */
-        if (c.st != STREAMING && c.st != OPENING) break;
-        set_error("another sender took over receiver %s; this Mac resumes when it stops", src);
-        if (c.st == STREAMING) leave(now);
-        ahead_over(AHEAD_LAST);
-        c.yielded = true;
-        c.busy_until = now + 1000 * MS;
-        go(READY);
+        if (c.st == STREAMING || c.st == OPENING) taken_over(now);
         break;
     case ETA_ERR_NO_DAC:
         c.caps.n = 0;
@@ -1583,6 +1606,15 @@ static void mcaps(member *m, const uint8_t *b, size_t len, const eta_tlv_index *
     }
 }
 
+static void mtaken_over(member *m, uint64_t now)   /* as taken_over() */
+{
+    if (let_go(midx(m), ETA_ERR_TAKEN_OVER, now)) return;
+    snprintf(m->last_error, sizeof m->last_error, "another sender took over; this Mac resumes when it stops");
+    m->yielded = true;
+    m->busy_until = now + 1000 * MS;
+    mleave(m, now, READY);
+}
+
 static void mstatus(member *m, const eta_tlv_index *t, uint16_t epoch, uint64_t now)
 {
 #define HAS(tag, len) (t->v[tag] && t->n[tag] == (len))
@@ -1611,7 +1643,11 @@ static void mstatus(member *m, const eta_tlv_index *t, uint16_t epoch, uint64_t 
         count_failure(midx(m), false, now);
         return;
     }
-    if (m->st != STREAMING || !streaming || gen != m->gen) return;
+    if (m->st != STREAMING || !streaming) return;
+    if (gen != m->gen) {
+        if (now - m->join_at > 300 * MS) mtaken_over(m, now);
+        return;
+    }
     for (int i = 0; i < 6; i++) m->counters[i] = eta_get32(t->v[ETA_TAG_COUNTERS] + 4 * i);
     m->have_lag = HAS(ETA_TAG_SYNC_LAG, 8);   /* SPEC 10.3 */
     if (m->have_lag) {
@@ -1639,11 +1675,7 @@ static void merror(member *m, const eta_tlv_index *t, uint64_t now)
     uint16_t code = eta_get16(t->v[ETA_TAG_ERROR_CODE]);
     fprintf(stderr, "etad [%s]: receiver ERROR 0x%04x %.*s\n", mname(m), code, t->v[ETA_TAG_ERROR_TEXT] ? t->n[ETA_TAG_ERROR_TEXT] : 0,
             (const char *)t->v[ETA_TAG_ERROR_TEXT]);
-    if (m->aut && ((code == ETA_ERR_BUSY && m->st == OPENING) || (code == ETA_ERR_TAKEN_OVER && (m->st == OPENING || m->st == STREAMING)))) {
-        for (int i = 0; i < c.seen.n; i++) if (c.seen.e[i].has_id && !memcmp(c.seen.e[i].devid, m->id, ETA_DEVID_LEN)) c.seen.e[i].busy_at = now;
-        switch_off(midx(m), now);   /* SPEC 11.8: another sender wants it, and nobody chose it here */
-        return;
-    }
+    if (let_go(midx(m), code, now)) return;
     enum st next = READY;
     switch (code) {
     case ETA_ERR_UNSUPPORTED_VERSION:
@@ -1668,11 +1700,8 @@ static void merror(member *m, const eta_tlv_index *t, uint64_t now)
         m->busy_until = now + 1000 * MS;
         break;
     case ETA_ERR_TAKEN_OVER:   /* SPEC 1.7 */
-        if (m->st != STREAMING && m->st != OPENING) return;
-        snprintf(m->last_error, sizeof m->last_error, "another sender took over; this Mac resumes when it stops");
-        m->yielded = true;
-        m->busy_until = now + 1000 * MS;
-        break;
+        if (m->st == STREAMING || m->st == OPENING) mtaken_over(m, now);
+        return;
     case ETA_ERR_NO_DAC:
         m->caps.n = 0;
         break;
@@ -2936,8 +2965,13 @@ static void apply_group(char sel[][65], int k, uint64_t now)
     }
     for (int j = 1; j < ng; j++)   /* leaving: one more CLOSE, then forgotten */
         if (!kept[j] && old[j].st == CLOSING) send_mclose(&old[j], now);
+    bool chosen = false;
+    for (int i = 1; i < k; i++) chosen |= !g[i].aut;
+    int was = 0;
+    while (was < ng && (!old[was].aut || old[was].off || strcmp(old[was].sel, sel[0]))) was++;
     memset(&g[0], 0, sizeof g[0]);
     strlcpy(g[0].sel, sel[0], sizeof g[0].sel);
+    if (chosen && was < ng) g[0].aut = true, g[0].told = old[was].told, g[0].w = old[was].w;   /* one that joined by itself stays so (SPEC 11.8) */
     ng = k;
     grp.leader = -1;
     grp.first_ok = 0;
