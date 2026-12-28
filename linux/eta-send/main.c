@@ -384,6 +384,7 @@ static uint8_t cbuf[ETA_MAX_PACKET], abuf[ETA_MAX_PACKET], rbuf[ETA_MAX_PACKET +
 
 static void send_ctrl(const net_addr *dst)
 {
+    if (s.net.fd < 0) return;   /* the interface is gone */
     int r = net_tx_send(&s.net, dst, cbuf, (size_t)eta_ctrl_finish(cbuf));
     if (r < 0) fprintf(stderr, "eta-send: send failed: %s\n", strerror(-r));
 }
@@ -2477,7 +2478,7 @@ static void choose_interface(const char *name, uint64_t now)
         bool answered = false;
         for (int i = 0; i < ng; i++) answered |= answers(&g[i]);
         if (!answered && first_interface(best) && strcmp(best, cfg.iface)) use_interface(best, now);   /* else stay: it works */
-    } else if (!strcmp(name, cfg.iface) || use_interface(name, now)) s.if_auto = false;
+    } else if ((!strcmp(name, cfg.iface) && s.net.fd >= 0) || use_interface(name, now)) s.if_auto = false;
     else return;
     save_interface(name);
     status_interface(s.if_auto ? "auto" : cfg.iface, cfg.iface);
@@ -2496,6 +2497,14 @@ static bool ours_on_cable(const uint8_t *b, int len)
 /* `interface auto`, never while music plays: another one once no receiver answers here, and from Wi-Fi back to the cable. */
 static void auto_interface(uint64_t now)
 {
+    if (s.net.fd < 0) {   /* interface_gone() */
+        static net_if l[MAX_IFS];
+        char first[80];
+        if (now < s.if_next) return;
+        s.if_next = now + 1000 * MS;
+        for (int k = 0, n = net_list(l, MAX_IFS); wired_first(l, n, k, first) && !use_interface(first, now);) k++;
+        return;
+    }
     bool any = false, busy = s.streaming || updating() || (songs_pending() && now < songs_until(&s.songs));   /* it plays what it has stored */
     for (int i = 0; i < ng; i++) {
         any |= answers(&g[i]);
@@ -2538,17 +2547,15 @@ static void auto_interface(uint64_t now)
     }
 }
 
-/* The interface is gone (its adapter was pulled out): with `auto`, the next one that is there. */
-static void interface_gone(void)
+/* The interface is gone (its adapter was pulled out), with `auto`: auto_interface() looks for one that is there. */
+static void interface_gone(uint64_t now)
 {
-    static net_if l[MAX_IFS];
-    char name[80];
-    fprintf(stderr, "eta-send: %s is gone; looking for another network interface\n", cfg.iface);
-    for (int k = 0; !stop; k++) {
-        if (!wired_first(l, net_list(l, MAX_IFS), k, name)) { k = -1; Sleep(1000); continue; }
-        if (use_interface(name, mono())) return;
-    }
-    quit(0, "stopped");
+    snprintf(s.last_error, sizeof s.last_error, "the network interface %.50s is gone", cfg.iface);
+    fprintf(stderr, "eta-send: %s; looking for another\n", s.last_error);
+    stop_group(now, false);
+    for (int i = 0; i < ng; i++) go(&g[i], DISCOVERING);
+    net_tx_close(&s.net);
+    s.if_next = now;
 }
 
 /* Kept with the --iface it was chosen under: setting ETA up again for another one counts more, but not for `auto`. */
@@ -3168,13 +3175,13 @@ int main(int argc, char **argv)
         if (songs) songs_send(now); else
 #endif
         if (s.streaming) send_cycle(now);
-        int r;
+        int r = 0;
         net_addr src;
-        while ((r = net_tx_recv(&s.net, rbuf, sizeof rbuf, &src)) > 0) on_packet(rbuf, r, &src, now);
+        while (s.net.fd >= 0 && (r = net_tx_recv(&s.net, rbuf, sizeof rbuf, &src)) > 0) on_packet(rbuf, r, &src, now);
         if (r < 0) {   /* e.g. the adapter was unplugged (ENXIO on macOS, ENETDOWN on Linux) */
             fprintf(stderr, "eta-send: receive failed: %s\n", strerror(-r));
 #if HAVE_DRV
-            if (s.if_auto) { interface_gone(); deadline = mono(); continue; }
+            if (s.if_auto) interface_gone(now); else
 #endif
             quit(1, "network interface gone; restart with --iface <current interface>");
         }

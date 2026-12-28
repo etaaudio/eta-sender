@@ -207,9 +207,10 @@ static void receiver(void)
 static char ifname[80] = "eth0";
 static struct { const char *name; bool wifi, link, usual; } ifs[3] = { { "eth0", false, true, false }, { "eth1", false, false, false }, { "wlan0", true, true, false } };
 static bool open_fails;
+static const char *pulled = "";   /* its adapter is out */
 int net_raw_open(net_tx *n, const char *i)
 {
-    if (open_fails) return -1;
+    if (open_fails || !strcmp(i, pulled)) return -1;
     n->kind = NET_RAW;
     n->mtu = n->max_packet = 1500;
     n->fd = i[0] == 'w' ? 102 : i[3] == '1' ? 101 : 100;
@@ -224,6 +225,7 @@ static bool at_it(const net_tx *n) { return !strcmp(if_of(n), R.there) || (R.too
 int net_raw_send(net_tx *n, const uint8_t d[6], const void *b, size_t len) { (void)d; if (at_it(n)) { via = n->fd; arrives(b, len); } return 0; }
 int net_raw_recv(net_tx *n, uint8_t *b, size_t c, uint8_t m[6])
 {
+    if (!strcmp(if_of(n), pulled)) return -ENETDOWN;
     if (!at_it(n)) return 0;
     for (int i = 0; i < nnet; i++) {
         if (net[i].at > T || net[i].via != n->fd) continue;
@@ -245,7 +247,7 @@ int net_list(net_if *o, int cap)
 {
     assert(cap >= 3);
     memset(o, 0, 3 * sizeof *o);
-    for (int i = 0; i < 3; i++) { strcpy(o[i].name, ifs[i].name); o[i].wifi = ifs[i].wifi; o[i].link = ifs[i].link; o[i].usual = ifs[i].usual; }
+    for (int i = 0; i < 3; i++) { strcpy(o[i].name, ifs[i].name); o[i].wifi = ifs[i].wifi; o[i].link = ifs[i].link && strcmp(ifs[i].name, pulled); o[i].usual = ifs[i].usual; }
     return 3;
 }
 int drv_open(void) { return 0; }
@@ -292,7 +294,9 @@ static void run(double sec)
         if (songs_streaming()) { if (!(k & 1) || !was) songs_send(T); }
         else if (s.streaming) send_cycle(T);
         was = songs_streaming();
-        while ((n = net_tx_recv(&s.net, b, sizeof b, &a)) > 0) on_packet(b, n, &a, T);
+        n = 0;
+        while (s.net.fd >= 0 && (n = net_tx_recv(&s.net, b, sizeof b, &a)) > 0) on_packet(b, n, &a, T);
+        if (n < 0) interface_gone(T);
         timers(T);
         receiver();
         for (int w = 0; w < 1000 && loading(); w++) usleep(1000);   /* the loader is a real thread: this clock waits for it */
@@ -619,6 +623,19 @@ int main(void)
     strcpy(if_req, "wlan0"); run(2);
     open_fails = true; strcpy(if_req, "eth0"); run(1);
     must(!strcmp(cfg.iface, "wlan0") && says("can't use the network interface eth0") && answers(&g[0]), "one that can't be opened changes nothing");
+
+    open_fails = false; R.there = "eth0"; R.too = NULL; ifs[2].link = false;
+    strcpy(if_req, "auto"); run(20); play(1, -1); run(3);
+    must(!strcmp(cfg.iface, "eth0") && R.streaming, "music plays over the only one there is");
+    pulled = "eth0"; run(2);
+    must(says("\"state\":\"DISCOVERING\"") && says("the network interface eth0 is gone") && says("\"interface_mode\":\"auto\""), "its adapter is pulled: the status says so");
+    strcpy(if_req, "eth0"); mode_req = MODE_PRIORITY; run(1);
+    must(says("can't use the network interface eth0") && says("\"interface_mode\":\"auto\"") && s.mode == MODE_PRIORITY, "and commands still work");
+    pulled = ""; run(3);
+    must(!strcmp(cfg.iface, "eth0") && R.streaming && !says("last_error") && says("\"state\":\"STREAMING\""), "it is back: the music goes on");
+    pulled = "eth0"; run(1); ifs[2].link = true; R.there = "wlan0"; run(4);
+    must(!strcmp(cfg.iface, "wlan0") && R.streaming, "or another one is there: it goes on over that");
+    pulled = ""; mode_req = MODE_NORMAL; cmd("play stop"); run(1);
 
     puts("DSD, and a DAC that takes none: made into PCM");
     dsf(3, 3072000, 188); dsf(4, 3072000, 188);   /* 2 s each */
