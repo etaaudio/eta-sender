@@ -264,6 +264,22 @@ static void joined(void)
     forget();
 }
 
+/* ---- SPEC 11.7: the user's cycle, while ETA's defaults are tried ---- */
+static void trial(void)
+{
+    for (int how = 0; how < 3; how++) {
+        begin(how == 2 ? "when the user makes a group" : how ? "when the user chooses another" : "ETA's defaults are being tried when another receiver takes over: the user's cycle is back", "");
+        settings(2000); R[OLD].how = NEVER; music = true;
+        for (int k = 0; k < 300 && cycle_now() == 2000; k++) run(.1);
+        assert(cycle_now() == 500);
+        if (!how) { off(OLD); run(12); }
+        R[D].on = true;
+        if (how) { R[OLD].how = WORKS; run(2); choose(how == 1 ? KITCHEN : BETA "," KITCHEN); }
+        run(20); assert(R[D].playing && R[D].cycle == 2000 && cycle_now() == 2000 && (how < 2 || (R[OLD].playing && R[OLD].cycle == 2000)));
+        forget();
+    }
+}
+
 /* ---- SPEC 11.6: chosen by name, and never heard of ---- */
 static void never_heard(void)
 {
@@ -328,6 +344,7 @@ int main(void)
     refusals();
     taken();
     joined();
+    trial();
     never_heard();
 
     begin("--receivers: never", "");

@@ -163,6 +163,14 @@ static inline void try_failed(try_set *t)
     else if (t->st == TRY_ON) t->st = TRY_UNDO;
 }
 
+/* Another receiver, or a group: the trial starts anew (watch) or is over. Defaults still being tried were
+ * the last one's: the user's own cycle comes back. The buffer is the receiver's. */
+static inline void try_anew(try_set *t, bool watch, uint32_t *cycle_us)
+{
+    if (t->st == TRY_ON || t->st == TRY_UNDO) *cycle_us = t->cycle_us;
+    t->st = watch ? TRY_WATCH : TRY_OFF;
+}
+
 /* The receiver is reached another way than last time (was: 0 cable, 1 Wi-Fi, -1 not known): ETA's defaults follow, true if
  * they change. Any other settings are the user's own and stay. 50 ms is what a new receiver starts with. */
 static inline bool path_step(int *was, bool wifi, uint32_t *cycle_us, uint32_t *buffer_us, uint32_t min_us)

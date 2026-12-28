@@ -1039,7 +1039,7 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
         m->peer = *src;
         m->paired = true;
         m->have_peer_id = false;
-        s.trial.st = ng == 1 ? TRY_WATCH : TRY_OFF;
+        try_anew(&s.trial, ng == 1, &cfg.cycle_us);
         if (s.on_wifi == 1) s.on_wifi = -1;   /* a new receiver: it needs the sizes for Wi-Fi too */
         if (has_id) eta_devid_hex(t->v[ETA_TAG_DEVICE_ID], hex);
         fprintf(stderr, "eta-send: paired with %s \"%.*s\", device %s\n", net_addr_str(src, a, sizeof a),
@@ -1552,7 +1552,7 @@ static bool switch_receiver(uint64_t now)
 #if HAVE_DRV
     songs_end(SONGS_LAST);
 #endif
-    s.trial.st = TRY_WATCH;
+    try_anew(&s.trial, true, &cfg.cycle_us);
     if (s.on_wifi == 1) s.on_wifi = -1;
     ng = 1;
     memset(m, 0, sizeof *m);
@@ -2056,6 +2056,7 @@ static int set_group(const char *list, uint64_t now)
         if (old[j].sel[0] != 1 && old[j].st == CLOSING) send_close(&old[j], now);   /* leaving: one more CLOSE, then forgotten */
     ng = k;
     s.leader = -1;
+    if (ng > 1) try_anew(&s.trial, false, &cfg.cycle_us);   /* SPEC 11.7: not in a group, whose streams have one cycle */
     group_caps();
     fprintf(stderr, "eta-send: %s", ng > 1 ? "group:" : "one receiver");
     for (int i = 0; i < ng && ng > 1; i++) fprintf(stderr, "%s %s", i ? "," : "", g[i].sel);
