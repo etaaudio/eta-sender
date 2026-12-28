@@ -162,6 +162,10 @@ int main(void)
     music = true; run(5); R[D].on = true; R[D].off = 3000000; WAIT(R[D].playing); run(2); music = false; run(12);
     R[D].off = 0; R[D].knows = false; music = true; WAIT(R[D].playing); run(.1); R[D].knows = true; run(20); assert(R[D].playing && R[OLD].playing && chosen() == 2);   /* its first report comes a moment after the stream began */
 
+    begin("two that can't play this rate: said once for each", "");
+    R[C].only = R[D].only = 44100; R[C].on = R[D].on = true; music = true;
+    run(15); SAYS("can't play 48 kHz"); { uint64_t at = c.notice_at; run(60); assert(!R[C].opens && !R[D].opens && c.notice_at == at); }
+
     begin("a new receiver is put in a group before it has played 5 s by itself: a third still joins", "");
     R[D].on = true; run(2); assert(c.trial.st == TRY_WATCH); choose(BETA "," KITCHEN); music = true; run(10); assert(R[D].playing && R[OLD].playing);
     R[C].on = true; run(20); assert(R[C].playing && chosen() == 3 && R[OLD].opens == 1);

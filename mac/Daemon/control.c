@@ -85,7 +85,7 @@ static struct {
     uint64_t lost_at;                 /* SPEC 11.5: since when; 0 while it answers */
     known_rx known;                   /* the receivers played to */
     known_rx out, failed;             /* SPEC 11.8, not joined again until chosen: taken out by hand (kept); fell out of sync (until a restart) */
-    uint8_t cant[ETA_DEVID_LEN];      /* told last: this one didn't join, at this rate; 1: the playing one can't be followed */
+    known_rx cant;                    /* told already: these didn't join, at this rate; 1: the playing one can't be followed */
     uint32_t cant_rate;
     bool any;                         /* the user chose no receiver: one joined by itself, and g[0].sel only says which is the first */
     char switched_from[64];           /* SPEC 11.5: the receiver this one took the place of, for the apps */
@@ -2021,12 +2021,13 @@ static void grow(uint64_t now)
     eta_clock_underrun(&c.clk);   /* it waits until the level is there */
 }
 
-/* Why this receiver didn't join: once. */
+/* Why this receiver didn't join: once for each. */
 static void say_cant(const peer_seen *e, uint32_t rate, const char *text, uint64_t now)
 {
-    if (c.cant_rate == rate && !memcmp(c.cant, e->devid, ETA_DEVID_LEN)) return;
+    if (c.cant_rate != rate) c.cant.n = 0;
     c.cant_rate = rate;
-    memcpy(c.cant, e->devid, ETA_DEVID_LEN);
+    if (known_find(&c.cant, e->devid) >= 0) return;
+    known_use(&c.cant, e->devid, true, NULL);
     say(now, text);
 }
 
