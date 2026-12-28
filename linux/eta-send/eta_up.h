@@ -85,7 +85,11 @@ static inline void eta_up_at(eta_up *u, uint64_t frame, eta_up_source *more, voi
     u->phase = (uint32_t)(frame % u->times);
 }
 /* So many frames of the songs read are still in here. */
-static inline uint32_t eta_up_rest(const eta_up *u) { return (u->have - u->none - u->taps / 2) * u->times - u->phase; }
+static inline uint32_t eta_up_rest(const eta_up *u)   /* 0 also after a seek behind the end: a file that was cut off has less than it says */
+{
+    int64_t n = ((int64_t)u->have - u->none - u->taps / 2) * u->times - u->phase;
+    return n > 0 ? (uint32_t)n : 0;
+}
 /* Up to n frames. Fewer: the song has ended, and its last 2 ms are still here, for what comes next has to be known for them. Then either the next song goes on with
  * `more` (without a gap, as if it were one), or `last` brings them out, with silence behind. */
 static inline uint32_t eta_up_read(eta_up *u, eta_up_source *more, void *with, uint8_t *out, uint32_t n, bool last)
