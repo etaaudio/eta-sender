@@ -281,8 +281,8 @@ static void on_reply(xpc_object_t r)
     finish_attach(s, size);
 }
 
-/* ponytail: no peer code-signing requirement yet; M0(g) supplies the Core Audio
- * host identifier etad checks for. Until then any local process can attach. */
+/* etad lets only root and _coreaudiod attach (on_plugin in etad_main.c).
+ * ponytail: it goes by user, not by code signature; add that check if the user isn't enough. */
 static void try_attach(void)
 {
     if (g.conn) {
