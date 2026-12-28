@@ -1654,7 +1654,7 @@ static void mstatus(member *m, const eta_tlv_index *t, uint16_t epoch, uint64_t 
     m->running = t->v[ETA_TAG_OUTPUT_RUNNING][0];
     m->status_armed = true;
     m->last_status = now;
-    if (mnew_epoch(m, epoch) && m->st != DISCOVERING && m->st != CLOSING) {   /* re-learn its DAC from CAPS */
+    if (mnew_epoch(m, epoch) && m->st != DISCOVERING) {   /* re-learn its DAC from CAPS */
         if (m->st == STREAMING) mleave(m, now, DISCOVERING);
         else mgo(m, DISCOVERING);
         send_mhello(m);

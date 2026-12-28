@@ -190,6 +190,10 @@ int main(void)
     R[D].on = true; run(2); choose(BETA "," KITCHEN); music = true; run(10); assert(R[OLD].playing && R[D].playing);
     R[OLD].playing = false; R[OLD].epoch = 0x55; WAIT(c.st == PROBING); choose(KITCHEN); run(60); assert(!R[OLD].playing && R[D].playing && R[D].opens == 1 && chosen() == 1);
 
+    begin("one of the group restarts while its stream closes: what it can do is asked again", "");
+    R[D].on = true; run(2); choose(BETA "," KITCHEN); music = true; run(10); assert(R[D].playing);
+    music = false; T += 10 * MS; tick(); T += 100 * MS; tick(); assert(g[1].st == CLOSING); R[D].epoch = 0x55; R[D].buffer = 80000; run(2); assert(g[1].buffer_us == 80000);
+
     begin("only the cable is chosen while one of the group plays over Wi-Fi: that one stops", "");
     set_wifi(true); R[D].on = true; run(2); choose(BETA "," KITCHEN); music = true; run(10); assert(R[OLD].playing && R[D].playing);
     assert(!control_set_interface("en3", &e) && !R[D].playing);
