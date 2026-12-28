@@ -1,6 +1,16 @@
 /* A pause in ETA Player (`eta play`): the music fades out instead of stopping dead, and goes on after a resume where it was
  * heard last. The real player and sender code, a sine in a WAV file, about 10 s. make -C mac test-etad
  * SPDX-License-Identifier: MIT */
+#include "../mac/Daemon/etad.h"
+static int at_start;   /* times the first song was shown at its start while the player looked up a place in it */
+static int look_seek(dec *d, uint64_t f)
+{
+    play_status z;
+    play_info(&z);
+    at_start += z.active && !z.index && z.position_s < 1;
+    return dec_seek(d, f);
+}
+#define dec_seek look_seek
 #include "../mac/Daemon/source_test.c"
 #include <assert.h>
 #include <fcntl.h>
@@ -11,7 +21,8 @@ static float heard[RATE_ * 4];
 static _Atomic uint32_t n_heard;
 static uint32_t epoch;
 int control_dsd_way(uint32_t w, uint32_t *p, uint32_t *r, bool *d) { (void)w; (void)p; (void)r; (void)d; return DSD_NATIVE; }
-bool control_takes(uint32_t p, uint32_t r) { (void)p; (void)r; return true; }
+static int refuse;   /* so many times: another DAC now */
+bool control_takes(uint32_t p, uint32_t r) { (void)p; (void)r; return !(refuse && refuse--); }
 void control_skips(uint32_t r, uint32_t d) { (void)r; (void)d; }
 void control_wake(void) {}
 static int woken;   /* times play was pressed: control.c ends standby then */
@@ -177,6 +188,33 @@ int main(void)
     for (int i = 0; i < 500 && play_active(); i++) usleep(1000);
     assert(!play_active());
     puts("ok   Next or Previous pressed several times: as many songs on or back");
+    /* Paused just before the first of two songs ends, when the second is being read already: the place shown stays where it was
+     * heard, and doesn't go by the start of the song. The same when it goes on with another DAC, which opens the song anew */
+    static play_req two = { .file = true, .n = 2, .name = { "1", "2" } };
+    for (int i = 0; i < 2; i++) two.fd[i] = dup(fileno(f));
+    assert(!play_start(&two, &err));
+    atomic_store(&n_heard, 0);
+    with_control(100);
+    play_seek(39.7);
+    for (int i = 0; i < 2000 && P.idx != 1; i++) with_control(1);
+    assert(P.idx == 1);
+    at_start = 0;
+    play_pause();
+    for (int i = 0; i < 500 && !play_paused(); i++) with_control(1);
+    play_info(&st);
+    if (at_start || (!st.index && (st.position_s < 39.7 || st.position_s > 40))) { printf("FAIL paused at the end of a song: %d times at its start, then %.3f s\n", at_start, st.position_s); return 1; }
+    double was = st.position_s;
+    int song = st.index;
+    refuse = 1;
+    play_resume();
+    for (int i = 0; i < 500 && refuse; i++) with_control(1);
+    with_control(10);
+    play_info(&st);
+    if (at_start || refuse || (song == st.index && st.position_s < was)) { printf("FAIL on with another DAC: %d times at the song's start, %.3f s after %.3f s\n", at_start, st.position_s, was); return 1; }
+    play_stop();
+    for (int i = 0; i < 500 && play_active(); i++) usleep(1000);
+    assert(!play_active());
+    puts("ok   the place shown stays when a song is opened again");
     fclose(f);
     puts("ok   ETA Player's pause fades out, and the song goes on where it stopped");
     return 0;

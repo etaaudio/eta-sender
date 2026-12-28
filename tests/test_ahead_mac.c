@@ -317,6 +317,23 @@ static void buttons(void)   /* pause and go on at random moments; then next, bac
     end();
     UNTIL(!r.open, 500);
 }
+static void slow_next(void)   /* the song that was chosen takes long to open: what was heard last stays shown, not one that is only stored */
+{
+    static play_req q;
+    const char *err;
+    int e[2];
+    assert(!pipe(e));
+    q = (play_req){ .file = true, .n = 3, .start = 1, .fd = { e[0], file(1, HZ, HZ * 4), file(2, HZ, HZ * 2) }, .name = { "slow", "heard", "stored" } };
+    assert(!play_start(&q, &err));
+    UNTIL(begun(), 1000);
+    ms(1500); double was = info().position_s; play_skip(-1); ms(200);
+    play_status o = info();
+    assert(was > 0.2 && o.index == 1 && !strcmp(o.name, "heard") && o.duration_s == 4 && o.position_s >= was && o.position_s < was + 0.5);
+    assert(write(e[1], (uint8_t[16]){ "ETALIVE1\x00\x77\x01\0\x18\1" }, 16) == 16);   /* there it is */
+    UNTIL(!info().index, 1000);
+    end();
+    close(e[1]);
+}
 static void away_pause(void)   /* pause without a network: it plays on, and stops when it hears of it */
 {
     uint32_t len[1] = { HZ * 9 };
@@ -558,7 +575,7 @@ static void other_dac_live(void) { cannot = true; other_dac(); }
 
 static const struct { const char *name; void (*f)(void); } scene[] = {
     { "three songs, 5% lost", songs }, { "breaks shorter than what is stored", break_ }, { "a break that is longer", dry }, { "the end during a break", ended },
-    { "pause, next, back, jump", buttons }, { "a pause during a break", away_pause }, { "the receiver restarts", restart }, { "another sender takes it", taken },
+    { "pause, next, back, jump", buttons }, { "the next one takes long to open", slow_next }, { "a pause during a break", away_pause }, { "the receiver restarts", restart }, { "another sender takes it", taken },
     { "unpaired", unpaired }, { "standby, and play pressed", standby },
     { "songs in other formats", formats }, { "a song larger than the memory", small }, { "switched off and on; an older receiver", setting }, { "28 skips, not sent ahead", skips },
     { "DSD to a DAC without it", no_dsd }, { "another DAC, without DSD", other_dac }, { "the same, not sent ahead", other_dac_live },
