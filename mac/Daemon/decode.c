@@ -96,14 +96,15 @@ static dec *live_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, 
     uint8_t h[LIVE_HEAD];
     size_t got = 0;
     dec *d = NULL;
-    bool there = false;
+    bool there = false;   /* the sender has opened its end, or never will */
     struct stat st;
     fcntl(fd, F_SETFL, O_NONBLOCK);
     for (int i = 0; got < sizeof h && i < 500 && !(quit && quit()); i++) {   /* 5 s at most: the sender may have to open its end first */
+        there |= !fstat(fd, &st) && !st.st_nlink;   /* no name to open it by. Asked before the read: ETA Player removes the name once it has opened it */
         ssize_t k = read(fd, h + got, sizeof h - got);
         if (k > 0) got += (size_t)k;
         there |= k > 0 || (k < 0 && errno == EAGAIN);
-        if (!k && (there || (!fstat(fd, &st) && !st.st_nlink))) break;   /* it has closed its end, or can't come any more: the pipe has no name */
+        if (!k && there) break;   /* it has closed its end */
         if (k <= 0) usleep(10000);
     }
     uint32_t r = got < sizeof h ? 0 : (uint32_t)h[8] | (uint32_t)h[9] << 8 | (uint32_t)h[10] << 16 | (uint32_t)h[11] << 24;
