@@ -19,7 +19,7 @@ static bool music_plays(void) { return music && !quiet; }
 #endif
 static char pending[600];   /* what an app asked with `group` */
 
-int net_raw_open(net_tx *n, const char *i) { (void)n; (void)i; return -1; }
+int net_raw_open(net_tx *n, const char *i) { (void)i; n->mtu = n->max_packet = 1500; return 0; }
 int net_raw_send(net_tx *n, const uint8_t d[6], const void *b, size_t len) { (void)n; (void)len; rig_send(0, d, b); return 0; }
 int net_raw_recv(net_tx *n, uint8_t *b, size_t c, uint8_t m[6]) { (void)n; (void)b; (void)c; (void)m; return 0; }
 int net_udp_open(net_tx *n, const char *i) { (void)n; (void)i; return -1; }
@@ -252,6 +252,10 @@ static void joined(void)
     while (!R[D].playing) run(.1);
     run(4); assert(R[D].playing && ng == 2); run(3); assert(!R[D].playing && ng == 1);
     forget();
+
+    begin("another computer has just stopped using one, and ours goes on over another network: it isn't taken for a minute still", "");
+    forget(); music = true; run(5); R[D].on = R[D].busy = true; run(12); assert(ng == 1); R[D].busy = false; run(6);
+    use_interface("test1", T); run(40); assert(R[OLD].playing && ng == 1 && !R[D].opens); run(30); assert(ng == 2 && R[D].playing);
 
     for (int gone = 0; gone < 2; gone++) {
         begin(gone ? "the same with that one in the group still" : "nobody chose a receiver, one had joined by itself and is off again; unpaired: the first that answers is ours", "");

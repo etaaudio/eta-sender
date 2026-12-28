@@ -2435,7 +2435,7 @@ static bool use_interface(const char *name, uint64_t now)
         if (!g[i].have_peer_id) g[i].paired = false;
         go(&g[i], DISCOVERING);
     }
-    s.nseen = 0;   /* their addresses are the old one's */
+    for (int i = 0; i < s.nseen; i++) s.seen[i].at = 0;   /* their addresses are the old one's; busy_at still counts */
     s.next_hello = s.if_heard = now;
     s.lost_rounds = 0, s.lost_at = 0;
     status_interface(s.if_auto ? "auto" : used, used);
