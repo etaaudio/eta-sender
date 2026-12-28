@@ -162,6 +162,22 @@ int main(void)
     size_t size;
     assert(stopping() && !ram_load(fileno(f), &size, stopping));   /* loading ends with a stop */
     puts("ok   the song that was chosen plays, and Stop is at once");
+    /* the next song is read slowly while music plays, and at full speed once it is due */
+    FILE *big = tmpfile();
+    assert(big && !ftruncate(fileno(big), 20 << 20));
+    atomic_store(&P.stop, false); atomic_store(&pre.quit, false);
+    for (int calm = 1; calm >= 0; calm--) {
+        atomic_store(&pre.calm, calm);
+        uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        uint8_t *ram = ram_load(fileno(big), &size, pre_quit);
+        uint64_t took = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
+        assert(ram && size == 20 << 20 && (calm ? took > 900000000ull : took < 900000000ull));
+        free(ram);
+    }
+    atomic_store(&pre.calm, true); atomic_store(&pre.quit, true);
+    assert(!ram_load(fileno(big), &size, pre_quit));
+    fclose(big);
+    puts("ok   the next song leaves the network to the music");
     fclose(f);
     puts("ok   ETA Player's pause fades out, and the song goes on where it stopped");
     return 0;

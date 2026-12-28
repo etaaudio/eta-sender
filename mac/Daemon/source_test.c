@@ -53,10 +53,15 @@ static struct {
 
 /* The next track's file, read into RAM in the background while this one plays, so a gapless
  * change never waits on the disk. */
-static struct { pthread_t t; bool running; _Atomic bool quit; int i; uint8_t *ram; size_t size; } pre;
+static struct { pthread_t t; bool running; _Atomic bool quit, calm; int i; uint8_t *ram; size_t size; } pre;
 
 static bool stopping(void) { return atomic_load(&P.stop); }
-static bool pre_quit(void) { return atomic_load(&pre.quit) || stopping(); }
+/* Before every megabyte. calm: music plays meanwhile, and a DSD256 song at full speed would take the network from it: 20 MB/s, 7 times what DSD256 needs */
+static bool pre_quit(void)
+{
+    for (int ms = 0; ms < 50 && atomic_load(&pre.calm) && !atomic_load(&pre.quit) && !stopping(); ms += 10) usleep(10000);
+    return atomic_load(&pre.quit) || stopping();
+}
 
 static void *pre_main(void *arg)
 {
@@ -72,6 +77,7 @@ static uint8_t *pre_take(int i, size_t *size)
 {
     if (!pre.running) return NULL;
     if (pre.i != i) atomic_store(&pre.quit, true);
+    atomic_store(&pre.calm, false);   /* it is due */
     pthread_join(pre.t, NULL);
     pre.running = false;
     if (pre.i == i && pre.ram) { *size = pre.size; return pre.ram; }
@@ -85,6 +91,7 @@ static void pre_start(int i)
     pre.i = i;
     pre.ram = NULL;
     atomic_store(&pre.quit, false);
+    atomic_store(&pre.calm, true);
     pre.running = !pthread_create(&pre.t, NULL, pre_main, NULL);
 }
 
