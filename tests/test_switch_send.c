@@ -33,6 +33,7 @@ eta_shape *drv_shape;
 void drv_read(eta_format w, uint8_t *o, uint32_t f, uint32_t owed) { (void)owed; memset(o, music, (size_t)f * eta_bytes_per_frame(w)); }
 void drv_set_ppb(int64_t p) { (void)p; }
 drv_stats drv_get_stats(void) { return (drv_stats){ 0 }; }
+volatile bool eta_dec_queue = true;
 void player_init(void) {}
 static bool song;   /* the file player has one going */
 bool player_want(eta_phys *p, uint32_t *r) { *p = ETA_PHYS_S16; *r = 48000; return song; }

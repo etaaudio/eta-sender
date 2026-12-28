@@ -39,7 +39,7 @@ static void check(const char *path, const uint8_t *want, uint32_t bits, uint32_t
     uint32_t phys, r;
     uint64_t frames;
     const char *err;
-    dec *d = dec_open(open(path, O_RDONLY), &phys, &r, &frames, &err);
+    dec *d = dec_open(open(path, O_RDONLY), &phys, &r, &frames, &err, NULL);
     if (!d) { printf("FAIL %s: %s\n", what, err); exit(1); }
     assert(r == rate && frames == FRAMES);
     assert(phys == (bits == 16 ? ETA_SHM_PHYS_S16 : ETA_SHM_PHYS_S24_3));
@@ -67,7 +67,7 @@ static void live(void)
     uint32_t x = 1;
     for (int i = 0; i < N * 4; i++) { x = x * 1664525 + 1013904223; pcm[i] = (uint8_t)(x >> 24) | 1; }
     assert(!pipe(p) && write(p[1], head, 16) == 16);
-    dec *d = dec_open(p[0], &ph, &rate, &frames, &e);
+    dec *d = dec_open(p[0], &ph, &rate, &frames, &e, NULL);
     assert(d && ph == ETA_SHM_PHYS_S16 && rate == 8000 && !frames && dec_exact(d) && dec_live(d) && dec_seek(d, 10) == -1);
     size_t at = 0;
     for (size_t in = 0; in < sizeof pcm;) {   /* odd pieces, and read in others */
@@ -86,7 +86,7 @@ static void live(void)
     close(p[1]);
     assert(dec_read(d, b, 100) == 10 && !memcmp(b, pcm, 40) && dec_read(d, b, 100) == 0);
     dec_close(d);
-    assert(!pipe(p) && write(p[1], pcm, 16) == 16 && !dec_open(p[0], &ph, &rate, &frames, &e) && e);
+    assert(!pipe(p) && write(p[1], pcm, 16) == 16 && !dec_open(p[0], &ph, &rate, &frames, &e, NULL) && e);
     close(p[1]);
     printf("ok   live sound through a pipe: every sample, silence in a gap, and its end\n");
 }
@@ -128,7 +128,7 @@ int main(void)
                 uint32_t ph, rr;
                 uint64_t n;
                 const char *e;
-                dec *d = dec_open(open(out, O_RDONLY), &ph, &rr, &n, &e);
+                dec *d = dec_open(open(out, O_RDONLY), &ph, &rr, &n, &e, NULL);
                 if (!d) { printf("FAIL %s: %s\n", kinds[k], e); exit(1); }
                 uint64_t want_n = (uint64_t)(0.5 * fs[j] / 32);
                 assert(ph == ETA_SHM_PHYS_DSD32 && rr == fs[j] / 32 && n == want_n);
@@ -175,7 +175,7 @@ int main(void)
         uint32_t ph, rr, b = more[k].phys == ETA_SHM_PHYS_S16 ? 2 : 3;
         uint64_t n;
         const char *e;
-        dec *d = dec_open(open(f, O_RDONLY), &ph, &rr, &n, &e);
+        dec *d = dec_open(open(f, O_RDONLY), &ph, &rr, &n, &e, NULL);
         if (!d) { printf("FAIL %s: %s\n", more[k].what, e); exit(1); }
         assert(ph == more[k].phys && rr == 44100 && dec_exact(d) == more[k].exact && n >= FRAMES && n < FRAMES + 3000);
         uint8_t *g = calloc(FRAMES, 2 * b);

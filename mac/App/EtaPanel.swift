@@ -383,6 +383,11 @@ struct EtaPanel: View {
 
     @ViewBuilder func expertRows(_ paired: Bool) -> some View {
         expert(paired)
+        if let queue = p.status["album_queue"] as? Bool {
+            Toggle(isOn: Binding(get: { queue }, set: { p.run("play album-queue \($0 ? "on" : "off")") })) {
+                SettingLabel(name: "Album Queue", icon: "square.stack.3d.down.right.fill", about: "Long DSD songs that don't fit in this computer's memory load while they play.")
+            }
+        }
         Toggle(isOn: Binding(get: { p.status["auto_switch"] as? Bool ?? true }, set: { p.run("autoswitch \($0 ? "on" : "off")") })) {
             SettingLabel(name: "Switch receivers automatically", icon: "arrow.triangle.swap", about: "If this one stops responding. The other amplifier may be louder.")
         }

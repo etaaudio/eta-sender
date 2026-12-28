@@ -22,6 +22,7 @@ const disc_rec *dnssd_table(void) { return none; }
 bool eui64_mac(const struct in6_addr *a, uint8_t m[6]) { (void)a; (void)m; return false; }
 void stream_publish(const stream_params *p) { atomic_store(&W.started_epoch, p->epoch); }
 static bool music, stopped;
+volatile bool eta_dec_queue = true;
 bool play_active(void) { return music; }
 bool play_ready(void) { return music; }
 bool play_paused(void) { return false; }

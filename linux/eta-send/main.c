@@ -53,6 +53,7 @@ void net_win_list_interfaces(void);
  * (was there sound in the last drv_read?) and host_state_dir(). */
 #if defined(_WIN32) || defined(__linux__) || defined(ETA_SEND_HOST)
 #define HAVE_DRV 1
+#include "eta_decode.h"
 #include "player.h"   /* the file player and the status socket: Linux and Windows */
 #include "status.h"
 #include "songs.h"
@@ -1754,9 +1755,9 @@ static void publish_status(uint64_t now)
         s.playing ? strstr(pl, "\"bit_perfect\":false") ? "false" : "true" : cfg.driver && df.known && df.phys != ETA_PHYS_F32 && !s.fmt_wait && !fed ? "true" : "false",   /* false: DSD made into PCM */
         s.playing ? "ETA player" : cfg.driver ? (df.running ? HOST " (ETA driver)" : "idle (ETA driver)") : cfg.loopback ? "loopback capture" : cfg.file ? "file" : "test signal");
     n += snprintf(st + n, sizeof st - (size_t)n,
-        "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"dsd\":\"%s\",\"dither\":\"%s\",\"crossfeed\":\"%s\",\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"usb_block_ms\":%g,\"usb_block_auto\":%s,\"usb_block_max_ms\":%g,"
+        "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"dsd\":\"%s\",\"dither\":\"%s\",\"crossfeed\":\"%s\",\"album_queue\":%s,\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"usb_block_ms\":%g,\"usb_block_auto\":%s,\"usb_block_max_ms\":%g,"
         "\"gaps\":%u,\"late_cycles\":%llu,\"underruns\":%u,\"packets\":%llu,\"overwrites\":0,\"late_io\":0,\"dropped\":%llu,",
-        cfg.cycle_us, cfg.cycle_set, dsd_names[cfg.dsd], dither_names[cfg.dither], cfg.feed[0] ? cfg.feed : "off", streaming ? jstr(fmt_name((uint8_t)cfg.fmt), a, sizeof a) : "null", m->max_packet, streaming ? m->ppc : 0, m->gen,
+        cfg.cycle_us, cfg.cycle_set, dsd_names[cfg.dsd], dither_names[cfg.dither], cfg.feed[0] ? cfg.feed : "off", eta_dec_queue ? "true" : "false", streaming ? jstr(fmt_name((uint8_t)cfg.fmt), a, sizeof a) : "null", m->max_packet, streaming ? m->ppc : 0, m->gen,
         s.clk.ppb / 1000.0, streaming && !s.songs.on ? eta_clock_level_ms(&s.clk) : 0.0, group_buffer_us() / 1000.0, group_min_us() / 1000.0, g[0].block_us / 1000.0, g[0].block_auto ? "true" : "false", g[0].block_most / 1000.0, m->counters[0], (unsigned long long)s.late_cycles,
         m->counters[3], (unsigned long long)s.packets, (unsigned long long)s.dropped);
     const char *why = songs_not();
@@ -2673,6 +2674,13 @@ static void timers(uint64_t now)
     if (block >= 0) rx_set_block((uint32_t)block);
     int dsd = status_take_dsd();
     if (dsd >= 0) set_dsd(dsd);
+    static bool queue = true;
+    if (queue != eta_dec_queue) {   /* the player has taken `play album-queue` */
+        queue = !queue;
+        FILE *f = fopen(state_path("album_queue"), "w");
+        if (f) { fprintf(f, "%s\n", queue ? "on" : "off"); fclose(f); }
+        fprintf(stderr, "eta-send: album queue %s\n", queue ? "on" : "off");
+    }
 #ifndef ETA_SEND_HOST
     int di = status_take_dither();
     if (di >= 0) {
@@ -2994,6 +3002,8 @@ int main(int argc, char **argv)
     char hm[8] = "";
     if (hf && fscanf(hf, "%7s", hm) == 1) s.ahead = !strcmp(hm, "on");
     if (hf) fclose(hf);
+    hm[0] = 0;
+    if ((hf = fopen(state_path("album_queue"), "r"))) { if (fscanf(hf, "%7s", hm) == 1) eta_dec_queue = strcmp(hm, "off"); fclose(hf); }
     if (!cfg.cycle_set) {   /* the cycle eta-tui or the ETA tab chose last time; --cycle overrides it */
         FILE *f = fopen(state_path("cycle_us"), "r");
         unsigned us = 0;

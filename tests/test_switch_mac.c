@@ -26,6 +26,7 @@ const disc_rec *dnssd_table(void) { return none; }
 bool eui64_mac(const struct in6_addr *a, uint8_t m[6]) { (void)a; (void)m; return false; }
 static bool silent;   /* the sender was told to send silence */
 void stream_publish(const stream_params *p) { silent = p->hold; atomic_store(&W.started_epoch, p->epoch); lead_ns = p->rate ? p->lead * 1e9 / p->rate : 0; }
+volatile bool eta_dec_queue = true;
 bool play_active(void) { return music; }
 bool play_ready(void) { return music; }
 bool play_paused(void) { return false; }
