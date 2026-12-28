@@ -454,7 +454,12 @@ int main(void)
     song = true; run(3); assert(s.playing && R[OLD].playing);
     mode_asked = MODE_STANDBY; run(3); assert(s.mode == MODE_STANDBY && !R[OLD].playing);
     song = false; run(1); song = true; run(3); assert(s.mode == MODE_STANDBY && !R[OLD].playing);   /* it had only to be loaded, or the user moved in it */
-    pressed = true; run(3); assert(s.mode == MODE_NORMAL && R[OLD].playing);
+#ifdef ETA_SEND_HOST
+    mode_asked = MODE_NORMAL;   /* no file player there, so no play to press: the user ends it */
+#else
+    pressed = true;
+#endif
+    run(3); assert(s.mode == MODE_NORMAL && R[OLD].playing);
     song = false; run(1); remove(state_path("sender_mode"));
 
     for (int gone = 0; gone < 2; gone++) {
