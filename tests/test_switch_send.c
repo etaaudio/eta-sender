@@ -29,8 +29,8 @@ bool net_wifi(const char *i) { return i && !strncmp(i, "wlan", 4); }
 void net_udp_close(net_tx *n) { n->fd = -1; }
 int net_list(net_if *o, int cap) { (void)o; (void)cap; return 0; }
 int drv_open(void) { return 0; }
-static uint32_t device_rate = 48000;
-drv_format drv_get_format(void) { return (drv_format){ .rate = device_rate, .phys = ETA_PHYS_S16, .known = true, .running = music }; }
+static uint32_t device_rate = 48000;   /* 0: nothing has played to it yet */
+drv_format drv_get_format(void) { return (drv_format){ .rate = device_rate, .phys = ETA_PHYS_S16, .known = device_rate, .running = music }; }
 eta_shape *drv_shape;
 void drv_read(eta_format w, uint8_t *o, uint32_t f, uint32_t owed) { (void)owed; got += f; memset(o, music && !quiet, (size_t)f * eta_bytes_per_frame(w)); }
 void drv_set_ppb(int64_t p) { (void)p; }
@@ -420,6 +420,11 @@ int main(void)
     run(5); assert(!s.streaming && strstr(shown_status, "\"bit_perfect\":false"));
     device_rate = 44100; run(3); assert(R[OLD].playing && R[OLD].rate == 44100 && !s.fmt_wait && strstr(shown_status, "\"bit_perfect\":true"));
     device_rate = 48000; run(1); assert(R[OLD].playing && R[OLD].rate == 48000);
+
+    begin("nothing has played to the device yet: a song plays, and then what the computer plays", "");
+    device_rate = 0; rx_says(OLD, ETA_T_CAPS); run(1); assert(!strstr(shown_status, "last_error") && strstr(shown_status, "\"device_format\":\"?\""));
+    song = true; song_rate = 44100; run(3); assert(R[OLD].playing && R[OLD].rate == 44100); song = false; song_rate = 48000; run(3); assert(!R[OLD].playing);
+    music = true; device_rate = 44100; run(3); assert(R[OLD].playing && R[OLD].rate == 44100 && R[OLD].opens == 2); device_rate = 48000;
 
     begin("standby: a song that was going stays silent; pressing play ends it", "");
     song = true; run(3); assert(s.playing && R[OLD].playing);

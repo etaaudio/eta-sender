@@ -3043,9 +3043,7 @@ int main(int argc, char **argv)
         while (drv_open() && !stop) Sleep(1000);   /* at logon or during a driver update the device may not be there yet */
         if (stop) return 1;
         drv_format df = device_format();
-        if (!df.known) fprintf(stderr, "eta-send: waiting for " HOST " to play to ETA\n");
-        while (!df.known && !stop) { Sleep(200); df = device_format(); }
-        cfg.rate = df.rate;
+        cfg.rate = df.known ? df.rate : 48000;   /* not known until an app plays to it, on Linux: driver_playing() follows it then. Files play before */
         cfg.fmt = ETA_FMT_S32_LE;   /* provisional: the receiver's CAPS picks the real one */
     }
 #endif

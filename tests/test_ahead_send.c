@@ -8,6 +8,7 @@
 #include "sha-256.h"
 #include <assert.h>
 #include <math.h>
+#include <sys/wait.h>
 
 #define RATE 44100u
 static uint64_t T = 1000000000000ull;
@@ -257,7 +258,8 @@ static char shown_status[16384], if_mode[80];
 static int ahead_req = -1, mode_req = -1;
 static char if_req[80], group_req[80];
 const char *status_default_path(void) { return ""; }
-int status_start(const char *p) { (void)p; return 0; }
+static bool begins;   /* main() itself, as far as the status socket */
+int status_start(const char *p) { (void)p; if (begins) _exit(0); return 0; }
 void status_publish(const char *a, const char *b, const char *i) { (void)b; (void)i; snprintf(shown_status, sizeof shown_status, "%s", a); }
 bool status_take_unpair(void) { return false; }
 uint32_t status_take_cycle(void) { return 0; }
@@ -401,6 +403,13 @@ int main(void)
     s.next_gen = 100;
     s.leader = s.on_wifi = -1;
     assert(!net_tx_open(&s.net, "eth0", NET_RAW));
+
+    puts("it starts");
+    fflush(stdout);
+    int how = 1;
+    if (!fork()) { char *a[] = { "eta-send", "--iface", "eth0", "--driver", NULL }; alarm(5); begins = true; eta_send_main(4, a); _exit(1); }
+    must(wait(&how) > 0 && !how, "eta-tui can connect before any app has played to the device");
+
     player_init();
     updates_init();
     run(2);
