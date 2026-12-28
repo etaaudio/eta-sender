@@ -2694,6 +2694,14 @@ static void timers(uint64_t now)
         held |= songs_pending() && !waiting;   /* waiting: they have only just been agreed */
 #endif
         if ((ready || waiting) && !s.finished && s.mode != MODE_STANDBY && !held) want = want_audio(now);
+#if HAVE_DRV
+        eta_phys ph;
+        uint32_t r;
+        if (!want && !starting && !waiting && s.playing && !songs_pending() && !player_want(&ph, &r)) {   /* stopped while nothing asks for a stream: standby, or no receiver */
+            s.playing = false;
+            if (cfg.driver) { choose_format(); check_members(now); }
+        }
+#endif
         /* another track, rate or cycle since OPEN: close, and open again for it */
         for (int i = 0; i < ng; i++) {
             member *m = &g[i];

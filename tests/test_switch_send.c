@@ -397,6 +397,16 @@ int main(void)
     pressed = true; run(3); assert(s.mode == MODE_NORMAL && R[OLD].playing);
     song = false; run(1); remove(state_path("sender_mode"));
 
+    for (int gone = 0; gone < 2; gone++) {
+        begin(gone ? "the receiver is gone, and the song is stopped: the same" : "a song is stopped in standby: the status goes by what the computer plays", "");
+        autoswitch(false); song = true; song_rate = 44100; run(3); assert(R[OLD].playing && strstr(shown_status, "\"source\":\"ETA player\""));
+        if (gone) off(OLD); else mode_asked = MODE_STANDBY;
+        run(3); song = false; run(1);
+        assert(!strstr(shown_status, "ETA player") && strstr(shown_status, "\"io_running\":false") && strstr(shown_status, "\"rate\":48000"));
+        mode_asked = MODE_NORMAL; autoswitch(true); run(1); music = true; R[OLD].on = true; run(5); assert(R[OLD].playing && R[OLD].rate == 48000);
+        song_rate = 48000; remove(state_path("sender_mode"));
+    }
+
     refusals();
     taken();
     joined();
