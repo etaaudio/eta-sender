@@ -134,6 +134,7 @@ int main(void)
     play_toggle(); assert(woken == w0 + 1);
     play_toggle(); assert(woken == w0 + 1);   /* pressed to pause */
     play_resume(); assert(woken == w0 + 2);
+    play_seek(3); assert(woken == w0 + 3);   /* a jump plays too */
     puts("ok   pause and play pressed quickly, or while it fades: the last press counts");
     play_stop();
     for (int i = 0; i < 500 && play_active(); i++) cycles(1);
@@ -162,6 +163,20 @@ int main(void)
     size_t size;
     assert(stopping() && !ram_load(fileno(f), &size, stopping));   /* loading ends with a stop */
     puts("ok   the song that was chosen plays, and Stop is at once");
+    static play_req five = { .file = true, .n = 5, .name = { "1", "2", "3", "4", "5" } };
+    for (int i = 0; i < 5; i++) five.fd[i] = dup(fileno(f));
+    assert(!play_start(&five, &err));
+    for (int k = 0; k < 2; k++) {   /* also while a song still loads */
+        for (int i = 0; i < 3 - k; i++) play_skip(k ? -1 : 1);
+        for (int i = 0; i < 1000 && (atomic_load(&P.skip) || !play_ready()); i++) usleep(1000);
+        usleep(100000);
+        play_info(&st);
+        if (st.index != (k ? 1 : 3)) { printf("FAIL %s: song %d\n", k ? "Previous twice, from the fourth song" : "Next three times, from the first", st.index + 1); return 1; }
+    }
+    play_stop();
+    for (int i = 0; i < 500 && play_active(); i++) usleep(1000);
+    assert(!play_active());
+    puts("ok   Next or Previous pressed several times: as many songs on or back");
     fclose(f);
     puts("ok   ETA Player's pause fades out, and the song goes on where it stopped");
     return 0;
