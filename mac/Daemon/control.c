@@ -2337,6 +2337,13 @@ static void adapters_changed(uint64_t now)
 }
 
 #define GROUP_FADE_NS (100 * MS)   /* IO stopped: time for the unsent end of the music and its fade before CLOSE */
+/* How long a stream is kept then. Receivers that joined by themselves change nothing for the user's own. */
+static uint64_t hold_ns(void)
+{
+    int chosen = 0;
+    for (int i = 0; i < ng; i++) chosen += !g[i].off && !g[i].aut;
+    return chosen > 1 ? GROUP_FADE_NS : ETA_IO_HOLD_NS;
+}
 #define GROUP_WAIT_NS (300 * MS)   /* SPEC 11.4: the cycle waits this long for every member's OPEN_OK */
 
 /* A member's retries and timeouts; open: there is sound to play (the same rule as the first receiver's) */
@@ -2408,17 +2415,15 @@ static void group_sync(uint64_t now)
 }
 
 /* Revision 1.9 (SPEC 11.4): the group's stream, its other members and SYNC. Alone, tick() does it all. */
-static void group_tick(uint64_t now, bool want, bool sound)
+static void group_tick(uint64_t now, bool want, bool held, bool sound)
 {
     if (c.sp.live) {
         uint32_t phys, rate, bpf;
-        bool fading = !want && atomic_load(&smode) != SENDER_STANDBY && !play_active() && now - c.want_at < GROUP_FADE_NS;
-        if (fading != c.sp.hold) {
-            c.sp.hold = fading;
+        if (held != c.sp.hold) {
+            c.sp.hold = held;
             group_publish();
         }
-        if (fading) {
-        } else if (!want) {   /* IO stopped: CLOSE */
+        if (!want && !held) {   /* IO stopped: CLOSE */
             stop_stream(now, true);
         } else if (!c.last_sound || now - c.last_sound > SILENCE_RELEASE_NS) {   /* SPEC 11: an idle Mac lets go */
             fprintf(stderr, "etad: only silence for 5 s; giving the receivers back until sound returns\n");
@@ -2488,16 +2493,16 @@ static void tick(void)
     gone_tick(now);
     bool want = wants_stream();
     /* The plug-in's IO stopped a moment ago (Chrome between videos): the receivers keep their
-     * stream, silent, for ETA_IO_HOLD_NS. Closing and reopening restarts the receiver's DAC: a glitch. */
-    bool held = !want && c.st == STREAMING && ng == 1 && (update_active(&upd) ? now < upd.rest :   /* what plays fades out before an update */
-                atomic_load(&smode) != SENDER_STANDBY && !play_active() && now - c.want_at < ETA_IO_HOLD_NS);
+     * stream, silent, for hold_ns(). Closing and reopening restarts the receiver's DAC: a glitch. */
+    bool held = !want && (ng == 1 ? c.st == STREAMING : c.sp.live) && (update_active(&upd) ? now < upd.rest :   /* what plays fades out before an update */
+                atomic_load(&smode) != SENDER_STANDBY && !play_active() && now - c.want_at < hold_ns());
     if (want) { c.want_at = now; listen_ring(now); }
     else if (!held) { c.last_sound = 0; c.yielded = false; }   /* IO stopped: the next start is new audio */
     if (c.yielded && (!c.last_sound || now - c.last_sound > QUIET_ANEW_NS)) c.yielded = false;
     for (int i = 1; i < ng; i++)
         if (!c.last_sound || now - c.last_sound > QUIET_ANEW_NS) g[i].yielded = false;
     bool sound = c.last_sound && now - c.last_sound < 200 * MS;
-    if (ng > 1) group_tick(now, want, sound);
+    if (ng > 1) group_tick(now, want, held, sound);
     switch (c.st) {
     case DISCOVERING:
     case FAULT:

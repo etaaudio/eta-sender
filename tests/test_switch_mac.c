@@ -162,7 +162,7 @@ int main(void)
     autoswitch(true);
 
     begin("the music pauses before a newcomer is in sync: it plays along afterwards", "");
-    music = true; run(5); R[D].on = true; R[D].off = 3000000; WAIT(R[D].playing); run(2); music = false; run(12);
+    music = true; run(5); R[D].on = true; R[D].off = 3000000; WAIT(R[D].playing); run(1); music = false; run(12);
     R[D].off = 0; R[D].knows = false; music = true; WAIT(R[D].playing); run(.1); R[D].knows = true; run(20); assert(R[D].playing && R[OLD].playing && chosen() == 2);   /* its first report comes a moment after the stream began */
 
     begin("two that can't play this rate: said once for each", "");
@@ -221,6 +221,11 @@ int main(void)
     TRYING("a buffer only the cycle being tried fits in: that cycle is kept");
     assert(!control_rx_set(3000, NULL, &e)); run(10); assert(R[OLD].buffer == 3000 && cycle_now() == 500);
     { char p[512], v[16] = ""; path(p, sizeof p, "cycle_us"); assert(eta_state_load(p, v, sizeof v - 1) > 0 && !strcmp(v, "500\n")); }
+
+    begin("the music stops for a moment and another has joined by itself: both keep their stream, silent, as one alone does", "");
+    music = true; run(5); R[D].on = true; run(20); assert(R[D].playing && g[1].aut);
+    music = false; run(2.5); assert(silent && R[OLD].playing && R[D].playing); music = true; run(5); assert(!silent && R[OLD].opens == 1 && R[D].opens == 1 && R[D].playing && chosen() == 2);
+    music = false; run(2.5); assert(R[OLD].playing && R[D].playing); run(1); assert(!R[OLD].playing && !R[D].playing);
 
     begin("it answers on another interface than last time: others are still heard there too", "");
     R[OLD].ifi = 1; c.pinned = -1; go(DISCOVERING); run(12); ON("Beta-OS"); assert(c.pinned == 1 && !only_ours[1]);
