@@ -2299,14 +2299,16 @@ static void gone_tick(uint64_t now)
  * later, or unplugged and plugged back (same name, but the open handle is dead), needs a
  * restart; launchd's KeepAlive brings etad back within a second. The list is checked every
  * 2 s. The restart waits for a quiet moment, except that a wired adapter arriving while we
- * stream over Wi-Fi in automatic is worth a short break (wired preferred). */
-static const char *dead_if;   /* it failed while songs stored in the receiver play on */
+ * stream over Wi-Fi in automatic is worth a short break (wired preferred). It always waits for
+ * an update to end (SPEC 7.5): nobody else would send the rest, or tell the receiver to keep it. */
+static const char *dead_if;   /* it failed while songs stored in the receiver play on, or during an update */
 static void adapters_changed(uint64_t now)
 {
-    static uint64_t next;
+    static uint64_t next, shown;
     static bool gone[ETAD_MAX_IF];
     static char pending[96];
     static bool wired_new;
+    if (update_active(&upd)) shown = now + 5000 * MS;   /* the apps read in the status how it ended */
     if (now < next) return;
     next = now + 2000 * MS;
     iface_info f[ETAD_MAX_IF];
@@ -2329,7 +2331,7 @@ static void adapters_changed(uint64_t now)
     int pin = atomic_load(&c.pinned);
     bool busy = c.sp.live || c.st == STREAMING || c.st == OPENING || c.st == PROBING || c.st == CLOSING;
     bool on_wifi = c.mode_auto && pin >= 0 && c.ifs[pin].wifi;
-    if (busy && (c.songs || !(on_wifi && wired_new))) return;   /* keep playing; restart at the next quiet moment */
+    if (now < shown || (busy && (c.songs || !(on_wifi && wired_new)))) return;   /* keep playing; restart at the next quiet moment */
     fprintf(stderr, "etad: %s; restarting to use the adapters as they are now\n", pending);
     exit(0);
 }
@@ -2726,7 +2728,7 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
             int r;
             if (c.ifs[ifi].fd < 0) { dispatch_source_cancel(s); return; }
             while ((r = bpf_recv(&c.ifs[ifi], buf, sizeof buf, src)) > 0) on_packet(ifi, buf, r, src, etad_now_ns());
-            if (r < 0 && c.songs && c.st == STREAMING) { dead_if = c.ifs[ifi].name; dispatch_source_cancel(s); return; }
+            if (r < 0 && ((c.songs && c.st == STREAMING) || update_active(&upd))) { dead_if = c.ifs[ifi].name; dispatch_source_cancel(s); return; }
             if (r < 0) {   /* design: exit on interface loss; launchd restarts etad */
                 fprintf(stderr, "etad: %s: %s; exiting so launchd restarts us\n", c.ifs[ifi].name, strerror(-r));
                 exit(1);

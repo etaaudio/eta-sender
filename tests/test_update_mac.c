@@ -1,8 +1,13 @@
 /* An update file from the Mac to a receiver (SPEC 7.5): control.c and update.c themselves, on a pretend clock, against a pretend
  * receiver that keeps the rules, over a network that loses and repeats packets. make -C mac test-etad
  * SPDX-License-Identifier: MIT */
+#include <SystemConfiguration/SystemConfiguration.h>
+#include <stdlib.h>
+static int quits;   /* etad would have ended here */
+#define exit(x) (quits++)
 #define etad_now_ns pretend_now_ns
 #include "../mac/Daemon/control.c"
+#undef exit
 #include "sha-256.h"
 #include <assert.h>
 static uint64_t T = 1000000000000ull;
@@ -11,11 +16,18 @@ etad_t W;
 _Atomic int sender_pace;
 const uint8_t etad_broadcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 static const uint8_t mac[6] = { 2, 0, 0, 0, 0, 1 };
+static bool lost;   /* the adapter in use */
 static bpf_if ifs[1] = { { .fd = 1, .name = "en3", .mtu = 1500, .ufd = -1 } };
 static disc_rec none[DISC_MAX];
 int bpf_set_peer(bpf_if *t, const uint8_t m[6]) { (void)t; (void)m; return 0; }
-int bpf_recv(bpf_if *t, uint8_t *b, size_t n, uint8_t s[6]) { (void)t; (void)b; (void)n; (void)s; return 0; }
-int iface_scan(iface_info *o, int max) { (void)max; o[0] = (iface_info){ .link = true, .mtu = 1500 }; strcpy(o[0].name, "en3"); return 1; }
+int bpf_recv(bpf_if *t, uint8_t *b, size_t n, uint8_t s[6]) { (void)t; (void)b; (void)n; (void)s; return lost ? -ENXIO : 0; }
+static bool plugged;   /* a second adapter */
+int iface_scan(iface_info *o, int max)
+{
+    (void)max;
+    for (int i = 0; i < 1 + plugged; i++) { o[i] = (iface_info){ .link = true, .mtu = 1500 }; strcpy(o[i].name, i ? "en7" : "en3"); }
+    return 1 + plugged;
+}
 void iface_refresh(const char *n, bool *l, uint32_t *m) { (void)n; *l = true; *m = 1500; }
 int dnssd_start(dispatch_queue_t x) { (void)x; return 0; }
 const disc_rec *dnssd_table(void) { return none; }
@@ -249,6 +261,21 @@ int main(void)
     make("beta-os", "1.1.9"); SAYS(send_file(sizeof file), "newer");
     file[0] = 'x'; SAYS(send_file(sizeof file), "isn't an update file");
     assert(!R.begun && !control_updating());
+    make("beta-os", "1.3.0-beta.1");   /* the last ones: from here on etad wants to start again */
+    begin("an adapter is plugged in while it is sent: that waits until the new version is kept and the apps have read so", GOOD);
+    assert(!quits && !send_file(sizeof file)); run(.1); IS(UPD_SENDING); plugged = true;
+    run(8); IS(UPD_RESTARTING); assert(!quits); run(20); IS(UPD_DONE); assert(R.keeps == 1 && !quits); run(3); assert(!quits); run(6); assert(quits);
+    begin("the same, and it never comes back: no longer than the update itself waits", NEVER_BACK);
+    quits = 0; assert(!send_file(sizeof file)); run(300); assert(control_updating() && !quits); run(20); IS(UPD_FAILED); assert(quits);
+    puts("     the adapter in use is pulled out meanwhile, with etad's own queue and timer");
+    int p[2];
+    etad_cfg cfg = { dir, "auto" };
+    assert(!pipe(p) && write(p[1], "", 1) == 1);   /* something to read, so that it finds out */
+    quits = 0; plugged = false; lost = true; ifs[0].fd = p[0]; upd.st = UPD_RESTARTING; upd.written = T;
+    control_start(&cfg, ifs, 1); usleep(200000);
+    dispatch_sync(q, ^{ assert(dead_if && !quits); upd.st = UPD_DONE; upd.written = 0; });
+    for (int i = 0; i < 100 && !quits; i++) { dispatch_sync(q, ^{ T += 100 * MS; }); usleep(5000); }
+    dispatch_sync(q, ^{ assert(quits); });
     puts("ok   updating the receiver: every case");
     return 0;
 }
