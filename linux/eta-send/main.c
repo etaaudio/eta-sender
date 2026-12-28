@@ -168,7 +168,6 @@ static struct {
     /* the group stream: one source, one cycle, one clock */
     bool streaming;              /* the cycle runs */
     int mode;                    /* `sender`: MODE_PRIORITY, MODE_NORMAL (the default) or MODE_STANDBY (no stream) */
-    bool song_on;                /* standby: the file player had a song going at the last look */
     uint64_t first_ok;           /* a member's OPEN_OK while the group waits for the others (0 = none yet) */
     uint32_t cycles;             /* turns the send order (SPEC 11.4) */
     uint16_t bpf;
@@ -2732,12 +2731,11 @@ static void timers(uint64_t now)
 #else
     bool pressed = player_take_pressed();   /* asked every time: one from before standby must not end it */
 #endif
-    if (s.mode == MODE_STANDBY || sm == MODE_STANDBY) {   /* pressing play ends standby; a song that was going when it was chosen doesn't */
+    if (s.mode == MODE_STANDBY || sm == MODE_STANDBY) {   /* pressing play ends standby. A song that is due doesn't: it was going, or only had to be loaded */
         eta_phys ph;
         uint32_t r;
-        bool on = songs_pending() || player_want(&ph, &r), fresh = player_take_started() || pressed;
-        if (sm < 0 && (fresh || (on && !s.song_on))) { sm = MODE_NORMAL; unyield_all(); }
-        s.song_on = on;
+        if (!songs_pending()) player_want(&ph, &r);   /* it is loaded, and a seek shows */
+        if ((player_take_started() || pressed) && sm < 0) { sm = MODE_NORMAL; unyield_all(); }
     }
     if (sm >= 0 && sm != s.mode) {   /* saved: a restart keeps it */
         s.mode = sm;

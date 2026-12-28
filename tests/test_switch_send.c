@@ -47,7 +47,8 @@ void player_unplayable(const char *w) { (void)w; skipped++; song = song_next; so
 uint32_t player_read(uint8_t *o, uint32_t f) { (void)o; (void)f; return 0; }
 void player_json(char *o, size_t n) { snprintf(o, n, "null"); }
 bool player_take_started(void) { return false; }
-bool player_take_pressed(void) { return false; }
+static bool pressed;   /* the user pressed play */
+bool player_take_pressed(void) { bool p = pressed; pressed = false; return p; }
 void player_songs_begin(eta_phys p, uint32_t r) { (void)p; (void)r; }
 void player_songs_heard(uint64_t f, bool u) { (void)f; (void)u; }
 bool player_songs_stop(void) { return false; }
@@ -236,8 +237,8 @@ int main(void)
     begin("standby: a song that was going stays silent; pressing play ends it", "");
     song = true; run(3); assert(s.playing && R[OLD].playing);
     mode_asked = MODE_STANDBY; run(3); assert(s.mode == MODE_STANDBY && !R[OLD].playing);
-    song = false; run(1); assert(s.mode == MODE_STANDBY);
-    song = true; run(3); assert(s.mode == MODE_NORMAL && R[OLD].playing);
+    song = false; run(1); song = true; run(3); assert(s.mode == MODE_STANDBY && !R[OLD].playing);   /* it had only to be loaded, or the user moved in it */
+    pressed = true; run(3); assert(s.mode == MODE_NORMAL && R[OLD].playing);
     song = false; run(1); remove(state_path("sender_mode"));
 
     refusals();
