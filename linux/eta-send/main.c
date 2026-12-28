@@ -384,6 +384,7 @@ static uint8_t cbuf[ETA_MAX_PACKET], abuf[ETA_MAX_PACKET], rbuf[ETA_MAX_PACKET +
 
 static void send_ctrl(const net_addr *dst)
 {
+    if (s.net.fd < 0) return;   /* the interface is gone */
     int r = net_tx_send(&s.net, dst, cbuf, (size_t)eta_ctrl_finish(cbuf));
     if (r < 0) fprintf(stderr, "eta-send: send failed: %s\n", strerror(-r));
 }
@@ -1074,7 +1075,7 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
     snprintf(m->rx_name, sizeof m->rx_name, "%.*s", t->n[ETA_TAG_NAME], t->v[ETA_TAG_NAME] ? (const char *)t->v[ETA_TAG_NAME] : "");
     snprintf(m->dac_name, sizeof m->dac_name, "%.*s", t->n[ETA_TAG_DAC_NAME], t->v[ETA_TAG_DAC_NAME] ? (const char *)t->v[ETA_TAG_DAC_NAME] : "");
     back(m->rx_name, has_id ? t->v[ETA_TAG_DEVICE_ID] : NULL);
-    m->last_error[0] = 0;
+    m->last_error[0] = s.last_error[0] = 0;
     bool restarted = new_epoch(m, epoch);
     m->caps_max_packet = eta_get16(t->v[ETA_TAG_MAX_PACKET]);
     m->buffer_us = eta_buffer_caps(t->v[ETA_TAG_BUFFER_MS], t->n[ETA_TAG_BUFFER_MS], t->v[ETA_TAG_BUFFER_US], t->n[ETA_TAG_BUFFER_US], &m->buffer_min_us);
@@ -1215,6 +1216,8 @@ static void on_status(member *m, const tlvs *t, uint16_t epoch, uint64_t now)
         send_hello(&m->peer);   /* its DAC, its version and what it can store may be new: its CAPS says */
         return;
     }
+    /* it plays nothing, so nobody else has it any more. Not in the first second, while it changes hands */
+    if (!streaming && now >= m->retry_at && strstr(m->last_error, "another sender")) m->last_error[0] = 0;
 #if HAVE_DRV
     if (s.songs.on && m == &g[0] && ng == 1 && songs_status(m, t, streaming, now)) return;
 #endif
@@ -1841,6 +1844,11 @@ static void publish_status(uint64_t now)
     else n += snprintf(st + n, sizeof st - (size_t)n, "\"update\":null,");
     update_tell();
 #endif
+    static char rx_said[sizeof m->last_error];
+    if (strcmp(rx_said, m->last_error)) {   /* the newest counts: why a command was refused, or what the receiver says since */
+        snprintf(rx_said, sizeof rx_said, "%s", m->last_error);
+        if (rx_said[0]) s.last_error[0] = 0;
+    }
     const char *err = s.last_error[0] ? s.last_error : m->last_error;
     if (err[0]) n += snprintf(st + n, sizeof st - (size_t)n, "\"last_error\":%s,", jstr(err, a, sizeof a));
     if (s.switched_from[0] && now - s.switched_at < SWITCH_SHOWN)   /* SPEC 11.5 */
@@ -2429,7 +2437,7 @@ static bool use_interface(const char *name, uint64_t now)
         if (!g[i].have_peer_id) g[i].paired = false;
         go(&g[i], DISCOVERING);
     }
-    s.nseen = 0;   /* their addresses are the old one's */
+    for (int i = 0; i < s.nseen; i++) s.seen[i].at = 0;   /* their addresses are the old one's; busy_at still counts */
     s.next_hello = s.if_heard = now;
     s.lost_rounds = 0, s.lost_at = 0;
     status_interface(s.if_auto ? "auto" : used, used);
@@ -2477,7 +2485,7 @@ static void choose_interface(const char *name, uint64_t now)
         bool answered = false;
         for (int i = 0; i < ng; i++) answered |= answers(&g[i]);
         if (!answered && first_interface(best) && strcmp(best, cfg.iface)) use_interface(best, now);   /* else stay: it works */
-    } else if (!strcmp(name, cfg.iface) || use_interface(name, now)) s.if_auto = false;
+    } else if ((!strcmp(name, cfg.iface) && s.net.fd >= 0) || use_interface(name, now)) s.if_auto = false;
     else return;
     save_interface(name);
     status_interface(s.if_auto ? "auto" : cfg.iface, cfg.iface);
@@ -2496,6 +2504,15 @@ static bool ours_on_cable(const uint8_t *b, int len)
 /* `interface auto`, never while music plays: another one once no receiver answers here, and from Wi-Fi back to the cable. */
 static void auto_interface(uint64_t now)
 {
+    if (s.net.fd < 0) {   /* interface_gone() */
+        static net_if l[MAX_IFS];
+        char first[80];
+        if (now < s.if_next) return;
+        s.if_next = now + 1000 * MS;
+        status_interface("auto", "");   /* none in use, until one opens */
+        for (int k = 0, n = net_list(l, MAX_IFS); wired_first(l, n, k, first) && !use_interface(first, now);) k++;
+        return;
+    }
     bool any = false, busy = s.streaming || updating() || (songs_pending() && now < songs_until(&s.songs));   /* it plays what it has stored */
     for (int i = 0; i < ng; i++) {
         any |= answers(&g[i]);
@@ -2538,17 +2555,15 @@ static void auto_interface(uint64_t now)
     }
 }
 
-/* The interface is gone (its adapter was pulled out): with `auto`, the next one that is there. */
-static void interface_gone(void)
+/* The interface is gone (its adapter was pulled out), with `auto`: auto_interface() looks for one that is there. */
+static void interface_gone(uint64_t now)
 {
-    static net_if l[MAX_IFS];
-    char name[80];
-    fprintf(stderr, "eta-send: %s is gone; looking for another network interface\n", cfg.iface);
-    for (int k = 0; !stop; k++) {
-        if (!wired_first(l, net_list(l, MAX_IFS), k, name)) { k = -1; Sleep(1000); continue; }
-        if (use_interface(name, mono())) return;
-    }
-    quit(0, "stopped");
+    snprintf(s.last_error, sizeof s.last_error, "the network interface %.50s is gone", cfg.iface);
+    fprintf(stderr, "eta-send: %s; looking for another\n", s.last_error);
+    stop_group(now, false);
+    for (int i = 0; i < ng; i++) go(&g[i], DISCOVERING);
+    net_tx_close(&s.net);
+    s.if_next = now;
 }
 
 /* Kept with the --iface it was chosen under: setting ETA up again for another one counts more, but not for `auto`. */
@@ -3043,9 +3058,7 @@ int main(int argc, char **argv)
         while (drv_open() && !stop) Sleep(1000);   /* at logon or during a driver update the device may not be there yet */
         if (stop) return 1;
         drv_format df = device_format();
-        if (!df.known) fprintf(stderr, "eta-send: waiting for " HOST " to play to ETA\n");
-        while (!df.known && !stop) { Sleep(200); df = device_format(); }
-        cfg.rate = df.rate;
+        cfg.rate = df.known ? df.rate : 48000;   /* not known until an app plays to it, on Linux: driver_playing() follows it then. Files play before */
         cfg.fmt = ETA_FMT_S32_LE;   /* provisional: the receiver's CAPS picks the real one */
     }
 #endif
@@ -3170,13 +3183,13 @@ int main(int argc, char **argv)
         if (songs) songs_send(now); else
 #endif
         if (s.streaming) send_cycle(now);
-        int r;
+        int r = 0;
         net_addr src;
-        while ((r = net_tx_recv(&s.net, rbuf, sizeof rbuf, &src)) > 0) on_packet(rbuf, r, &src, now);
+        while (s.net.fd >= 0 && (r = net_tx_recv(&s.net, rbuf, sizeof rbuf, &src)) > 0) on_packet(rbuf, r, &src, now);
         if (r < 0) {   /* e.g. the adapter was unplugged (ENXIO on macOS, ENETDOWN on Linux) */
             fprintf(stderr, "eta-send: receive failed: %s\n", strerror(-r));
 #if HAVE_DRV
-            if (s.if_auto) { interface_gone(); deadline = mono(); continue; }
+            if (s.if_auto) interface_gone(now); else
 #endif
             quit(1, "network interface gone; restart with --iface <current interface>");
         }

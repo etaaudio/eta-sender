@@ -11,16 +11,20 @@ static eta_shm *shm;
 static bpf_if ifs[2] = { { .fd = 1, .name = "en3", .mtu = 1500, .ufd = -1 }, { .fd = 2, .name = "en0", .wifi = true, .mtu = 1500, .ufd = -1 } };
 static disc_rec none[DISC_MAX];
 static char dir[] = "/tmp/switch-XXXXXX";
-int bpf_set_peer(bpf_if *t, const uint8_t m[6]) { (void)t; (void)m; return 0; }
-int bpf_send(bpf_if *t, const uint8_t dst[6], const void *b, size_t n) { (void)n; rig_send((int)(t - ifs), dst, b); return 0; }
+#define BEDROOM "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+static bool only_ours[2];   /* what each interface's filter lets in */
+int bpf_set_peer(bpf_if *t, const uint8_t m[6]) { only_ours[t - ifs] = m; return 0; }
+static uint32_t mtu = 1500;
+static bool udp;   /* the receivers answer over UDP: etad knows them by another address (udp_key) */
+int bpf_send(bpf_if *t, const uint8_t dst[6], const void *b, size_t n) { (void)n; uint8_t to[6]; memcpy(to, dst, 6); if (to[0] == 3) to[0] = 2; rig_send((int)(t - ifs), to, b); return 0; }
 int bpf_recv(bpf_if *t, uint8_t *b, size_t n, uint8_t s[6]) { (void)t; (void)b; (void)n; (void)s; return 0; }
 int iface_scan(iface_info *o, int max)
 {
     (void)max;
-    for (int i = 0; i < 2; i++) { o[i] = (iface_info){ .wifi = ifs[i].wifi, .link = true, .mtu = 1500 }; strcpy(o[i].name, ifs[i].name); }
+    for (int i = 0; i < 2; i++) { o[i] = (iface_info){ .wifi = ifs[i].wifi, .link = true, .mtu = mtu }; strcpy(o[i].name, ifs[i].name); }
     return 2;
 }
-void iface_refresh(const char *name, bool *link, uint32_t *mtu) { (void)name; *link = true; *mtu = 1500; }
+void iface_refresh(const char *name, bool *link, uint32_t *m) { (void)name; *link = true; *m = mtu; }
 int dnssd_start(dispatch_queue_t x) { (void)x; return 0; }
 const disc_rec *dnssd_table(void) { return none; }
 bool eui64_mac(const struct in6_addr *a, uint8_t m[6]) { (void)a; (void)m; return false; }
@@ -37,7 +41,7 @@ static int pauses;   /* times the player was told to pause */
 void play_pause(void) { pauses++; }
 void play_info(play_status *o) { memset(o, 0, sizeof *o); }
 
-static void deliver(int ifi, const uint8_t *b, int len, const uint8_t mac[6]) { on_packet(ifi, b, len, mac, T); }
+static void deliver(int ifi, const uint8_t *b, int len, const uint8_t mac[6]) { uint8_t from[6]; memcpy(from, mac, 6); from[0] |= udp; on_packet(ifi, b, len, from, T); }
 static void tick_sender(void) { tick(); }
 static const char *playing_to(void) { for (int i = 0; i < ng; i++) if (answers(i) && !g[i].off) return i ? g[i].rx_name : c.rx_name; return ""; }
 static const char *says_notice(void) { return c.notice[0] && T - c.notice_at < SWITCH_SHOWN ? c.notice : ""; }
@@ -161,7 +165,7 @@ int main(void)
     autoswitch(true);
 
     begin("the music pauses before a newcomer is in sync: it plays along afterwards", "");
-    music = true; run(5); R[D].on = true; R[D].off = 3000000; WAIT(R[D].playing); run(2); music = false; run(12);
+    music = true; run(5); R[D].on = true; R[D].off = 3000000; WAIT(R[D].playing); run(1); music = false; run(12);
     R[D].off = 0; R[D].knows = false; music = true; WAIT(R[D].playing); run(.1); R[D].knows = true; run(20); assert(R[D].playing && R[OLD].playing && chosen() == 2);   /* its first report comes a moment after the stream began */
 
     begin("two that can't play this rate: said once for each", "");
@@ -220,6 +224,88 @@ int main(void)
     TRYING("a buffer only the cycle being tried fits in: that cycle is kept");
     assert(!control_rx_set(3000, NULL, &e)); run(10); assert(R[OLD].buffer == 3000 && cycle_now() == 500);
     { char p[512], v[16] = ""; path(p, sizeof p, "cycle_us"); assert(eta_state_load(p, v, sizeof v - 1) > 0 && !strcmp(v, "500\n")); }
+
+    begin("another sender took it, and nothing plays here: that is said until the other one stops", "");
+    music = true; run(5); takes_over(OLD); music = false; run(20); assert(says_error("another sender")); R[OLD].other = false; run(2); assert(!c.last_error[0]);
+    begin("the same, and this Mac's music waited for a while", "");
+    music = true; run(5); takes_over(OLD); run(5); assert(says_error("waiting")); music = false; run(20); assert(says_error("waiting")); R[OLD].other = false; run(2); assert(!c.last_error[0]);
+    begin("and in a group", "");
+    autoswitch(false); R[D].on = true; run(2); choose(BETA "," KITCHEN); music = true; run(5); takes_over(D); music = false; run(20);
+    assert(strstr(g[1].last_error, "another sender")); R[D].other = false; run(2); assert(!g[1].last_error[0]); autoswitch(true);
+
+    begin("one from before revision 1.6: it gets the 500 us cycle; another in its place gets the user's", "");
+    settings(2000); R[OLD].old = true; music = true; run(5); assert(R[OLD].playing && R[OLD].cycle == 500 && R[OLD].opens == 2);
+    off(OLD); run(20); R[NEW].on = true; run(6); ON("Lyte-OS"); assert(R[NEW].playing && R[NEW].cycle == 2000 && R[NEW].opens == 1);
+    begin("the user chooses another", "");
+    autoswitch(false); settings(2000); R[OLD].old = true; music = true; run(5); R[D].on = true; run(1); choose(KITCHEN); run(5); assert(ng == 1 && R[D].playing && R[D].cycle == 2000); autoswitch(true);
+    begin("another had joined by itself, and the old one is taken out: the stream goes on as it is, the next one has the user's cycle", "");
+    settings(2000); R[OLD].old = true; music = true; run(5); R[D].on = true; run(20); assert(R[D].playing); choose(KITCHEN); run(5); assert(R[D].playing && R[D].opens == 1 && !R[OLD].playing);
+    music = false; run(12); music = true; run(5); assert(R[D].playing && R[D].cycle == 2000);
+    begin("it is updated and restarts: the user's cycle", "");
+    settings(2000); R[OLD].old = true; music = true; run(5); assert(R[OLD].cycle == 500);
+    off(OLD); run(2); R[OLD].on = true; R[OLD].old = false; R[OLD].epoch = 0x55; run(6); assert(R[OLD].playing && R[OLD].cycle == 2000);
+    autoswitch(false);
+    begin("it is a group's first one, and on again while the others play: it waits for the next stream, and says so", "");
+    settings(2000); R[D].on = true; run(2); choose(BETA "," KITCHEN); off(OLD); run(3); music = true; run(8); R[OLD].old = R[OLD].on = true; run(20);
+    assert(R[D].playing && R[D].opens == 1 && R[D].cycle == 2000 && !R[OLD].playing && R[OLD].opens == 1 && says_error("needs the 500 us cycle"));
+    rx_says(OLD, ETA_T_CAPS); run(5); assert(R[OLD].opens == 1 && says_error("needs the 500 us cycle"));
+    music = false; run(12); music = true; run(5); assert(R[OLD].playing && R[D].playing && R[OLD].cycle == 500 && R[D].cycle == 500);
+    autoswitch(true);
+
+    static const struct { const char *what; bool udp; uint32_t mtu, room, size; } lost[] = {
+        { "three PROBEs are lost on UDP: what fits there, and the user's cycle", true, 1500, 1452, 1452 },
+        { "larger packets on both sides, and not on the way: UDP's own headers count", true, 9000, 8952, 1452 },
+        { "the same on raw Ethernet", false, 9000, 8960, 1500 } };
+    for (int k = 0; k < 3; k++) {
+        ifs[0].mtu = mtu = lost[k].mtu; udp = lost[k].udp;
+        begin(lost[k].what, "");
+        autoswitch(false); R[D].on = true; run(2); choose(BETA "," KITCHEN); settings(4000);
+        R[OLD].room = R[D].room = lost[k].room; rx_says(OLD, ETA_T_CAPS); rx_says(D, ETA_T_CAPS); R[OLD].deaf = R[D].deaf = 3; music = true; run(5);
+        assert(R[OLD].playing && R[OLD].opens == 1 && R[OLD].size == lost[k].size && R[OLD].cycle == 4000);
+        assert(R[D].playing && R[D].opens == 1 && R[D].size == lost[k].size && R[D].cycle == 4000);
+        autoswitch(true);
+    }
+    ifs[0].mtu = mtu = 1500; udp = false;
+
+    static const uint32_t slow[] = { 300, 900 };
+    for (int k = 0; k < 2; k++) {
+        begin(k ? "0.9 s" : "its DAC takes 0.3 s to open, and it says nothing meanwhile: the music plays, in one stream", "");
+        R[OLD].slow = slow[k]; music = true; while (!R[OLD].opens) run(.1);
+        uint64_t t0 = T;
+        while (c.st != STREAMING && T - t0 < 5 * SWITCH_SEC) run(.1);
+        assert(c.st == STREAMING && T - t0 <= slow[k] * 1000000ull && R[OLD].opens == (k ? 5 : 2)); run(20); assert(R[OLD].playing && c.st == STREAMING && R[OLD].opens == (k ? 5 : 2));
+    }
+    begin("the music ends while it opens: closed again, and open for the next", "");
+    R[OLD].slow = 900; music = true; while (!R[OLD].opens) run(.1);
+    run(.3); music = false; run(5); assert(!R[OLD].playing && c.st == READY); music = true; run(3); assert(R[OLD].playing && c.st == STREAMING);
+    begin("in a group: it joins the others once it is open", "");
+    R[D].on = true; R[D].slow = 900; run(2); choose(BETA "," KITCHEN); run(2); music = true; run(20);
+    assert(R[OLD].playing && R[D].playing && R[OLD].opens == 1 && R[D].opens == 5 && c.st == STREAMING && g[1].st == STREAMING);
+    begin("it is gone while it opens: found again when it is back", "");
+    R[OLD].slow = 900; music = true; while (!R[OLD].opens) run(.1);
+    off(OLD); run(3); assert(c.st == FAULT || c.st == DISCOVERING); R[OLD].slow = 0; R[OLD].on = true; run(5); assert(R[OLD].playing && c.st == STREAMING);
+
+    autoswitch(false);
+    begin("a group, and `pair` with one of it: all play on", "");
+    R[D].on = R[C].on = true; run(2); choose(BETA "," KITCHEN); music = true; run(5); assert(!control_pair(KITCHEN, &e)); run(60);
+    assert(R[OLD].playing && R[D].playing && R[OLD].opens == 1 && R[D].opens == 1 && saved_choice(BETA "," KITCHEN));
+    puts("     with another one: it plays in the first one's place, also after a restart");
+    rx_says(C, ETA_T_CAPS); assert(!control_pair(BEDROOM, &e)); run(5); assert(R[C].playing && R[D].playing && !R[OLD].playing && saved_choice(BEDROOM "," KITCHEN));
+    autoswitch(true); run(30); assert(!R[OLD].playing && chosen() == 2);
+    puts("     with one that was taken out a moment ago");
+    choose(BEDROOM); run(2); assert(!R[D].playing); rx_says(D, ETA_T_CAPS); assert(!control_pair(KITCHEN, &e)); run(10); assert(R[D].playing && !R[C].playing && saved_choice(KITCHEN));
+    begin("nobody was chosen and another joined by itself, and `pair` with a third: that one is the user's choice", "");
+    R[D].on = true; music = true; run(20); assert(R[D].playing && c.any); autoswitch(false); R[C].on = true; run(1); rx_says(C, ETA_T_CAPS);
+    assert(!control_pair(BEDROOM, &e)); run(5); assert(R[C].playing && !R[OLD].playing && saved_choice(BEDROOM)); autoswitch(true);
+
+    begin("the music stops for a moment and another has joined by itself: both keep their stream, silent, as one alone does", "");
+    music = true; run(5); R[D].on = true; run(20); assert(R[D].playing && g[1].aut);
+    music = false; run(2.5); assert(silent && R[OLD].playing && R[D].playing); music = true; run(5); assert(!silent && R[OLD].opens == 1 && R[D].opens == 1 && R[D].playing && chosen() == 2);
+    music = false; run(2.5); assert(R[OLD].playing && R[D].playing); run(1); assert(!R[OLD].playing && !R[D].playing);
+
+    begin("it answers on another interface than last time: others are still heard there too", "");
+    R[OLD].ifi = 1; c.pinned = -1; go(DISCOVERING); run(12); ON("Beta-OS"); assert(c.pinned == 1 && !only_ours[1]);
+    autoswitch(false); assert(only_ours[1]); autoswitch(true); assert(!only_ours[1]);
 
     begin("the receiver chosen by name: the choice moves too, for the next start", "Beta-OS");
     off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS");
