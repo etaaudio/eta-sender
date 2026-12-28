@@ -97,9 +97,12 @@ bool ahead_put(const uint8_t *in, uint32_t n)
         A.ring = m;
     }
     uint32_t size = KEEP / A.bpf;
+    static eta_shape shape;   /* crossfeed; songs need no dither without it */
+    if (!A.end) shape.begun = false;
+    shape_now(&shape);
     while (n) {
         uint32_t at = (uint32_t)(A.end % size), k = size - at < n ? size - at : n;
-        eta_convert(phys_of(A.phys), A.wire, in, A.ring + (size_t)at * A.bpf, k);
+        eta_shape_run(&shape, phys_of(A.phys), A.wire, A.rate, in, A.ring + (size_t)at * A.bpf, k);
         in += (size_t)k * A.bpf_phys;
         A.end += k;
         n -= k;

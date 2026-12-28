@@ -91,11 +91,18 @@ A DAC that can't take what you chose gets PCM.
 .TP
 .BR dither " auto|on|off"
 .B auto
-(the default): only for DSD made into PCM.
+(the default): only where ETA itself changes the sound: DSD made into PCM, and crossfeed.
 .BR on :
 also when other apps' sound is rounded to the DAC's bits, such as below full volume.
 .BR off :
 never.
+.TP
+.BR crossfeed " off|light|medium|strong|mono|\\fIdB Hz us\\fR"
+For headphones: each ear also hears some of the other side, that much softer, without the highs above
+.I Hz
+and
+.I us
+microseconds later. The music is then not bit-perfect. DSD songs play without it.
 .SS Bit-perfect player
 These skip macOS's mixer.
 Administrators only.

@@ -6,6 +6,7 @@
 #include <winsock2.h>   /* before windows.h (eta_thread.h) */
 #include <afunix.h>
 #endif
+#include "eta_feed.h"
 #include "status.h"
 #include "eta_thread.h"
 #include "player.h"
@@ -40,6 +41,7 @@ static uint32_t unpair_req, cycle_req, rxbuf_req, block_req, dsd_req, dither_req
 static char rxpair_req[2 * ETA_DEVID_LEN + 1];       /* "" = none */
 static char group_req[8 * 66];   /* revision 1.9: `group a,b`; valid while group_set */
 static bool group_set;
+static char feed_req[40];        /* "" = none */
 static char rxout_req[4 * 66];   /* revision 1.10: `rx output a b`; valid while rxout_set */
 static bool rxout_set;
 static char iface_req[80], if_mode[80], if_name[80];   /* `interface <name>`, "" = none; what is chosen, and in use */
@@ -145,6 +147,15 @@ static char *reply_for(char *cmd, const player_who *who)
     }
     if (updates_running()) return strdup("{\"ok\":false,\"error\":\"the receiver is being updated: wait until that is done\"}");
 #endif
+    if (!strncmp(cmd, "play feed ", 10)) {   /* crossfeed, as for the player's own outputs */
+        eta_feed f;
+        bool on;
+        if (!eta_feed_parse(cmd + 10, &on, &f)) return strdup("{\"ok\":false,\"error\":\"crossfeed: off, or dB, Hz and microseconds\"}");
+        eta_lock(&mu);
+        if (on) snprintf(feed_req, sizeof feed_req, "%g %g %g", f.db, f.hz, f.us); else strcpy(feed_req, "off");
+        eta_unlock(&mu);
+        return strdup("{\"ok\":true}");
+    }
     if (!strncmp(cmd, "play ", 5)) {
         char *o = malloc(4096);
         if (o) player_command(cmd, who, o, 4096);
@@ -367,6 +378,17 @@ bool status_take_rx_output(char *out, size_t cap)
     bool r = rxout_set;
     if (r) snprintf(out, cap, "%s", rxout_req);
     rxout_set = false;
+    eta_unlock(&mu);
+    return r;
+}
+
+bool status_take_feed(char *out, size_t cap)
+{
+    if (lsock == BAD_SOCK) return false;
+    eta_lock(&mu);
+    bool r = feed_req[0] != 0;
+    if (r) snprintf(out, cap, "%s", feed_req);
+    feed_req[0] = 0;
     eta_unlock(&mu);
     return r;
 }

@@ -3,6 +3,16 @@
 #include "etad.h"
 #include <string.h>
 
+_Atomic int shape_dither;
+_Atomic uint64_t shape_feed;
+void shape_now(eta_shape *s)
+{
+    uint64_t f = atomic_load_explicit(&shape_feed, memory_order_relaxed);
+    s->dither = atomic_load_explicit(&shape_dither, memory_order_relaxed);
+    s->cross.on = f != 0;
+    if (f) s->cross.feed = (eta_feed){ (double)(f >> 32 & 0xFFFF) / 100, (double)(f >> 16 & 0xFFFF), (double)(f & 0xFFFF) };
+}
+
 eta_phys phys_of(uint32_t shm_phys) { return (eta_phys)shm_phys; }   /* the enums share values (eta_shm.h) */
 
 uint32_t caps_advertise(const eta_caps *c, eta_shm_format *out, uint32_t max)
