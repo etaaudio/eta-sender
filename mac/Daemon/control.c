@@ -266,6 +266,8 @@ static void clock_load(void)
 {
     char p[512];
     clock_file f;
+    c.saved_ppb = 0;   /* another DAC's, or measured over Wi-Fi */
+    c.saved_integral = 0;
     clock_path(p, sizeof p);
     /* ponytail: real DAC clocks sit within about ±100 ppm; a saved offset past ±200 ppm was measured
      * over a bad link, and starting from it drains or floods the receiver's buffer until it gives up. */
@@ -850,12 +852,12 @@ static void stop_stream(uint64_t now, bool close)
     if (c.sp.live) {
         c.sp.live = false;
         stream_publish(&c.sp);
-        /* a group's clock is saved for the first receiver's DAC only while that DAC led it */
+        /* a group's clock is kept for the first receiver's DAC only while that DAC led it */
         /* not over Wi-Fi: late packets there make the buffer look emptier than it is, skewing the offset */
         int pin = atomic_load(&c.pinned);
         bool wired = pin >= 0 && !c.ifs[pin].wifi;
-        bool settled = wired && c.clk.running && now - c.stream_start > 60000 * MS && (ng == 1 || grp.leader == 0);
-        clock_save(settled);
+        bool settled = wired && c.clk.running && now - c.stream_start > 60000 * MS;
+        if (ng == 1 || grp.leader == 0) clock_save(settled);
     }
     grp.first_ok = 0;
     grp.leader = -1;
@@ -2233,6 +2235,7 @@ static bool path_settings(uint64_t now)
         char p[512];
         path(p, sizeof p, "on_wifi");
         eta_state_save(p, c.on_wifi ? "1\n" : "0\n", 2);
+        if (!c.on_wifi) clock_load();   /* back on the cable: what the DAC's clock did there */
     }
     if (!change) return false;
     save_cycle();

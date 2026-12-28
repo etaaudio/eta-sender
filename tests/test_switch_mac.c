@@ -225,6 +225,14 @@ int main(void)
     assert(!control_rx_set(3000, NULL, &e)); run(10); assert(R[OLD].buffer == 3000 && cycle_now() == 500);
     { char p[512], v[16] = ""; path(p, sizeof p, "cycle_us"); assert(eta_state_load(p, v, sizeof v - 1) > 0 && !strcmp(v, "500\n")); }
 
+    begin("the DAC's clock: another DAC doesn't start with what was measured for this one", "");
+    c.saved_ppb = 80000; c.saved_integral = 80; strcpy(c.dac_name, "the one before"); rx_says(OLD, ETA_T_CAPS); assert(!c.dac_name[0] && c.saved_ppb != 80000);
+    puts("     nor does the first receiver with what was measured for the one that led the group");
+    c.saved_ppb = 1000; autoswitch(false); R[D].on = true; run(2); choose(BETA "," KITCHEN); music = true; run(5); grp.leader = 1; c.clk.ppb = 90000; music = false; run(1); assert(!c.sp.live && c.saved_ppb == 1000);
+    puts("     nor the cable with what was measured over Wi-Fi");
+    choose(BETA); run(12); hop(OLD, true); R[OLD].ifi = 1; run(20); assert(c.pinned == 1 && c.on_wifi == 1); music = true; run(5); c.clk.ppb = 70000; music = false; run(5); assert(c.saved_ppb == 70000);
+    hop(OLD, false); R[OLD].ifi = 0; run(8); assert(c.pinned == 0 && !c.on_wifi && c.saved_ppb != 70000); autoswitch(true);
+
     autoswitch(false);
     begin("lost on Wi-Fi, just after the cable was asked: it is called at once all the same", "");
     hop(OLD, true); R[OLD].ifi = 1; run(20); music = true; run(5); assert(R[OLD].playing && c.pinned == 1);
