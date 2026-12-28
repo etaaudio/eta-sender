@@ -15,6 +15,9 @@ if [ "$(uname)" = Linux ]; then   # songs sent ahead, receiver updates, network 
     $CC -Wno-unused-function -DETA_SEND_UPDATES -D_GNU_SOURCE -I linux/eta-send -I windows -I mac/Daemon -I $X/monocypher -I $X/sha-2 "-DPIECE=((size_t)16384)" "-DROOM=(mem_room()*0)" -DGIVE_UP=300 tests/test_ahead_send.c \
         linux/eta-send/player.c linux/eta-send/updates.c mac/Daemon/update.c $P/eta_update.c $X/monocypher/monocypher.c $X/monocypher/monocypher-ed25519.c $X/sha-2/sha-256.c \
         $P/eta_decode.c $P/eta_flac.c $P/eta_proto.c $P/eta_timeline.c $P/eta_clock.c $P/eta_testsignal.c $P/eta_format.c $P/eta_conf.c -lm -lpthread -o "$OUT/test_ahead_send"
-    more=ahead_send
+    W="$OUT/win"; mkdir -p "$W"   # ETA Direct of Windows: tests/win_stub.h is every Windows header they include
+    for h in windows winsock2 afunix commctrl prsht shlobj setupapi; do echo '#include "win_stub.h"' > "$W/$h.h"; done
+    $CC -D_GNU_SOURCE -I "$W" -I tests -I windows tests/test_direct.c windows/source_drv.c $P/eta_format.c $P/eta_proto.c -lm -o "$OUT/test_direct"
+    more="ahead_send direct"
 fi
 for t in drv_point drv_clock switch_send ${more:-}; do echo "== $t"; "$OUT/test_$t"; done
