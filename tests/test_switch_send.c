@@ -58,7 +58,8 @@ static char shown_status[16384], shown_peers[8192];
 const char *status_default_path(void) { return ""; }
 int status_start(const char *p) { (void)p; return 0; }
 void status_publish(const char *a, const char *b, const char *i) { (void)i; snprintf(shown_status, sizeof shown_status, "%s", a); snprintf(shown_peers, sizeof shown_peers, "%s", b); }
-bool status_take_unpair(void) { return false; }
+static bool unpair_asked;
+bool status_take_unpair(void) { bool u = unpair_asked; unpair_asked = false; return u; }
 uint32_t status_take_cycle(void) { return 0; }
 int status_take_dsd(void) { return -1; }
 bool status_take_feed(char *o, size_t n) { (void)o; (void)n; return false; }
@@ -145,6 +146,15 @@ static void start(const char *chosen)
     set_group(chosen, T);
 }
 
+static const char *saved_group(void)
+{
+    static char v[200];
+    v[0] = 0;
+    FILE *f = fopen(state_path("group"), "r");
+    if (f) { if (!fgets(v, sizeof v, f)) v[0] = 0; fclose(f); }
+    v[strcspn(v, "\n")] = 0;
+    return v;
+}
 static void forget(void) { remove(state_path("known")); remove(state_path("taken_out")); remove(state_path("group")); }
 
 /* ---- SPEC 9.1: a format the CAPS list, and the DAC doesn't open with ---- */
@@ -228,6 +238,45 @@ static void taken(void)
     forget();
 }
 
+/* ---- SPEC 11.8: what is left of one that joined by itself ---- */
+static void joined(void)
+{
+    begin("a newcomer's first stream ends before it is in sync: the next one gives it 5 s again", "");
+    R[D].off = 3000000; music = true; run(5); R[D].on = true;
+    while (!R[D].playing) run(.1);
+    run(1); music = false; run(12); assert(ng == 2); music = true;
+    while (!R[D].playing) run(.1);
+    run(4); assert(R[D].playing && ng == 2); run(3); assert(!R[D].playing && ng == 1);
+    forget();
+
+    for (int gone = 0; gone < 2; gone++) {
+        begin(gone ? "the same with that one in the group still" : "nobody chose a receiver, one had joined by itself and is off again; unpaired: the first that answers is ours", "");
+        forget();
+        music = true; run(5); R[D].on = true; run(20); assert(ng == 2 && R[D].playing);
+        if (!gone) { off(D); run(80); assert(ng == 1); }   /* a minute later it has left the group */
+        music = false; run(12); assert(!saved_group()[0]);
+        off(OLD); off(D); R[C].on = true; unpair_asked = true; run(3); ON("Bedroom"); assert(ng == 1 && !saved_group()[0]);
+        R[OLD].on = true; run(100); ON("Bedroom");
+    }
+    begin("the user chose the receiver by name: unpaired, it is still the one", "Beta-OS");
+    music = true; run(5); R[D].on = true; run(20); assert(ng == 2); music = false; run(12);
+    off(OLD); off(D); R[C].on = true; unpair_asked = true; run(20); ON(""); assert(ng == 1); off(C); R[OLD].on = true; run(3); ON("Beta-OS");
+    forget();
+}
+
+/* ---- SPEC 11.6: chosen by name, and never heard of ---- */
+static void never_heard(void)
+{
+    begin("one chosen by name never answers: after a minute it is off, and listed as not answering", "");
+    music = true; run(3); choose(BETA ",Attic,Cellar"); run(5); assert(ng == 3); run(70);
+    assert(ng == 1 && R[OLD].playing && !strcmp(saved_group(), BETA) && shows_off("Attic") && shows_off("Cellar") && strstr(peers_text(), "\"id\":\"Attic\""));
+    puts("     chosen again: no longer listed as off; it answers: a member");
+    choose(BETA ",Attic"); run(1); assert(ng == 2 && !shows_off("Attic") && shows_off("Cellar"));
+    run(70); assert(ng == 1 && shows_off("Attic")); R[D].name = "Attic"; autoswitch(false); R[D].on = true; run(8); assert(ng == 1 && !shows_off("Attic") && shows_off("Cellar") && strstr(peers_text(), "Attic"));
+    choose(BETA ",Attic"); run(5); assert(ng == 2 && R[D].playing); autoswitch(true); run(1);
+    forget();
+}
+
 int main(void)
 {
     if (!freopen(LOG_TO, "w", stderr) || !mkdtemp(dir)) return 1;
@@ -278,6 +327,8 @@ int main(void)
 
     refusals();
     taken();
+    joined();
+    never_heard();
 
     begin("--receivers: never", "");
     cfg.receivers = "Beta-OS"; set_group("Beta-OS", T); run(3);

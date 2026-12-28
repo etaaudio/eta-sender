@@ -214,6 +214,7 @@ static struct {
     bool no_switch;              /* `autoswitch off`: stay with the chosen receiver, also when it is gone */
     gone_rx gone[GONE_MAX];      /* SPEC 11.6: switched off, not answering */
     uint64_t next_gone, next_ask;
+    bool chosen;                 /* the user chose the receivers; else it is whoever answers first, also when sel names one since another joined */
     try_set trial;               /* SPEC 11.7 */
     char notice[96];             /* what we did about it, for the apps */
     uint64_t notice_at;
@@ -604,7 +605,10 @@ static void start_group(uint64_t now)
     s.streaming = true;
     s.first_ok = 0;
     s.leader = pick_leader();
-    for (int i = 0; i < ng; i++) if (g[i].st == STREAMING) g[i].base = 0;
+    for (int i = 0; i < ng; i++) {
+        if (g[i].st == STREAMING) g[i].base = 0;
+        g[i].w.good = g[i].w.bad = 0;   /* how long it has been in sync, or out of it, counts from here */
+    }
     s.grown_at = 0;
     s.level_us = group_buffer_us();
     /* the leader starts at its own level: a larger one begins as silence, before the first sound */
@@ -980,14 +984,34 @@ static bool selected(const member *m, const tlvs *t)
     return true;
 }
 
+/* Does a selector (a NAME, or 8+ hex digits of a DEVICE_ID) name this receiver? */
+static bool names(const char *sel, const char *name, const uint8_t *id)
+{
+    if (!sel[0]) return false;
+    if (!strcmp(sel, name)) return true;
+    char hex[2 * ETA_DEVID_LEN + 1];
+    size_t k = strlen(sel);
+    if (!id || k < 8 || k >= sizeof hex) return false;
+    eta_devid_hex(id, hex);
+    for (size_t i = 0; i < k; i++) if (tolower((unsigned char)sel[i]) != hex[i]) return false;
+    return true;
+}
+
+/* It answers: off the "not answering" list, where one that had never answered is under the name it was chosen by. */
+static void back(const char *name, const uint8_t *id)
+{
+    if (id) gone_del(s.gone, id);
+    for (int i = 0; i < GONE_MAX; i++) if (s.gone[i].at && !gone_known(&s.gone[i]) && names(s.gone[i].name, name, id)) s.gone[i].at = 0;
+}
+
 /* A receiver that answered but isn't a member, for `peers` and `group` (docs/status-socket.md). */
 static void note_seen(const tlvs *t, const net_addr *src, uint64_t now)
 {
-    if (has(t, ETA_TAG_DEVICE_ID, ETA_DEVID_LEN)) gone_del(s.gone, t->v[ETA_TAG_DEVICE_ID]);   /* back: available, off */
     char id[80], nm[64];
     if (has(t, ETA_TAG_DEVICE_ID, ETA_DEVID_LEN)) eta_devid_hex(t->v[ETA_TAG_DEVICE_ID], id);
     else net_addr_str(src, id, sizeof id);
     snprintf(nm, sizeof nm, "%.*s", has(t, ETA_TAG_NAME, 0) ? t->n[ETA_TAG_NAME] : 0, has(t, ETA_TAG_NAME, 0) ? (const char *)t->v[ETA_TAG_NAME] : "");
+    back(nm, has(t, ETA_TAG_DEVICE_ID, ETA_DEVID_LEN) ? t->v[ETA_TAG_DEVICE_ID] : NULL);   /* available, off */
     int i = 0;
     while (i < s.nseen && strcmp(s.seen[i].id, id)) i++;
     if (i == s.nseen) {
@@ -1017,7 +1041,6 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
         m->have_peer_id = false;
         s.trial.st = ng == 1 ? TRY_WATCH : TRY_OFF;
         if (s.on_wifi == 1) s.on_wifi = -1;   /* a new receiver: it needs the sizes for Wi-Fi too */
-        if (has_id) gone_del(s.gone, t->v[ETA_TAG_DEVICE_ID]);
         if (has_id) eta_devid_hex(t->v[ETA_TAG_DEVICE_ID], hex);
         fprintf(stderr, "eta-send: paired with %s \"%.*s\", device %s\n", net_addr_str(src, a, sizeof a),
                 t->n[ETA_TAG_NAME], (const char *)t->v[ETA_TAG_NAME], hex);
@@ -1028,6 +1051,7 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
     }
     snprintf(m->rx_name, sizeof m->rx_name, "%.*s", t->n[ETA_TAG_NAME], t->v[ETA_TAG_NAME] ? (const char *)t->v[ETA_TAG_NAME] : "");
     snprintf(m->dac_name, sizeof m->dac_name, "%.*s", t->n[ETA_TAG_DAC_NAME], t->v[ETA_TAG_DAC_NAME] ? (const char *)t->v[ETA_TAG_DAC_NAME] : "");
+    back(m->rx_name, has_id ? t->v[ETA_TAG_DEVICE_ID] : NULL);
     m->last_error[0] = 0;
     bool restarted = new_epoch(m, epoch);
     m->caps_max_packet = eta_get16(t->v[ETA_TAG_MAX_PACKET]);
@@ -1288,18 +1312,6 @@ static const char *state_path(const char *name);
 static bool answers(const member *m) { return m->st != DISCOVERING && m->st != FAULT; }
 static const char *rxname(const member *m) { return m->rx_name[0] ? m->rx_name : m->sel; }
 
-/* Does a selector (a NAME, or 8+ hex digits of a DEVICE_ID) name this receiver? */
-static bool names(const char *sel, const char *name, const uint8_t *id)
-{
-    if (!sel[0]) return false;
-    if (!strcmp(sel, name)) return true;
-    char hex[2 * ETA_DEVID_LEN + 1];
-    size_t k = strlen(sel);
-    if (!id || k < 8 || k >= sizeof hex) return false;
-    eta_devid_hex(id, hex);
-    for (size_t i = 0; i < k; i++) if (tolower((unsigned char)sel[i]) != hex[i]) return false;
-    return true;
-}
 static bool names_member(const char *sel, const member *m)
 {
     return !strcmp(sel, m->sel) || names(sel, m->rx_name, m->have_peer_id ? m->peer_id : NULL);
@@ -1307,17 +1319,19 @@ static bool names_member(const char *sel, const member *m)
 
 static void list_gone(const member *m, uint64_t now)
 {
-    if (m->have_peer_id) gone_add(s.gone, m->peer_id, rxname(m), now);
+    static const uint8_t none[ETA_DEVID_LEN];   /* chosen by name, and it never answered */
+    if (m->have_peer_id || rxname(m)[0]) gone_add(s.gone, m->have_peer_id ? m->peer_id : none, rxname(m), now);
     s.next_ask = now + GONE_ASK;
 }
 
-/* The receivers chosen, for the next start. The ones that joined by themselves do so again; if only those are left, they are kept. */
+/* The receivers chosen, for the next start: none if whoever answers first will do. The ones that joined by themselves do so
+ * again; if only those are left, they are kept. */
 static void save_group(void)
 {
 #if HAVE_DRV
     FILE *f = fopen(state_path("group"), "w");
     if (!f) return;
-    bool any = false;
+    bool any = !s.chosen;
     for (int aut = 0; aut < 2 && !any; aut++)
         for (int i = 0; i < ng; i++) if (g[i].aut == aut) { fprintf(f, "%s%s", any ? "," : "", g[i].sel); any = true; }
     fprintf(f, "\n");
@@ -1540,7 +1554,6 @@ static bool switch_receiver(uint64_t now)
 #endif
     s.trial.st = TRY_WATCH;
     if (s.on_wifi == 1) s.on_wifi = -1;
-    bool chosen = m->sel[0];
     ng = 1;
     memset(m, 0, sizeof *m);
     m->paired = m->have_peer_id = true;
@@ -1549,8 +1562,8 @@ static bool switch_receiver(uint64_t now)
     memcpy(m->peer_id, s.seen[who_[k]].devid, ETA_DEVID_LEN);
     m->st = DISCOVERING;   /* HELLO at once; only its CAPS makes it READY (a STATUS has no name or formats) */
     s.next_hello = now;
-    if (chosen) snprintf(m->sel, sizeof m->sel, "%.64s", id);
-    if (chosen) save_group();   /* else a restart goes back to the old one */
+    if (s.chosen) snprintf(m->sel, sizeof m->sel, "%.64s", id);
+    if (s.chosen) save_group();   /* else a restart goes back to the old one */
     s.seen[who_[k]].at = 0;   /* a member from here on */
     s.lost_rounds = 0, s.lost_at = 0;
     return true;
@@ -1878,8 +1891,8 @@ static void publish_status(uint64_t now)
         if (!s.gone[i].at) continue;
         char id[2 * ETA_DEVID_LEN + 1];
         eta_devid_hex(s.gone[i].id, id);
-        n += snprintf(pe + n, sizeof pe - (size_t)n, "%s{\"id\":\"%s\",\"mac\":\"\",\"name\":%s,\"detail\":\"\",\"status\":\"not answering\",\"last_seen_s\":%.1f}",
-                      k++ ? "," : "", id, jstr(s.gone[i].name, b, sizeof b), (double)(now - s.gone[i].at) * 1e-9);
+        n += snprintf(pe + n, sizeof pe - (size_t)n, "%s{\"id\":%s,\"mac\":\"\",\"name\":%s,\"detail\":\"\",\"status\":\"not answering\",\"last_seen_s\":%.1f}",
+                      k++ ? "," : "", jstr(gone_known(&s.gone[i]) ? id : s.gone[i].name, a, sizeof a), jstr(s.gone[i].name, b, sizeof b), (double)(now - s.gone[i].at) * 1e-9);
     }
     for (int i = 0; i < s.nseen; i++) {
         if (now - s.seen[i].at > 60000 * MS) continue;
@@ -1987,6 +2000,7 @@ static int set_group(const char *list, uint64_t now)
         if (!e) break;
         p = e + 1;
     }
+    s.chosen = k > 0;
 #if HAVE_DRV
     /* SPEC 11.8: a member the user leaves out stays out, unless it wasn't there to begin with */
     bool stay[MAX_MEMBERS];
@@ -2696,6 +2710,9 @@ static void timers(uint64_t now)
     if (now >= s.next_publish) { publish_status(now); s.next_publish = now + 200 * MS; }
     if (status_take_unpair()) {
         stop_group(now, true);
+        for (int i = ng - 1; i >= 0; i--) if (g[i].aut) remove_member(i, now);   /* nobody chose it: it may join again */
+        if (!ng || !s.chosen) set_group("", now);   /* whoever answers first, also when sel had a name by now */
+        if (!cfg.receivers) save_group();
         for (int i = 0; i < ng; i++) {
             g[i].paired = false;
             g[i].have_peer_id = false;

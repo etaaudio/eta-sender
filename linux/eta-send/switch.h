@@ -116,6 +116,9 @@ static inline void known_del(known_rx *k, const uint8_t id[16], const char *path
 typedef struct { uint8_t id[16]; char name[65]; uint64_t at; } gone_rx;   /* at 0: a free place */
 #define GONE_MAX 8
 
+/* Has it an id? Else it was chosen by this name, and never answered. */
+static inline bool gone_known(const gone_rx *g) { static const uint8_t none[16]; return memcmp(g->id, none, 16) != 0; }
+
 static inline void gone_del(gone_rx *g, const uint8_t id[16])
 {
     for (int i = 0; i < GONE_MAX; i++) if (!memcmp(g[i].id, id, 16)) g[i].at = 0;
@@ -123,8 +126,8 @@ static inline void gone_del(gone_rx *g, const uint8_t id[16])
 
 static inline void gone_add(gone_rx *g, const uint8_t id[16], const char *name, uint64_t now)
 {
-    gone_del(g, id);
     int k = 0;
+    for (int i = 0; i < GONE_MAX; i++) if (!memcmp(g[i].id, id, 16) && (gone_known(&g[i]) || !strcmp(g[i].name, name))) g[i].at = 0;
     for (int i = 1; i < GONE_MAX; i++) if (g[i].at < g[k].at) k = i;   /* a free place, else the oldest */
     memcpy(g[k].id, id, 16);
     snprintf(g[k].name, sizeof g[k].name, "%s", name);
