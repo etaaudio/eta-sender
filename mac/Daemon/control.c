@@ -910,6 +910,13 @@ static void mleave(member *m, uint64_t now, enum st next)
     if (was) group_left(now);
 }
 
+/* SPEC 8.3: no PROBE_OK. What the smallest link carries, less IPv6's and UDP's headers (SPEC 2.5) */
+static uint32_t unprobed(uint32_t size, const uint8_t mac[6])
+{
+    uint32_t most = is_udp(mac) ? 1500 - 48 : 1500;
+    return size < most ? size : most;
+}
+
 static void start_probe(uint64_t now)
 {
     int pin = atomic_load(&c.pinned);
@@ -2366,7 +2373,7 @@ static void member_tick(member *m, uint64_t now, bool open)
         if (now < m->timer) break;
         if (m->tries < 3) { m->tries++; send_mprobe(m, now); break; }
         fprintf(stderr, "etad [%s]: no PROBE_OK at %u bytes\n", mname(m), m->probe_size);
-        m->max_packet = m->probe_size < 1500 ? m->probe_size : 1500;   /* UDP: 1452 at most */
+        m->max_packet = unprobed(m->probe_size, m->mac);
         if (!mopen(m, now)) mgo(m, READY);
         break;
     case OPENING:
@@ -2545,7 +2552,7 @@ static void tick(void)
         if (now < c.timer) break;
         if (c.tries < 3) { c.tries++; send_probe(now); break; }
         fprintf(stderr, "etad: no PROBE_OK at %u bytes\n", c.probe_size);
-        c.max_packet = c.probe_size < 1500 ? c.probe_size : 1500;
+        c.max_packet = unprobed(c.probe_size, c.pr.mac);
         if (!start_open(now)) go(READY);
         break;
     case OPENING:

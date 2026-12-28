@@ -14,15 +14,17 @@ static char dir[] = "/tmp/switch-XXXXXX";
 #define BEDROOM "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
 static bool only_ours[2];   /* what each interface's filter lets in */
 int bpf_set_peer(bpf_if *t, const uint8_t m[6]) { only_ours[t - ifs] = m; return 0; }
-int bpf_send(bpf_if *t, const uint8_t dst[6], const void *b, size_t n) { (void)n; rig_send((int)(t - ifs), dst, b); return 0; }
+static uint32_t mtu = 1500;
+static bool udp;   /* the receivers answer over UDP: etad knows them by another address (udp_key) */
+int bpf_send(bpf_if *t, const uint8_t dst[6], const void *b, size_t n) { (void)n; uint8_t to[6]; memcpy(to, dst, 6); if (to[0] == 3) to[0] = 2; rig_send((int)(t - ifs), to, b); return 0; }
 int bpf_recv(bpf_if *t, uint8_t *b, size_t n, uint8_t s[6]) { (void)t; (void)b; (void)n; (void)s; return 0; }
 int iface_scan(iface_info *o, int max)
 {
     (void)max;
-    for (int i = 0; i < 2; i++) { o[i] = (iface_info){ .wifi = ifs[i].wifi, .link = true, .mtu = 1500 }; strcpy(o[i].name, ifs[i].name); }
+    for (int i = 0; i < 2; i++) { o[i] = (iface_info){ .wifi = ifs[i].wifi, .link = true, .mtu = mtu }; strcpy(o[i].name, ifs[i].name); }
     return 2;
 }
-void iface_refresh(const char *name, bool *link, uint32_t *mtu) { (void)name; *link = true; *mtu = 1500; }
+void iface_refresh(const char *name, bool *link, uint32_t *m) { (void)name; *link = true; *m = mtu; }
 int dnssd_start(dispatch_queue_t x) { (void)x; return 0; }
 const disc_rec *dnssd_table(void) { return none; }
 bool eui64_mac(const struct in6_addr *a, uint8_t m[6]) { (void)a; (void)m; return false; }
@@ -39,7 +41,7 @@ static int pauses;   /* times the player was told to pause */
 void play_pause(void) { pauses++; }
 void play_info(play_status *o) { memset(o, 0, sizeof *o); }
 
-static void deliver(int ifi, const uint8_t *b, int len, const uint8_t mac[6]) { on_packet(ifi, b, len, mac, T); }
+static void deliver(int ifi, const uint8_t *b, int len, const uint8_t mac[6]) { uint8_t from[6]; memcpy(from, mac, 6); from[0] |= udp; on_packet(ifi, b, len, from, T); }
 static void tick_sender(void) { tick(); }
 static const char *playing_to(void) { for (int i = 0; i < ng; i++) if (answers(i) && !g[i].off) return i ? g[i].rx_name : c.rx_name; return ""; }
 static const char *says_notice(void) { return c.notice[0] && T - c.notice_at < SWITCH_SHOWN ? c.notice : ""; }
@@ -222,6 +224,21 @@ int main(void)
     TRYING("a buffer only the cycle being tried fits in: that cycle is kept");
     assert(!control_rx_set(3000, NULL, &e)); run(10); assert(R[OLD].buffer == 3000 && cycle_now() == 500);
     { char p[512], v[16] = ""; path(p, sizeof p, "cycle_us"); assert(eta_state_load(p, v, sizeof v - 1) > 0 && !strcmp(v, "500\n")); }
+
+    static const struct { const char *what; bool udp; uint32_t mtu, room, size; } lost[] = {
+        { "three PROBEs are lost on UDP: what fits there, and the user's cycle", true, 1500, 1452, 1452 },
+        { "larger packets on both sides, and not on the way: UDP's own headers count", true, 9000, 8952, 1452 },
+        { "the same on raw Ethernet", false, 9000, 8960, 1500 } };
+    for (int k = 0; k < 3; k++) {
+        ifs[0].mtu = mtu = lost[k].mtu; udp = lost[k].udp;
+        begin(lost[k].what, "");
+        autoswitch(false); R[D].on = true; run(2); choose(BETA "," KITCHEN); settings(4000);
+        R[OLD].room = R[D].room = lost[k].room; rx_says(OLD, ETA_T_CAPS); rx_says(D, ETA_T_CAPS); R[OLD].deaf = R[D].deaf = 3; music = true; run(5);
+        assert(R[OLD].playing && R[OLD].opens == 1 && R[OLD].size == lost[k].size && R[OLD].cycle == 4000);
+        assert(R[D].playing && R[D].opens == 1 && R[D].size == lost[k].size && R[D].cycle == 4000);
+        autoswitch(true);
+    }
+    ifs[0].mtu = mtu = 1500; udp = false;
 
     static const uint32_t slow[] = { 300, 900 };
     for (int k = 0; k < 2; k++) {
