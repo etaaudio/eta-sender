@@ -257,7 +257,7 @@ eta_shape *drv_shape;
 void drv_read(eta_format w, uint8_t *o, uint32_t f, uint32_t owed) { (void)w; (void)o; (void)f; (void)owed; }
 void drv_set_ppb(int64_t p) { (void)p; }
 drv_stats drv_get_stats(void) { return (drv_stats){ 0 }; }
-static char shown_status[16384], if_mode[80];
+static char shown_status[16384], if_mode[80], if_used[80];
 static int ahead_req = -1, mode_req = -1;
 static char if_req[80], group_req[80];
 const char *status_default_path(void) { return ""; }
@@ -277,7 +277,7 @@ int status_take_mode(void) { int v = mode_req; mode_req = -1; return v; }
 int status_take_autoswitch(void) { return -1; }
 int status_take_ahead(void) { int v = ahead_req; ahead_req = -1; return v; }
 bool status_take_interface(char *o, size_t n) { bool any = if_req[0]; if (any) snprintf(o, n, "%s", if_req); if_req[0] = 0; return any; }
-void status_interface(const char *m, const char *n) { (void)n; snprintf(if_mode, sizeof if_mode, "%s", m); }
+void status_interface(const char *m, const char *n) { snprintf(if_mode, sizeof if_mode, "%s", m); snprintf(if_used, sizeof if_used, "%s", n); }
 bool status_take_rx_pair(char o[2 * ETA_DEVID_LEN + 1]) { (void)o; return false; }
 bool status_take_rx_output(char *o, size_t n) { (void)o; (void)n; return false; }
 bool status_take_group(char *o, size_t n) { bool any = group_req[0]; if (any) snprintf(o, n, "%s", group_req); group_req[0] = 0; return any; }
@@ -650,10 +650,11 @@ int main(void)
     must(!strcmp(cfg.iface, "eth0") && R.streaming, "music plays over the only one there is");
     pulled = "eth0"; run(2);
     must(says("\"state\":\"DISCOVERING\"") && says("the network interface eth0 is gone") && says("\"interface_mode\":\"auto\""), "its adapter is pulled: the status says so");
+    must(!strcmp(if_mode, "auto") && !if_used[0], "and none is listed as in use");
     strcpy(if_req, "eth0"); mode_req = MODE_PRIORITY; run(1);
     must(says("can't use the network interface eth0") && says("\"interface_mode\":\"auto\"") && s.mode == MODE_PRIORITY, "and commands still work");
     pulled = ""; run(3);
-    must(!strcmp(cfg.iface, "eth0") && R.streaming && !says("last_error") && says("\"state\":\"STREAMING\""), "it is back: the music goes on");
+    must(!strcmp(cfg.iface, "eth0") && !strcmp(if_used, "eth0") && R.streaming && !says("last_error") && says("\"state\":\"STREAMING\""), "it is back: the music goes on");
     pulled = "eth0"; run(1); ifs[2].link = true; R.there = "wlan0"; run(4);
     must(!strcmp(cfg.iface, "wlan0") && R.streaming, "or another one is there: it goes on over that");
     pulled = ""; mode_req = MODE_NORMAL; cmd("play stop"); run(1);

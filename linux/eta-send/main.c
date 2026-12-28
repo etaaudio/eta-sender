@@ -2509,6 +2509,7 @@ static void auto_interface(uint64_t now)
         char first[80];
         if (now < s.if_next) return;
         s.if_next = now + 1000 * MS;
+        status_interface("auto", "");   /* none in use, until one opens */
         for (int k = 0, n = net_list(l, MAX_IFS); wired_first(l, n, k, first) && !use_interface(first, now);) k++;
         return;
     }
