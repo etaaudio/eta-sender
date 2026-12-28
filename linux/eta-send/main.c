@@ -1075,7 +1075,7 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
     snprintf(m->rx_name, sizeof m->rx_name, "%.*s", t->n[ETA_TAG_NAME], t->v[ETA_TAG_NAME] ? (const char *)t->v[ETA_TAG_NAME] : "");
     snprintf(m->dac_name, sizeof m->dac_name, "%.*s", t->n[ETA_TAG_DAC_NAME], t->v[ETA_TAG_DAC_NAME] ? (const char *)t->v[ETA_TAG_DAC_NAME] : "");
     back(m->rx_name, has_id ? t->v[ETA_TAG_DEVICE_ID] : NULL);
-    m->last_error[0] = 0;
+    m->last_error[0] = s.last_error[0] = 0;
     bool restarted = new_epoch(m, epoch);
     m->caps_max_packet = eta_get16(t->v[ETA_TAG_MAX_PACKET]);
     m->buffer_us = eta_buffer_caps(t->v[ETA_TAG_BUFFER_MS], t->n[ETA_TAG_BUFFER_MS], t->v[ETA_TAG_BUFFER_US], t->n[ETA_TAG_BUFFER_US], &m->buffer_min_us);
@@ -1842,6 +1842,11 @@ static void publish_status(uint64_t now)
     else n += snprintf(st + n, sizeof st - (size_t)n, "\"update\":null,");
     update_tell();
 #endif
+    static char rx_said[sizeof m->last_error];
+    if (strcmp(rx_said, m->last_error)) {   /* the newest counts: why a command was refused, or what the receiver says since */
+        snprintf(rx_said, sizeof rx_said, "%s", m->last_error);
+        if (rx_said[0]) s.last_error[0] = 0;
+    }
     const char *err = s.last_error[0] ? s.last_error : m->last_error;
     if (err[0]) n += snprintf(st + n, sizeof st - (size_t)n, "\"last_error\":%s,", jstr(err, a, sizeof a));
     if (s.switched_from[0] && now - s.switched_at < SWITCH_SHOWN)   /* SPEC 11.5 */

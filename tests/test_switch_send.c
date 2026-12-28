@@ -367,6 +367,18 @@ static void slow_dac(void)
     forget();
 }
 
+/* ---- `last_error` in the status ---- */
+static void errors(void)
+{
+    begin("a command is refused: the status says why, until the receiver has something to say", "");
+    music = true; R[OLD].buffer = 5000; run(3); set_to(4000); assert(cycle_now() == 500 && !strcmp(field("\"last_error\":\""), "cycle: the 5 ms buffer needs half that or less"));
+    R[OLD].playing = false; R[OLD].other = true; run(2); assert(strstr(field("\"last_error\":\""), "another sender"));
+    set_to(4000); assert(strstr(field("\"last_error\":\""), "cycle: "));
+    puts("     or until its next CAPS (docs/status-socket.md)");
+    rx_says(OLD, ETA_T_CAPS); run(1); assert(!strstr(shown_status, "last_error\":\"cycle"));
+    forget();
+}
+
 /* ---- SPEC 11.6: chosen by name, and never heard of ---- */
 static void never_heard(void)
 {
@@ -448,6 +460,7 @@ int main(void)
     joined();
     trial();
     never_heard();
+    errors();
     slow_dac();
     probes();
     before_1_6();
