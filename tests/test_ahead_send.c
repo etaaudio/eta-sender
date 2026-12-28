@@ -8,6 +8,8 @@
 #include "sha-256.h"
 #include <assert.h>
 #include <math.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 
 #define RATE 44100u
 static uint64_t T = 1000000000000ull;
@@ -206,9 +208,10 @@ static void receiver(void)
 static char ifname[80] = "eth0";
 static struct { const char *name; bool wifi, link, usual; } ifs[3] = { { "eth0", false, true, false }, { "eth1", false, false, false }, { "wlan0", true, true, false } };
 static bool open_fails;
+static const char *pulled = "";   /* its adapter is out */
 int net_raw_open(net_tx *n, const char *i)
 {
-    if (open_fails) return -1;
+    if (open_fails || !strcmp(i, pulled)) return -1;
     n->kind = NET_RAW;
     n->mtu = n->max_packet = 1500;
     n->fd = i[0] == 'w' ? 102 : i[3] == '1' ? 101 : 100;
@@ -223,6 +226,7 @@ static bool at_it(const net_tx *n) { return !strcmp(if_of(n), R.there) || (R.too
 int net_raw_send(net_tx *n, const uint8_t d[6], const void *b, size_t len) { (void)d; if (at_it(n)) { via = n->fd; arrives(b, len); } return 0; }
 int net_raw_recv(net_tx *n, uint8_t *b, size_t c, uint8_t m[6])
 {
+    if (!strcmp(if_of(n), pulled)) return -ENETDOWN;
     if (!at_it(n)) return 0;
     for (int i = 0; i < nnet; i++) {
         if (net[i].at > T || net[i].via != n->fd) continue;
@@ -244,7 +248,7 @@ int net_list(net_if *o, int cap)
 {
     assert(cap >= 3);
     memset(o, 0, 3 * sizeof *o);
-    for (int i = 0; i < 3; i++) { strcpy(o[i].name, ifs[i].name); o[i].wifi = ifs[i].wifi; o[i].link = ifs[i].link; o[i].usual = ifs[i].usual; }
+    for (int i = 0; i < 3; i++) { strcpy(o[i].name, ifs[i].name); o[i].wifi = ifs[i].wifi; o[i].link = ifs[i].link && strcmp(ifs[i].name, pulled); o[i].usual = ifs[i].usual; }
     return 3;
 }
 int drv_open(void) { return 0; }
@@ -253,11 +257,12 @@ eta_shape *drv_shape;
 void drv_read(eta_format w, uint8_t *o, uint32_t f, uint32_t owed) { (void)w; (void)o; (void)f; (void)owed; }
 void drv_set_ppb(int64_t p) { (void)p; }
 drv_stats drv_get_stats(void) { return (drv_stats){ 0 }; }
-static char shown_status[16384], if_mode[80];
+static char shown_status[16384], if_mode[80], if_used[80];
 static int ahead_req = -1, mode_req = -1;
 static char if_req[80], group_req[80];
 const char *status_default_path(void) { return ""; }
-int status_start(const char *p) { (void)p; return 0; }
+static bool begins;   /* main() itself, as far as the status socket */
+int status_start(const char *p) { (void)p; if (begins) _exit(0); return 0; }
 void status_publish(const char *a, const char *b, const char *i) { (void)b; (void)i; snprintf(shown_status, sizeof shown_status, "%s", a); }
 bool status_take_unpair(void) { return false; }
 uint32_t status_take_cycle(void) { return 0; }
@@ -272,10 +277,20 @@ int status_take_mode(void) { int v = mode_req; mode_req = -1; return v; }
 int status_take_autoswitch(void) { return -1; }
 int status_take_ahead(void) { int v = ahead_req; ahead_req = -1; return v; }
 bool status_take_interface(char *o, size_t n) { bool any = if_req[0]; if (any) snprintf(o, n, "%s", if_req); if_req[0] = 0; return any; }
-void status_interface(const char *m, const char *n) { (void)n; snprintf(if_mode, sizeof if_mode, "%s", m); }
+void status_interface(const char *m, const char *n) { snprintf(if_mode, sizeof if_mode, "%s", m); snprintf(if_used, sizeof if_used, "%s", n); }
 bool status_take_rx_pair(char o[2 * ETA_DEVID_LEN + 1]) { (void)o; return false; }
 bool status_take_rx_output(char *o, size_t n) { (void)o; (void)n; return false; }
 bool status_take_group(char *o, size_t n) { bool any = group_req[0]; if (any) snprintf(o, n, "%s", group_req); group_req[0] = 0; return any; }
+
+static _Atomic bool slow;   /* a slow drive: 64 kB every 2 ms */
+static _Atomic size_t nread;
+ssize_t read(int fd, void *b, size_t n)
+{
+    if (slow) { usleep(2000); if (n > 65536) n = 65536; }
+    ssize_t r = syscall(SYS_read, fd, b, n);
+    if (r > 0) nread += (size_t)r;
+    return r;
+}
 
 /* ---- driving it ---- */
 static bool loading(void) { eta_phys p; uint32_t r; char j[1200]; if (player_want(&p, &r)) return false; player_json(j, sizeof j); return strstr(j, "\"loading\""); }
@@ -290,7 +305,9 @@ static void run(double sec)
         if (songs_streaming()) { if (!(k & 1) || !was) songs_send(T); }
         else if (s.streaming) send_cycle(T);
         was = songs_streaming();
-        while ((n = net_tx_recv(&s.net, b, sizeof b, &a)) > 0) on_packet(b, n, &a, T);
+        n = 0;
+        while (s.net.fd >= 0 && (n = net_tx_recv(&s.net, b, sizeof b, &a)) > 0) on_packet(b, n, &a, T);
+        if (n < 0) interface_gone(T);
         timers(T);
         receiver();
         for (int w = 0; w < 1000 && loading(); w++) usleep(1000);   /* the loader is a real thread: this clock waits for it */
@@ -300,6 +317,13 @@ static double shown_pos(void) { const char *p = strstr(shown_status, "\"position
 static int track(void) { const char *p = strstr(shown_status, "\"index\":"); return p ? atoi(p + 8) : -1; }
 static bool says(const char *x) { return strstr(shown_status, x); }
 static void cmd(const char *c) { player_who w = { 0 }; char o[300]; player_command(c, &w, o, sizeof o); if (!strstr(o, "\"ok\":true")) { printf("%s: %s\n", c, o); abort(); } usleep(50000); }
+static void ask(const char *c) { player_who w = { 0 }; char o[300]; player_command(c, &w, o, sizeof o); assert(strstr(o, "\"ok\":true")); }   /* at once: nothing has been loaded since */
+static void song(int first, const char *a, const char *b)   /* the same with `play files` */
+{
+    char c[300];
+    snprintf(c, sizeof c, "play files %d\t%s%s%s", first, a, b ? "\t" : "", b ? b : "");
+    ask(c);
+}
 static void must(bool ok, const char *what) { if (!ok) { printf("FAIL %s\n%s\nplayed %u, streams %d\n", what, shown_status, nplayed, R.opens); exit(1); } printf("     %s\n", what); }
 static void standby(void) { mode_req = MODE_STANDBY; run(2); assert(s.mode == MODE_STANDBY && !R.streaming); }
 /* A frame's number: which file, and where in it */
@@ -394,6 +418,13 @@ int main(void)
     s.next_gen = 100;
     s.leader = s.on_wifi = -1;
     assert(!net_tx_open(&s.net, "eth0", NET_RAW));
+
+    puts("it starts");
+    fflush(stdout);
+    int how = 1;
+    if (!fork()) { char *a[] = { "eta-send", "--iface", "eth0", "--driver", NULL }; alarm(5); begins = true; eta_send_main(4, a); _exit(1); }
+    must(wait(&how) > 0 && !how, "eta-tui can connect before any app has played to the device");
+
     player_init();
     updates_init();
     run(2);
@@ -497,8 +528,44 @@ int main(void)
         must(s.mode == MODE_STANDBY && says("\"player\":null"), "next after the last song: nothing to play, so it stays in standby");
         play(0, -1); run(2);
         must(s.mode == MODE_NORMAL && R.streaming, "a new song plays");
-        cmd("play stop"); run(1);
+        play(0, 1); run(4); standby(); run(3);
+        must(s.mode == MODE_STANDBY && R.opens == 1 && track() == 0, ahead ? "the next song is being decoded already: silent, and it stays with the one that was heard" : "4 s into a song: silent");
+        cmd("play resume"); run(1);
+        must(s.mode == MODE_NORMAL && track() == 0 && counts(ahead ? 0 : starts[1], nplayed), "resume: it plays on there");
+        cmd("play pause"); run(1); standby(); cmd("play seek 1"); run(2);
+        must(s.mode == MODE_STANDBY && !R.streaming && fabs(shown_pos() - 1) < .01, "a seek in a paused song isn't pressing play either");
+        cmd("play resume"); run(1);
+        must(played[starts[nstarts - 1]] == num(0, RATE), "resume: it plays from there");
+        ask("play stop"); run(1);
+        song(0, files[1], NULL); timers(T += 2 * MS); mode_req = MODE_STANDBY; timers(T += 2 * MS); run(2);
+        must(s.mode == MODE_STANDBY && !R.streaming, "chosen while a song loads: silent once it is there");
+        ask("play stop"); mode_req = MODE_NORMAL; run(1);
     }
+
+    puts("a seek is for the song it was asked in");
+    snprintf(d, sizeof d, "%s/bad.wav", dir);
+    fclose(fopen(d, "wb"));
+    for (int k = 0; k < 3; k++) {   /* asked while the song loads */
+        ahead_req = k & 1; run(1);
+        nplayed = nstarts = 0;
+        song(k == 1, k == 2 ? d : files[0], files[1]); ask("play seek 3");
+        if (k < 2) ask(k ? "play prev" : "play next");
+        run(1);
+        must(played[0] == (k == 1 ? num(0, 0) : num(1, 0)), k == 0 ? "then next: the next song plays from its start" : k == 1 ? "then previous: the same" : "that file can't be read: the same");
+        ask("play stop"); run(1);
+    }
+    song(0, files[1], NULL); ask("play seek 3"); nplayed = nstarts = 0; run(1);
+    must(played[0] == num(1, 3 * RATE), "the song itself: it starts there");
+
+    puts("live, and a new song comes between two cycles");
+    for (int k = 2; k >= 0; k -= 2) {   /* another rate; the same */
+        ahead_req = 0; run(.5); play(1, -1); run(1);
+        song(0, files[k], NULL); usleep(50000); run(1);
+        bool in = false;
+        for (uint32_t i = 0; i < starts[1]; i++) in |= played[i] >> 26 != 2;
+        must(nstarts == 2 && !in && played[starts[1]] == num(k, 0), k ? "nothing of it is heard at the old rate, and it begins at its start" : "at the same rate too");
+    }
+    cmd("play stop"); run(1);
 
     puts("an update to the receiver");
     eta_update u = { 0 };
@@ -520,6 +587,16 @@ int main(void)
     must(says("\"state\":\"failed\"") && says("went back to the old one") && !updates_running(), "one that doesn't work is reported");
     play(0, -1); run(2); must(R.streaming, "and music plays again");
     cmd("play stop"); run(1);
+
+    puts("a slow drive");   /* file 1 is 7 MB, file 0 is 1 MB */
+    slow = true;
+    size_t before = nread; play(1, -1); play(0, -1); run(1);
+    must(R.streaming && played[0] == num(0, 0) && nread - before < 4 << 20, "another song is chosen while one loads: it doesn't wait for that one");
+    before = nread; play(1, 0); ask("play next"); run(1);
+    must(R.streaming && track() == 1 && played[0] == num(0, 0) && nread - before < 4 << 20, "the same with next");
+    ask("play prev"); run(1);
+    must(R.streaming && track() == 0 && played[starts[nstarts - 1]] == num(1, 0) && !says("skipped"), "and back: that one is loaded after all");
+    slow = false; cmd("play stop"); run(1);
 
     puts("which network");
     strcpy(if_req, "wlan0"); run(1);
@@ -567,6 +644,20 @@ int main(void)
     strcpy(if_req, "wlan0"); run(2);
     open_fails = true; strcpy(if_req, "eth0"); run(1);
     must(!strcmp(cfg.iface, "wlan0") && says("can't use the network interface eth0") && answers(&g[0]), "one that can't be opened changes nothing");
+
+    open_fails = false; R.there = "eth0"; R.too = NULL; ifs[2].link = false;
+    strcpy(if_req, "auto"); run(20); play(1, -1); run(3);
+    must(!strcmp(cfg.iface, "eth0") && R.streaming, "music plays over the only one there is");
+    pulled = "eth0"; run(2);
+    must(says("\"state\":\"DISCOVERING\"") && says("the network interface eth0 is gone") && says("\"interface_mode\":\"auto\""), "its adapter is pulled: the status says so");
+    must(!strcmp(if_mode, "auto") && !if_used[0], "and none is listed as in use");
+    strcpy(if_req, "eth0"); mode_req = MODE_PRIORITY; run(1);
+    must(says("can't use the network interface eth0") && says("\"interface_mode\":\"auto\"") && s.mode == MODE_PRIORITY, "and commands still work");
+    pulled = ""; run(3);
+    must(!strcmp(cfg.iface, "eth0") && !strcmp(if_used, "eth0") && R.streaming && !says("last_error") && says("\"state\":\"STREAMING\""), "it is back: the music goes on");
+    pulled = "eth0"; run(1); ifs[2].link = true; R.there = "wlan0"; run(4);
+    must(!strcmp(cfg.iface, "wlan0") && R.streaming, "or another one is there: it goes on over that");
+    pulled = ""; mode_req = MODE_NORMAL; cmd("play stop"); run(1);
 
     puts("DSD, and a DAC that takes none: made into PCM");
     dsf(3, 3072000, 188); dsf(4, 3072000, 188);   /* 2 s each */

@@ -57,7 +57,7 @@ static struct {
     bool on, paused, started, pressed;
     player_who who;
     unsigned gen;            /* a new queue: loads for the old one are dropped */
-    bool seek_req;
+    int seek_idx;            /* a seek waits for this track, -1: none */
     double seek_s;
     eta_dec *trash[MAXTRASH];
     int ntrash;
@@ -69,6 +69,7 @@ static struct {
     uint64_t d_frames, d_pos;
     bool d_dop;
     uint32_t d_dsd;          /* a DSD file: its DSD rate, else 0 */
+    struct { unsigned gen; eta_phys ph; uint32_t rate; } said;   /* player_want's last answer: player_read goes on with that alone */
     struct { uint32_t word_rate, rate; eta_phys ph; bool dither; } as;   /* DSD at this word rate (0: none) goes as PCM in this format, or as DoP (ph DSD32) */
     char err[192];           /* the last track skipped, and why */
     /* songs sent ahead (SPEC 10.4): cur and d are what is decoded, minutes before the DAC plays it */
@@ -78,7 +79,7 @@ static struct {
     int nm;
     bool held;               /* where the DAC stopped: shown until its track is loaded again */
     mark h;
-} P = { .d_idx = -1 };
+} P = { .d_idx = -1, .seek_idx = -1 };
 
 static void toss(eta_dec *d)   /* locked: the loader frees it */
 {
@@ -116,7 +117,14 @@ static bool settle(void)
     for (;;) {
         if (!P.on || P.paused) return false;
         if (P.cur >= P.n && P.songs) return false;   /* all decoded, not all played */
-        if (P.cur >= P.n) { P.on = false; fprintf(stderr, "eta-send: player: end of the queue\n"); return false; }
+        if (P.cur >= P.n) {
+            P.on = false;
+            toss(P.d);   /* `play stop` has nothing to stop any more */
+            P.d = NULL;
+            P.d_idx = -1;
+            fprintf(stderr, "eta-send: player: end of the queue\n");
+            return false;
+        }
         if (P.d_idx != P.cur) {
             toss(P.d);
             P.d = NULL;
@@ -137,8 +145,9 @@ static bool settle(void)
             P.d_dsd = P.d_ph == ETA_PHYS_DSD32 ? P.d_rate * 32 : 0;
             if (P.d_dsd && P.as.word_rate == P.d_rate) dsd_as();
         }
-        if (P.seek_req) {
-            P.seek_req = false;
+        bool seek = P.seek_idx == P.cur;
+        P.seek_idx = -1;   /* one for a track that isn't due any more goes with it */
+        if (seek) {
             uint64_t f = P.seek_s <= 0 ? 0 : (uint64_t)(P.seek_s * P.d_rate);
             if (P.d_dop) f &= ~(uint64_t)1;   /* DoP: start on a 0x05 marker frame */
             if (P.d_frames && f > P.d_frames) f = P.d_frames;
@@ -153,7 +162,7 @@ bool player_want(eta_phys *phys, uint32_t *rate)
 {
     eta_lock(&P.mu);
     bool ok = settle();
-    if (ok) { *phys = P.d_ph; *rate = P.d_rate; }
+    if (ok) { *phys = P.said.ph = P.d_ph; *rate = P.said.rate = P.d_rate; P.said.gen = P.gen; }
     eta_unlock(&P.mu);
     return ok;
 }
@@ -199,7 +208,7 @@ bool player_dsd_anew(void)
     bool r = P.d && P.d_dsd && P.d_ph != ETA_PHYS_DSD32;
     if (r) {
         P.as.word_rate = 0;
-        if (!P.seek_req) { P.seek_req = true; P.seek_s = (double)P.d_pos / P.d_rate; }
+        if (P.d_idx == P.cur && P.seek_idx != P.cur) { P.seek_idx = P.cur; P.seek_s = (double)P.d_pos / P.d_rate; }
         toss(P.d);
         P.d = NULL;
         P.d_idx = -1;
@@ -227,6 +236,7 @@ uint32_t player_read(uint8_t *out, uint32_t frames)
     eta_lock(&P.mu);
     if (P.songs && P.jump) frames = 0;   /* this stream is about to be closed: what is read now belongs into the next one */
     while (done < frames && settle()) {
+        if (P.d_ph != P.said.ph || P.d_rate != P.said.rate || P.gen != P.said.gen) break;   /* a command came since: this is for the next stream */
         if (P.songs && (!P.nm || P.m[P.nm - 1].idx != P.d_idx) && P.nm < MAXQ)
             P.m[P.nm++] = (mark){ P.put, P.d_pos, P.d_frames, P.d_idx, P.d_ph, P.d_rate, P.d_dop, P.d_dsd };
         uint32_t want = frames - done, there = P.songs ? eta_dec_ready(P.d) : want;   /* sent ahead: what isn't loaded yet comes later. Live: it is silent */
@@ -296,8 +306,7 @@ bool player_songs_jump(void)
 /* Go on in track idx at this second, whatever is decoded (locked). */
 static void go_to(int idx, double s)
 {
-    P.cur = idx;
-    P.seek_req = true;
+    P.cur = P.seek_idx = idx;
     P.seek_s = s;
 }
 
@@ -395,7 +404,8 @@ static void clear_queue(void)   /* locked */
     P.d = NULL;
     P.d_idx = -1;
     P.n = P.cur = 0;
-    P.on = P.paused = P.seek_req = P.held = P.pressed = false;
+    P.on = P.paused = P.held = P.pressed = false;
+    P.seek_idx = -1;
     P.jump = P.songs;
     P.nm = 0;
     P.err[0] = 0;
@@ -460,18 +470,15 @@ void player_command(const char *cmd, const player_who *who, char *reply, size_t 
         OK();
     } else if (!strcmp(cmd, "play next")) {
         if (P.cur + 1 >= P.n) clear_queue();
-        else if (P.held) go_to(P.cur + 1, 0);   /* a track decoded for a stream sent ahead may be somewhere in its middle */
-        else P.cur++;
+        else go_to(P.cur + 1, 0);   /* a track decoded for a stream sent ahead may be somewhere in its middle */
         P.paused = P.held = false; P.pressed = P.on; OK();
     } else if (!strcmp(cmd, "play prev")) {   /* restarts the track after 3 s, as on the Mac */
         bool restart = P.held ? (double)P.h.from / P.h.rate > 3.0 : P.d && P.d_idx == P.cur && P.d_rate && (double)P.d_pos / P.d_rate > 3.0;
-        if (restart || P.cur == 0) { P.seek_req = true; P.seek_s = 0; }
-        else if (P.held) go_to(P.cur - 1, 0);
-        else P.cur--;
+        if (restart || P.cur == 0) go_to(P.cur, 0);
+        else go_to(P.cur - 1, 0);
         P.paused = P.held = false; P.pressed = true; OK();
     } else if (!strncmp(cmd, "play seek ", 10)) {
-        P.seek_s = strtod(cmd + 10, NULL);
-        P.seek_req = true;
+        go_to(P.cur, strtod(cmd + 10, NULL));
         P.paused = P.held = false; OK();
     } else if (!strcmp(cmd, "play album-queue on") || !strcmp(cmd, "play album-queue off")) {
         eta_dec_queue = cmd[18] == 'n'; OK();   /* eta-send's main loop saves it */
@@ -484,6 +491,17 @@ void player_command(const char *cmd, const player_who *who, char *reply, size_t 
 }
 
 /* ---- the loader thread ---- */
+
+static struct { unsigned gen; int idx; } load;   /* the track it loads */
+static bool unwanted(void)   /* another queue by now, stopped, or no longer near: a slow drive mustn't keep the track that is due waiting */
+{
+    eta_lock(&P.mu);
+    bool no = load.gen != P.gen || !P.on || load.idx < P.cur || load.idx > P.cur + 1;
+    eta_unlock(&P.mu);
+    return no;
+}
+static const char GIVEN_UP[] = "given up";
+#define READ_PIECE ((size_t)1 << 20)   /* between two looks at quit() */
 
 #ifdef _WIN32
 static const char NOT_FOUND[] = "file not found";
@@ -500,7 +518,7 @@ static int open_as(const char *path, const player_who *who, const char **err)
     return fd;
 }
 
-static uint8_t *read_fd(int fd, size_t most, size_t *size, const char **err)
+static uint8_t *read_fd(int fd, size_t most, size_t *size, const char **err, bool (*quit)(void))
 {
     FILE *f = _fdopen(fd, "rb");   /* closes fd too */
     if (!f) { _close(fd); *err = "can't open the file"; return NULL; }
@@ -509,9 +527,12 @@ static uint8_t *read_fd(int fd, size_t most, size_t *size, const char **err)
     rewind(f);
     if (most && n > (long long)most) { fclose(f); *err = "the file is too large"; return NULL; }
     uint8_t *b = n > 0 ? malloc((size_t)n) : NULL;
-    if (!b || fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); fclose(f); *err = n > 0 ? "can't read the file into memory" : "empty file"; return NULL; }
+    size_t got = 0, r = 1;
+    bool off = false;
+    while (b && got < (size_t)n && r && !(off = quit && quit())) got += r = fread(b + got, 1, (size_t)n - got < READ_PIECE ? (size_t)n - got : READ_PIECE, f);
     fclose(f);
-    *size = (size_t)n;
+    if (!b || got != (size_t)n) { free(b); *err = off ? GIVEN_UP : n > 0 ? "can't read the file into memory" : "empty file"; return NULL; }
+    *size = got;
     return b;
 }
 #else
@@ -555,7 +576,7 @@ static int open_as(const char *path, const player_who *who, const char **err)
     return fd;
 }
 
-static uint8_t *read_fd(int fd, size_t most, size_t *size, const char **err)   /* closes fd */
+static uint8_t *read_fd(int fd, size_t most, size_t *size, const char **err, bool (*quit)(void))   /* closes fd */
 {
     struct stat st;
     uint8_t *b = NULL;
@@ -564,10 +585,11 @@ static uint8_t *read_fd(int fd, size_t most, size_t *size, const char **err)   /
     else if (most && (uint64_t)st.st_size > most) *err = "the file is too large";
     else if (!(b = malloc((size_t)st.st_size))) *err = "can't read the file into memory";
     else {
-        size_t got = 0;
+        size_t got = 0, all = (size_t)st.st_size;
         ssize_t r = 1;
-        while (got < (size_t)st.st_size && (r = read(fd, b + got, (size_t)st.st_size - got)) > 0) got += (size_t)r;
-        if (got < (size_t)st.st_size) { free(b); b = NULL; *err = "can't read the file"; }
+        bool off = false;
+        while (got < all && !(off = quit && quit()) && (r = read(fd, b + got, all - got < READ_PIECE ? all - got : READ_PIECE)) > 0) got += (size_t)r;
+        if (got < all) { free(b); b = NULL; *err = off ? GIVEN_UP : "can't read the file"; }
         else *size = got;
     }
     close(fd);
@@ -578,7 +600,7 @@ static uint8_t *read_fd(int fd, size_t most, size_t *size, const char **err)   /
 uint8_t *player_read_file(const char *path, const player_who *who, size_t most, size_t *size, const char **err)
 {
     int fd = open_as(path, who, err);
-    return fd < 0 ? NULL : read_fd(fd, most, size, err);
+    return fd < 0 ? NULL : read_fd(fd, most, size, err, NULL);
 }
 
 static void *loader(void *arg)
@@ -599,7 +621,8 @@ static void *loader(void *arg)
         }
         char *path = NULL;
         player_who who = P.who;
-        unsigned gen = P.gen;
+        load.gen = P.gen;
+        load.idx = pick;
         if (pick >= 0 && (path = strdup(P.q[pick].path))) P.q[pick].state = T_LOADING;
         eta_unlock(&P.mu);
         for (int i = 0; i < nj; i++) eta_dec_close(junk[i]);
@@ -610,15 +633,15 @@ static void *loader(void *arg)
         uint32_t rate = 0;
         uint64_t frames = 0;
         int fd = open_as(path, &who, &err);
-        eta_dec *d = fd < 0 ? NULL : eta_dec_open_part(fd, &ph, &rate, &frames, &err, NULL);
+        eta_dec *d = fd < 0 ? NULL : eta_dec_open_part(fd, &ph, &rate, &frames, &err, unwanted);
         if (d) close(fd);
         else if (fd >= 0) {
-            uint8_t *ram = read_fd(fd, 0, &size, &err);
+            uint8_t *ram = read_fd(fd, 0, &size, &err, unwanted);
             if (ram) d = eta_dec_open(ram, size, &ph, &rate, &frames, &err);   /* takes ram */
         }
         free(path);
         eta_lock(&P.mu);
-        if (gen == P.gen && P.q[pick].state == T_LOADING) {
+        if (load.gen == P.gen && P.q[pick].state == T_LOADING) {
             track *t = &P.q[pick];
             t->dec = d;
             t->ph = ph;
@@ -628,7 +651,7 @@ static void *loader(void *arg)
             t->state = d ? T_READY : T_FAILED;
             /* the next track not there yet: tried again until it is due. ETA Player on Windows
              * queues MP3s by the WAV it is still decoding them to. */
-            if (!d && err == NOT_FOUND && (pick != P.cur || (P.songs && P.heard < P.put))) t->state = T_NONE;
+            if (!d && (err == GIVEN_UP || (err == NOT_FOUND && (pick != P.cur || (P.songs && P.heard < P.put))))) t->state = T_NONE;
             d = NULL;
         }
         eta_unlock(&P.mu);

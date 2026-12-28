@@ -5,7 +5,7 @@
  * redistributable. Run as administrator:
  *   eta-driver install <path\to\inf>   create ROOT\ETA (once) and install the driver on it
  *   eta-driver remove                  remove every ROOT\ETA device
- * Exit 0: done; 3: installed, but Windows must restart before the device starts; else failed. */
+ * Exit 0: done; 3: done, but Windows must restart before the device starts, or is gone; else failed. */
 #include <windows.h>
 #include <setupapi.h>
 #include <newdev.h>
@@ -31,9 +31,21 @@ static int each_device(BOOL (*f)(HDEVINFO, SP_DEVINFO_DATA *))
     return n;
 }
 
+/* What was asked of the device is done only when Windows restarts: something has it open. */
+static BOOL needs_restart(HDEVINFO set, SP_DEVINFO_DATA *d)
+{
+    SP_DEVINSTALL_PARAMS_W ip = { .cbSize = sizeof ip };
+    return SetupDiGetDeviceInstallParamsW(set, d, &ip) && (ip.Flags & (DI_NEEDREBOOT | DI_NEEDRESTART));
+}
+
+static int stays;   /* remove's exit code: 0, 3 (until Windows restarts), or 1 */
+
 static BOOL remove_one(HDEVINFO set, SP_DEVINFO_DATA *d)
 {
-    if (!SetupDiRemoveDevice(set, d)) fprintf(stderr, "eta-driver: remove failed: %lu\n", GetLastError());   /* MinGW lacks DiUninstallDevice */
+    if (!SetupDiRemoveDevice(set, d)) {   /* MinGW lacks DiUninstallDevice */
+        fprintf(stderr, "eta-driver: can't remove the device: %lu (run as administrator)\n", GetLastError());
+        stays = 1;
+    } else if (!stays && needs_restart(set, d)) stays = 3;
     return TRUE;
 }
 
@@ -45,8 +57,7 @@ static BOOL restart_one(HDEVINFO set, SP_DEVINFO_DATA *d)
     SP_PROPCHANGE_PARAMS p = { { sizeof(SP_CLASSINSTALL_HEADER), DIF_PROPERTYCHANGE }, DICS_PROPCHANGE, DICS_FLAG_GLOBAL, 0 };
     if (!SetupDiSetClassInstallParamsW(set, d, &p.ClassInstallHeader, sizeof p) || !SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set, d))
         restarted_ok = FALSE;
-    SP_DEVINSTALL_PARAMS_W ip = { .cbSize = sizeof ip };
-    if (SetupDiGetDeviceInstallParamsW(set, d, &ip) && (ip.Flags & (DI_NEEDREBOOT | DI_NEEDRESTART))) restarted_ok = FALSE;
+    if (needs_restart(set, d)) restarted_ok = FALSE;
     return TRUE;
 }
 
@@ -85,8 +96,9 @@ int wmain(int argc, wchar_t **argv)
     if (argc == 3 && !wcscmp(argv[1], L"install")) return install(argv[2]);
     if (argc == 2 && !wcscmp(argv[1], L"remove")) {
         int n = each_device(remove_one);
-        printf("eta-driver: removed %d device(s)\n", n);
-        return 0;
+        if (stays == 1) printf("eta-driver: Speakers (ETA) is still installed\n");
+        else printf("eta-driver: removed %d device(s)%s\n", n, stays ? "; restart Windows to finish" : "");
+        return stays;
     }
     fprintf(stderr, "usage: eta-driver install <inf> | eta-driver remove   (as administrator)\n");
     return 2;

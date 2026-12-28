@@ -96,7 +96,7 @@ static int list_interfaces(net_if *l, char mode[80])
     return n;
 }
 
-static char *interfaces_json(void)
+static char *interfaces_json(bool any)
 {
     static net_if l[MAX_IFS];   /* one thread serves */
     char mode[80], a[200], b[300];
@@ -108,7 +108,7 @@ static char *interfaces_json(void)
     for (int i = 0; i < n; i++)
         k += snprintf(o + k, cap - (size_t)k, "%s{\"name\":%s,\"kind\":\"%s\",\"label\":%s,\"mtu\":%u,\"link\":%s,\"selected\":%s}", i ? "," : "",
                       quoted(l[i].name, a, sizeof a), l[i].wifi ? "wifi" : "ethernet", quoted(l[i].label, b, sizeof b), l[i].mtu, l[i].link ? "true" : "false",
-                      i ? "false" : "true");
+                      i || !any ? "false" : "true");
     snprintf(o + k, cap - (size_t)k, "]}");
     return o;
 }
@@ -128,9 +128,9 @@ static char *reply_for(char *cmd, const player_who *who)
     int i = !strcmp(cmd, "status") ? 0 : !strcmp(cmd, "peers") ? 1 : !strcmp(cmd, "interfaces") ? 2 : -1;
     if (i == 2) {
         eta_lock(&mu);
-        bool any = if_name[0];
+        bool known = if_mode[0], any = if_name[0];   /* none in use: its adapter is out */
         eta_unlock(&mu);
-        char *o = any ? interfaces_json() : NULL;
+        char *o = known ? interfaces_json(any) : NULL;
         if (o) return o;
     }
     if (i >= 0) {

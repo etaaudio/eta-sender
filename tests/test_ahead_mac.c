@@ -5,12 +5,14 @@
  * by hand: test_ahead_mac <scene> (its log on stderr). SPDX-License-Identifier: MIT */
 #include "etad.h"
 #include "eta_ahead.h"
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #define MS 1000000ull
@@ -317,6 +319,23 @@ static void buttons(void)   /* pause and go on at random moments; then next, bac
     end();
     UNTIL(!r.open, 500);
 }
+static void slow_next(void)   /* the song that was chosen takes long to open: what was heard last stays shown, not one that is only stored */
+{
+    static play_req q;
+    const char *err;
+    int e[2];
+    assert(!pipe(e));
+    q = (play_req){ .file = true, .n = 3, .start = 1, .fd = { e[0], file(1, HZ, HZ * 4), file(2, HZ, HZ * 2) }, .name = { "slow", "heard", "stored" } };
+    assert(!play_start(&q, &err));
+    UNTIL(begun(), 1000);
+    ms(1500); double was = info().position_s; play_skip(-1); ms(200);
+    play_status o = info();
+    assert(was > 0.2 && o.index == 1 && !strcmp(o.name, "heard") && o.duration_s == 4 && o.position_s >= was && o.position_s < was + 0.5);
+    assert(write(e[1], (uint8_t[16]){ "ETALIVE1\x00\x77\x01\0\x18\1" }, 16) == 16);   /* there it is */
+    UNTIL(!info().index, 1000);
+    end();
+    close(e[1]);
+}
 static void away_pause(void)   /* pause without a network: it plays on, and stops when it hears of it */
 {
     uint32_t len[1] = { HZ * 9 };
@@ -359,6 +378,29 @@ static void taken(void)   /* another Mac takes it while we don't hear each other
     UNTIL(!play_active(), 9000);
     show();
     assert(heard[nh - 1].to == (int)len[0] + 1 && heard[1].from <= heard[0].to);
+}
+static void unpaired(void)   /* the receiver doesn't play on what it has stored; here it pairs again by itself, and the song goes on */
+{
+    uint32_t len[1] = { HZ * 5 };
+    start(1, one, len);
+    UNTIL(begun(), 1000);
+    ms(1000); assert(!control_pair_reset() && closes == 1);
+    UNTIL(!play_active(), 9000);
+    show();
+    assert(opens == 2 && heard[nh - 1].to == (int)len[0] + 1 && (nh == 1 || (heard[1].from <= heard[0].to && heard[0].to - heard[1].from < (int)HZ / 5)));
+}
+static void standby(void)   /* while a song plays: it is paused, and the next press plays on from there */
+{
+    const char *err;
+    uint32_t len[1] = { HZ * 9 };
+    start(1, one, len);
+    UNTIL(begun(), 1000);
+    ms(1000); assert(!control_set_sender_mode("standby", &err)); ms(600);
+    assert(!r.open && play_active() && info().paused && opens == 1);
+    play_toggle(); UNTIL(begun(), 1500); ms(300);
+    show();
+    assert(control_sender_mode() == SENDER_NORMAL && !info().paused && (nh == 1 || heard[1].from == heard[0].to));
+    end();
 }
 static void formats(void)   /* another rate: another stream, once the first has been played */
 {
@@ -531,14 +573,32 @@ static void radio(void)   /* never sent ahead; every frame once; silence in a ga
     assert(aheads == 1);
     whole(1, len);
 }
+static void no_radio(void)   /* one that isn't there yet, one that went, and one that comes late */
+{
+    char f[] = "/tmp/ahead-pipe-XXXXXX", p[40];
+    assert(mkdtemp(f)); snprintf(p, sizeof p, "%s/p", f);
+    int e[2], in;
+    pthread_t t;
+    assert(!pipe(e)); files(1, e); ms(300); assert(play_active());
+    play_stop(); UNTIL(!play_active(), 300); close(e[1]);   /* Stop is at once */
+    assert(!pipe(e)); files(1, e); ms(300); assert(play_active());
+    close(e[1]); UNTIL(!play_active(), 300);   /* it goes without a sound */
+    assert(!mkfifo(p, 0600)); in = open(p, O_RDONLY | O_NONBLOCK); close(open(p, O_WRONLY)); unlink(p);
+    files(1, &in); UNTIL(!play_active(), 300);   /* it went before we looked */
+    assert(!mkfifo(p, 0600)); in = open(p, O_RDONLY | O_NONBLOCK);
+    files(1, &in); ms(1000); assert(play_active());
+    air = open(p, O_WRONLY); unlink(p); rmdir(f); pthread_create(&t, NULL, station, NULL);
+    UNTIL(begun(), 1500); end();
+}
 static void other_dac_live(void) { cannot = true; other_dac(); }
 
 static const struct { const char *name; void (*f)(void); } scene[] = {
     { "three songs, 5% lost", songs }, { "breaks shorter than what is stored", break_ }, { "a break that is longer", dry }, { "the end during a break", ended },
-    { "pause, next, back, jump", buttons }, { "a pause during a break", away_pause }, { "the receiver restarts", restart }, { "another sender takes it", taken },
+    { "pause, next, back, jump", buttons }, { "the next one takes long to open", slow_next }, { "a pause during a break", away_pause }, { "the receiver restarts", restart }, { "another sender takes it", taken },
+    { "unpaired", unpaired }, { "standby, and play pressed", standby },
     { "songs in other formats", formats }, { "a song larger than the memory", small }, { "switched off and on; an older receiver", setting }, { "28 skips, not sent ahead", skips },
     { "DSD to a DAC without it", no_dsd }, { "another DAC, without DSD", other_dac }, { "the same, not sent ahead", other_dac_live },
-    { "crossfeed, set while a song plays", feed_ }, { "a radio station, which isn't", radio } };
+    { "crossfeed, set while a song plays", feed_ }, { "a radio station, which isn't", radio }, { "a station that doesn't come, or late", no_radio } };
 #define N (int)(sizeof scene / sizeof *scene)
 
 static pid_t run(const char *me, int i)

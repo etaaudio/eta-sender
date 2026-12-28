@@ -91,15 +91,21 @@ static uint32_t source_bits(const AudioStreamBasicDescription *f)
 
 enum { LIVE_HEAD = 16, LIVE_S = 4 };   /* "ETALIVE1", the rate (little-endian), the bits (16 or 24), 1 for the source's own bits, 2 zeros */
 
-static dec *live_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err)
+static dec *live_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err, bool (*quit)(void))
 {
     uint8_t h[LIVE_HEAD];
     size_t got = 0;
     dec *d = NULL;
+    bool there = false;   /* the sender has opened its end, or never will */
+    struct stat st;
     fcntl(fd, F_SETFL, O_NONBLOCK);
-    for (int i = 0; got < sizeof h && i < 500; i++) {   /* 5 s at most: the sender may have to open its end first */
+    for (int i = 0; got < sizeof h && i < 500 && !(quit && quit()); i++) {   /* 5 s at most: the sender may have to open its end first */
+        there |= !fstat(fd, &st) && !st.st_nlink;   /* no name to open it by. Asked before the read: ETA Player removes the name once it has opened it */
         ssize_t k = read(fd, h + got, sizeof h - got);
-        if (k > 0) got += (size_t)k; else usleep(10000);
+        if (k > 0) got += (size_t)k;
+        there |= k > 0 || (k < 0 && errno == EAGAIN);
+        if (!k && there) break;   /* it has closed its end */
+        if (k <= 0) usleep(10000);
     }
     uint32_t r = got < sizeof h ? 0 : (uint32_t)h[8] | (uint32_t)h[9] << 8 | (uint32_t)h[10] << 16 | (uint32_t)h[11] << 24;
     if (memcmp(h, "ETALIVE1", 8) || got < sizeof h || (h[12] != 16 && h[12] != 24) || r < 8000 || r > 384000) { *err = "not live sound"; goto fail; }
@@ -163,7 +169,7 @@ dec *dec_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const ch
 {
     size_t size = 0;
     struct stat st;
-    if (fd >= 0 && !fstat(fd, &st) && S_ISFIFO(st.st_mode)) return live_open(fd, phys, rate, frames, err);
+    if (fd >= 0 && !fstat(fd, &st) && S_ISFIFO(st.st_mode)) return live_open(fd, phys, rate, frames, err, quit);
     *err = NULL;
     dec *d = dec_open_part(fd, phys, rate, frames, quit);
     uint8_t *ram = d ? NULL : ram_load(fd, &size, quit);
