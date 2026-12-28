@@ -530,11 +530,14 @@ static void *station(void *x)
     uint8_t h[16] = "ETALIVE1\x00\x77\x01\0\x18\1";   /* 96 kHz, 24 bits, exact */
     if (write(air, h, 16) != 16) return NULL;
     static uint8_t p[HZ * 6];
-    for (int n = (int)HZ;; n = (int)HZ / 50) {   /* a second at once, then as it plays */
+    uint64_t from = etad_now_ns(), given = 0, due;
+    for (int n = (int)HZ;;) {   /* a second at once, then as it plays: by the clock, as a busy Mac sleeps longer than asked and the station would fall behind */
         for (int i = 0; i < n; i++) { uint32_t v = (uint32_t)++sent; uint8_t *k = p + i * 6; k[0] = 1; k[1] = 2; k[2] = 3; k[3] = (uint8_t)v; k[4] = (uint8_t)(v >> 8); k[5] = (uint8_t)(v >> 16); }
         for (int at = 0; at < n * 6;) { ssize_t k = write(air, p + at, (size_t)(n * 6 - at)); if (k <= 0) { cut = true; return NULL; } at += (int)k; }
         usleep(20000);
-        while (hush) usleep(1000);
+        if (hush) { while (hush) usleep(1000); from = etad_now_ns(); given = 0; }
+        due = (etad_now_ns() - from) * HZ / 1000000000ull - given;
+        given += (uint64_t)(n = due < HZ ? (int)due : (int)HZ);
     }
 }
 static void radio(void)   /* never sent ahead; every frame once; silence in a gap; Stop closes the pipe; then a song as always */
