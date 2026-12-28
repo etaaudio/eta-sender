@@ -1,6 +1,7 @@
 # Windows sender (MSYS2 UCRT64: pacman -S mingw-w64-ucrt-x86_64-gcc make). Run from windows/: make
 # ponytail: plain make, like linux/ and mac/; a Visual Studio project only if someone needs MSVC.
 CC      ?= gcc
+WINDRES ?= windres
 CFLAGS  ?= -O2 -g
 CFLAGS  += -std=c11 -Wall -Wextra -Werror -DNET_UDP_ONLY -D_WIN32_WINNT=0x0A00 -I../eta-protocol/common -I../linux/eta-send -I.
 COMMON  := ../eta-protocol/common
@@ -26,7 +27,7 @@ eta-driver.exe: eta_driver.c
 
 # The ETA tab in Speakers (ETA) > Properties; install.ps1 registers it.
 eta-proppage.dll: proppage.c proppage.h proppage.rc
-	windres proppage.rc -o proppage.res.o
+	$(WINDRES) proppage.rc -o proppage.res.o
 	$(CC) $(CFLAGS) -shared proppage.c proppage.res.o -o $@ -Wl,--kill-at -lws2_32 -lcomctl32 -luuid -lole32 -static
 	rm -f proppage.res.o
 
