@@ -1751,6 +1751,7 @@ static void merror(member *m, const eta_tlv_index *t, uint64_t now)
 static int member_of(int ifi, const eta_ctrl_hdr *h, const eta_tlv_index *t, const uint8_t src[6], uint64_t now)
 {
     const uint8_t *devid = h->type == ETA_T_CAPS ? caps_devid(t) : NULL;
+    if (!c.mode_auto && strcmp(c.ifs[ifi].name, c.mode_name)) return 0;   /* the user chose another interface */
     for (int i = 1; i < ng; i++) {
         member *m = &g[i];
         if (!m->paired) continue;
@@ -3408,6 +3409,13 @@ int control_set_interface(const char *name, const char **err)
         c.status_armed = false;
         c.rx.have = false;
         c.last_error[0] = 0;
+        for (int i = 1; i < ng && !aut; i++) {   /* a group: the others are on this interface too, or not at all */
+            member *m = &g[i];
+            if (!m->paired || m->ifi == found) continue;
+            if (m->st == STREAMING || m->st == OPENING || m->st == CLOSING) send_mclose(m, now);
+            mleave(m, now, DISCOVERING);
+            m->max_packet = 0;
+        }
         char p[512];
         path(p, sizeof p, "interface");
         if (eta_state_save(p, aut ? "auto\n" : c.mode_name, aut ? 5 : strlen(c.mode_name)))

@@ -190,6 +190,13 @@ int main(void)
     R[D].on = true; run(2); choose(BETA "," KITCHEN); music = true; run(10); assert(R[OLD].playing && R[D].playing);
     R[OLD].playing = false; R[OLD].epoch = 0x55; WAIT(c.st == PROBING); choose(KITCHEN); run(60); assert(!R[OLD].playing && R[D].playing && R[D].opens == 1 && chosen() == 1);
 
+    begin("only the cable is chosen while one of the group plays over Wi-Fi: that one stops", "");
+    set_wifi(true); R[D].on = true; run(2); choose(BETA "," KITCHEN); music = true; run(10); assert(R[OLD].playing && R[D].playing);
+    assert(!control_set_interface("en3", &e) && !R[D].playing);
+    { int n = R[D].opens; run(20); assert(R[OLD].playing && !R[D].playing && R[D].opens == n); }
+    puts("     any path again: it is back");
+    assert(!control_set_interface("auto", &e)); run(10); assert(R[OLD].playing && R[D].playing);
+
     /* ---- SPEC 11.7: ETA's defaults are being tried ---- */
 #define TRYING(what) do { begin(what, ""); settings(2000); R[OLD].how = ONLY_DEFAULTS; R[D].on = true; music = true; WAIT(c.trial.st == TRY_ON && R[OLD].playing); assert(cycle_now() == 500); } while (0)
     TRYING("another receiver is chosen while ETA's defaults are tried: the user's cycle is used for it");
