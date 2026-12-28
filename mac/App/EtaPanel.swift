@@ -345,15 +345,19 @@ struct EtaPanel: View {
         return apart(Picker(selection: now) { ForEach(all, id: \.0) { Text($0.1).tag($0.0) } } label: { label }, all.first { $0.0 == now.wrappedValue }?.1 ?? now.wrappedValue, label)
     }
 
-    @ViewBuilder func expert(_ paired: Bool) -> some View {
-        steps
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 8, alignment: .top)], spacing: 8) { ForEach(tiles) { ReadingTile(r: $0) } }.padding(.vertical, 4)
+    /// What ETA does to the sound for a receiver: in view, as an output of this Mac has it.
+    @ViewBuilder var sound: some View {
         setting("DSD", "waveform", Binding(get: { p.status["dsd"] as? String ?? "auto" }, set: { p.run("dsd \($0)") }), [("auto", "Automatic"), ("native", "Native"), ("dop", "DoP"), ("pcm", "PCM")])
-            .help("DSD the DAC can't play is converted to PCM. No DAC says whether it knows DoP: if you hear only faint noise, choose PCM.")
+            .help("Automatic: native DSD if the DAC takes it, else converted to PCM. Choose DoP only if your DAC supports it: on others you hear only faint noise.")
         if let dither = p.status["dither"] as? String {
             setting("Dither", "dice", Binding(get: { dither }, set: { p.run("dither \($0)") }), [("auto", "Automatic"), ("on", "On"), ("off", "Off")])
                 .help("Automatic: only when ETA changes the sound: DSD converted to PCM, and crossfeed. On: also for other apps' sound. Off: never. Songs that are sent bit-perfect are never dithered.")
         }
+    }
+
+    @ViewBuilder func expert(_ paired: Bool) -> some View {
+        steps
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 8, alignment: .top)], spacing: 8) { ForEach(tiles) { ReadingTile(r: $0) } }.padding(.vertical, 4)
         let ifs = p.interfaces["interfaces"] as? [[String: Any]] ?? []
         let path = p.interfaces["mode"] as? String ?? "auto"
         setting("Network", "network", Binding(get: { path }, set: { p.run("interface \($0)") }),
@@ -441,6 +445,7 @@ struct EtaPanel: View {
                 if let old = p.status["switched_from"] as? String { Text("Now using \(s("receiver")). \(old) stopped responding.").foregroundStyle(.orange).font(.caption) }
                 if let t = p.status["notice"] as? String { Text(t).foregroundStyle(.orange).font(.caption) }
             }
+            if paired { Section("Sound") { sound } }
             if !sidebar {
                 Section { DisclosureGroup("Details for Experts", isExpanded: $details) { expertRows(paired) } }
                 if !tell.quiet { Section { Warning(tell: tell) } }

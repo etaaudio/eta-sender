@@ -76,7 +76,7 @@ static struct {
     char last_error[192];             /* shown in status until the next CAPS from the peer */
     peer_list seen;                   /* receivers heard recently, any interface */
     bool failover;                    /* SPEC 11.2: off unless the user turns it on */
-    int dsd_mode;                     /* DSD files: DSD_AUTO (native if the receiver lists it, else DoP, else PCM), DSD_NATIVE, DSD_DOP, DSD_PCM */
+    int dsd_mode;                     /* DSD files: DSD_AUTO (native if the receiver lists it, else PCM), DSD_NATIVE, DSD_DOP, DSD_PCM */
     int dither;                       /* dither_names */
     char feed[40];                    /* crossfeed: off, or dB, Hz and us */
     unsigned fo_round;                /* T_HELLO rounds in FAULT: which other path to try */

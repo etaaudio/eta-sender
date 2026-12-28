@@ -82,7 +82,7 @@ static struct {
     uint32_t rate, max_packet;   /* max_packet 0 = interface MTU */
     uint32_t cycle_us;           /* --cycle (SPEC 1.6): 125..4000 us, default 500 */
     uint32_t cycle_set;          /* the chosen cycle; cycle_us falls back to 500 for an older receiver */
-    int dsd;                     /* DSD files: 0 auto (native if the DAC lists it, else DoP, else PCM), 1 native, 2 DoP, 3 PCM */
+    int dsd;                     /* DSD files: 0 auto (native if the DAC lists it, else PCM), 1 native, 2 DoP, 3 PCM */
     int dither;                  /* 0 auto (only what we change: DSD made into PCM, crossfeed), 1 on (also for float sound), 2 off */
     char feed[40];               /* crossfeed: "" or off, or dB, Hz and us */
     double seconds;
