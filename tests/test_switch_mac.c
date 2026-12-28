@@ -121,6 +121,7 @@ int main(void)
     cases();
 
     /* ---- SPEC 11.8, for the first receiver too ---- */
+    const char *e;
     begin("the first of a group is off for over a minute and joins again by itself: never taken from another computer either", "");
     music = true; run(8); R[D].on = true; run(2); choose(BETA "," KITCHEN); run(5); off(OLD); run(70); assert(chosen() == 1); R[OLD].on = true; run(20);
     assert(R[OLD].playing && R[D].playing && R[D].opens == 1);
@@ -161,6 +162,10 @@ int main(void)
     music = true; run(5); R[D].on = true; R[D].off = 3000000; WAIT(R[D].playing); run(2); music = false; run(12);
     R[D].off = 0; R[D].knows = false; music = true; WAIT(R[D].playing); run(.1); R[D].knows = true; run(20); assert(R[D].playing && R[OLD].playing && chosen() == 2);   /* its first report comes a moment after the stream began */
 
+    begin("a new receiver is put in a group before it has played 5 s by itself: a third still joins", "");
+    R[D].on = true; run(2); assert(c.trial.st == TRY_WATCH); choose(BETA "," KITCHEN); music = true; run(10); assert(R[D].playing && R[OLD].playing);
+    R[C].on = true; run(20); assert(R[C].playing && chosen() == 3 && R[OLD].opens == 1);
+
     begin("nobody was chosen, and another joined by itself; it goes, then unpaired: whoever answers first", "");
     R[D].on = true; music = true; run(20); assert(R[D].playing); off(D); run(70); music = false; run(12); assert(ng == 1 && c.pr.paired && saved_choice(""));
     assert(!control_pair_reset()); off(OLD); R[C].on = true; run(3); ON("Bedroom");
@@ -179,6 +184,20 @@ int main(void)
     begin("the first is taken out while its packet size is being asked for: it stays out", "");
     R[D].on = true; run(2); choose(BETA "," KITCHEN); music = true; run(10); assert(R[OLD].playing && R[D].playing);
     R[OLD].playing = false; R[OLD].epoch = 0x55; WAIT(c.st == PROBING); choose(KITCHEN); run(60); assert(!R[OLD].playing && R[D].playing && R[D].opens == 1 && chosen() == 1);
+
+    /* ---- SPEC 11.7: ETA's defaults are being tried ---- */
+#define TRYING(what) do { begin(what, ""); settings(2000); R[OLD].how = ONLY_DEFAULTS; R[D].on = true; music = true; WAIT(c.trial.st == TRY_ON && R[OLD].playing); assert(cycle_now() == 500); } while (0)
+    TRYING("another receiver is chosen while ETA's defaults are tried: the user's cycle is used for it");
+    choose(KITCHEN); run(20); assert(R[D].playing && R[D].cycle == 2000 && cycle_now() == 2000);
+    TRYING("the same, unpaired");
+    assert(!control_pair_reset()); off(OLD); run(20); assert(R[D].playing && R[D].cycle == 2000 && cycle_now() == 2000);
+    TRYING("the same, put in a group");
+    choose(BETA "," KITCHEN); run(5); assert(R[D].playing && R[D].cycle == 2000 && cycle_now() == 2000 && c.trial.st == TRY_OFF);
+    TRYING("the same, and a buffer is chosen by hand");
+    assert(!control_rx_set(100000, NULL, &e)); run(10); assert(R[OLD].buffer == 100000 && cycle_now() == 2000 && c.trial.st == TRY_OFF);
+    TRYING("a buffer only the cycle being tried fits in: that cycle is kept");
+    assert(!control_rx_set(3000, NULL, &e)); run(10); assert(R[OLD].buffer == 3000 && cycle_now() == 500);
+    { char p[512], v[16] = ""; path(p, sizeof p, "cycle_us"); assert(eta_state_load(p, v, sizeof v - 1) > 0 && !strcmp(v, "500\n")); }
 
     begin("the receiver chosen by name: the choice moves too, for the next start", "Beta-OS");
     off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS");
@@ -227,7 +246,6 @@ int main(void)
     atomic_store(&shm->io_running, 0); run(5);
 
     begin("standby: nothing is sent until play is pressed; any other mode stays", "");
-    const char *e;
     assert(!control_set_sender_mode("standby", &e)); music = true; run(3); assert(!R[OLD].opens);
     control_play(); assert(control_sender_mode() == SENDER_NORMAL); run(3); assert(R[OLD].playing);
     assert(!control_set_sender_mode("priority", &e)); control_play(); assert(control_sender_mode() == SENDER_PRIORITY);

@@ -1171,7 +1171,7 @@ static void on_caps(const uint8_t *b, size_t len, const eta_tlv_index *t, int if
         if (devid) { c.pr.has_id = true; memcpy(c.pr.id, devid, ETA_DEVID_LEN); }
         strlcpy(c.pr.ifname, c.ifs[ifi].name, sizeof c.pr.ifname);
         save_pair();
-        c.trial.st = ng == 1 ? TRY_WATCH : TRY_OFF;
+        try_anew(&c.trial, ng == 1, &c.cycle_us);
         if (c.on_wifi == 1) c.on_wifi = -1;   /* a new receiver: it needs the sizes for Wi-Fi too */
     } else {
         int m = pair_match(&c.pr, src, c.ifs[ifi].name, devid);
@@ -2936,7 +2936,7 @@ static void pair_with(const peer_seen *d, const char *id, uint64_t now)
     c.rx.have = false;
     c.last_error[0] = c.switched_from[0] = 0;
     c.lost_rounds = 0, c.lost_at = 0;
-    c.trial.st = ng == 1 ? TRY_WATCH : TRY_OFF;
+    try_anew(&c.trial, ng == 1, &c.cycle_us);
     if (c.on_wifi == 1) c.on_wifi = -1;
     if (has_id) gone_del(c.gone, devid);
     go(DISCOVERING);
@@ -3031,6 +3031,7 @@ static void apply_group(char sel[][65], int k, uint64_t now)
         else unpair_now(now);
         if (played) c.trial.st = TRY_OFF;   /* it played on its own already */
     }
+    if (k > 1) try_anew(&c.trial, false, &c.cycle_us);   /* SPEC 11.7: never in a group */
     if (c.any) {   /* for the next start, and from now on once one is left: whoever answers first */
         save_group("");
         if (k == 1) c.any = false, g[0].sel[0] = 0;
@@ -3138,7 +3139,12 @@ int control_rx_set(uint32_t buffer_us, const char *output_id, const char **err)
         if (output_id && !n) { e = "bad output id"; r = -1; return; }
         uint8_t bv[4], tag, bn = (uint8_t)eta_buffer_set(buffer_us, bv, &tag);
         eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, c.epoch);
-        if (buffer_us) { ADD(tag, bv, bn); c.trial.st = TRY_OFF; }
+        if (buffer_us) {
+            uint32_t tried = c.cycle_us;
+            ADD(tag, bv, bn);
+            try_anew(&c.trial, false, &c.cycle_us);   /* the user's own choice from here, so their cycle too */
+            if (buffer_us < 2 * c.cycle_us) c.cycle_us = tried, save_cycle();   /* but only the one being tried fits this buffer */
+        }
         for (int i = 0; i < n; i++) ADD(ETA_TAG_OUTPUT_ID, ids[i], (uint8_t)strlen(ids[i]));
         send_ctrl(c.pr.mac);   /* the reply is a CAPS with the new settings, or ERROR BAD_SETTING */
         fprintf(stderr, "etad: asked the receiver for%s%s%s\n", buffer_us ? " a new buffer level" : "",
