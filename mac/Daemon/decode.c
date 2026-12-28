@@ -147,6 +147,8 @@ void dec_set_dop(dec *d)
     if (d->dsd) eta_dec_set_dop(d->dsd);
 }
 
+bool dec_set_pcm(dec *d, uint32_t phys, uint32_t rate, bool dither) { return d->dsd && eta_dec_set_pcm(d->dsd, (eta_phys)phys, rate, dither); }
+
 uint32_t dec_read(dec *d, uint8_t *out, uint32_t frames)
 {
     if (d->dsd) return eta_dec_read(d->dsd, out, frames);

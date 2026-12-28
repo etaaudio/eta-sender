@@ -35,6 +35,7 @@ drv_format drv_get_format(void);
 /* `frames` stereo frames in wire format `w`; missing audio becomes silence. `owed`: frames due
  * after these that the next calls will ask for (a late sender's backlog), so they are kept.
  * They are in the format drv_get_format() last told; silence once the device has another. */
+extern eta_dither *drv_dither;   /* for float, set by main.c; NULL: bypassed */
 void drv_read(eta_format w, uint8_t *out, uint32_t frames, uint32_t owed);
 
 /* Make the device play at nominal * (1 + ppb / 1e9): the sender's DAC offset. */

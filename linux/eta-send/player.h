@@ -27,13 +27,17 @@ uint8_t *player_read_file(const char *path, const player_who *who, size_t most, 
 void player_command(const char *cmd, const player_who *who, char *reply, size_t cap);
 
 /* Main loop. What to send now: true with the format of the track that is due (native DSD,
- * or DoP after player_dop), false when nothing plays (stopped, paused, or still loading). */
+ * or DoP after player_dop, or PCM after player_pcm), false when nothing plays (stopped, paused, or still loading). */
 bool player_want(eta_phys *phys, uint32_t *rate);
 
 /* Main loop: the DAC lists no native DSD at this rate: send this track (and following DSD
  * tracks at the same rate) as DoP. */
 void player_dop(void);
-/* The DSD setting changed: forget the DoP choice auto made for the following tracks. */
+/* The same with PCM in this format (eta_dsd_way chose it). false: it can't be made into that. */
+bool player_pcm(eta_phys phys, uint32_t rate, bool dither);
+/* The track due is DSD that goes as DoP or PCM, for a DAC that is gone: load it anew, at the same place. false: it isn't. */
+bool player_dsd_anew(void);
+/* The DSD setting or the DAC changed: forget how the following tracks were to go. */
 void player_dsd_changed(void);
 
 /* Main loop: the DAC takes no form of this track: skip it, saying why. */

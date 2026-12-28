@@ -72,7 +72,7 @@ static char *reply_for(char *cmd)
         err = "could not save the failover setting";
     } else if (!strncmp(cmd, "dsd ", 4)) {
         int m = dsd_parse(cmd + 4);
-        if (m < 0 || strlen(cmd + 4) != strlen(dsd_names[m])) err = "dsd takes auto, native or dop";
+        if (m < 0 || strlen(cmd + 4) != strlen(dsd_names[m])) err = "dsd takes auto, native, dop or pcm";
         else if (control_set_dsd(m) == 0) return strdup("{\"ok\":true}\n");
         else err = "could not save the dsd setting";
     } else if (!strcmp(cmd, "play pause") || !strcmp(cmd, "play resume") || !strcmp(cmd, "play next") ||
@@ -114,6 +114,8 @@ static char *reply_for(char *cmd)
         if (control_set_sender_mode(cmd + 7, &err) == 0) return strdup("{\"ok\":true}\n");
     } else if (!strncmp(cmd, "autoswitch ", 11)) {   /* SPEC 11.5: on or off */
         if (control_set_autoswitch(cmd + 11, &err) == 0) return strdup("{\"ok\":true}\n");
+    } else if (!strncmp(cmd, "dither ", 7)) {   /* auto, on or off */
+        if (control_set_dither(cmd + 7, &err) == 0) return strdup("{\"ok\":true}\n");
     } else if (!strcmp(cmd, "unpair")) {
         if (control_pair_reset() == 0) return strdup("{\"ok\":true}\n");
         err = "could not remove the pairing file";

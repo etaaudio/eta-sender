@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "source_wasapi.h"
-#include "eta_format.h"
+#include "source_drv.h"   /* drv_dither */
 
 #define FIFO_FRAMES (1u << 18)          /* power of two; > 1 s at 192 kHz */
 #define TARGET_MS   60                  /* FIFO depth the sender aims for */
@@ -230,7 +230,7 @@ void loop_read(eta_format w, uint8_t *out, uint32_t frames)
         atomic_store_explicit(&L.tail, t, memory_order_release);
     }
     L.st.fifo_ms = L.rate ? (uint32_t)((h - t) * 1000 / L.rate) : 0;
-    eta_convert(ETA_PHYS_F32, w, (const uint8_t *)tmp, out, frames);
+    eta_convert_dithered(drv_dither, ETA_PHYS_F32, w, (const uint8_t *)tmp, out, frames);
 }
 
 loop_stats loop_get_stats(void) { return L.st; }

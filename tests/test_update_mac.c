@@ -9,6 +9,7 @@ static uint64_t T = 1000000000000ull;
 uint64_t pretend_now_ns(void) { return T; }
 etad_t W;
 _Atomic int sender_pace;
+_Atomic bool sender_dither;
 const uint8_t etad_broadcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 static const uint8_t mac[6] = { 2, 0, 0, 0, 0, 1 };
 static bpf_if ifs[1] = { { .fd = 1, .name = "en3", .mtu = 1500, .ufd = -1 } };

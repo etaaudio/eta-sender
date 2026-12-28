@@ -83,10 +83,19 @@ Play to another receiver by itself when yours is gone (default on). Off: ETA wai
 .BI cycle " us"
 Send cycle, 125 to 4000 \(mcs (default 500); longer means fewer, bigger packets.
 .TP
-.BR dsd " auto|native|dop"
+.BR dsd " auto|native|dop|pcm"
 How DSD files go (beta):
 .B auto
-sends native DSD if the DAC takes it, else DoP.
+sends native DSD if the DAC takes it, else DoP, else PCM.
+A DAC that can't take what you chose gets PCM.
+.TP
+.BR dither " auto|on|off"
+.B auto
+(the default): only for DSD made into PCM.
+.BR on :
+also when other apps' sound is rounded to the DAC's bits, such as below full volume.
+.BR off :
+never.
 .SS Bit-perfect player
 These skip macOS's mixer.
 Administrators only.

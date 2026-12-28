@@ -348,7 +348,12 @@ struct EtaPanel: View {
     @ViewBuilder func expert(_ paired: Bool) -> some View {
         steps
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 8, alignment: .top)], spacing: 8) { ForEach(tiles) { ReadingTile(r: $0) } }.padding(.vertical, 4)
-        setting("DSD", "waveform", Binding(get: { p.status["dsd"] as? String ?? "auto" }, set: { p.run("dsd \($0)") }), [("auto", "Automatic"), ("native", "Native"), ("dop", "DoP")])
+        setting("DSD", "waveform", Binding(get: { p.status["dsd"] as? String ?? "auto" }, set: { p.run("dsd \($0)") }), [("auto", "Automatic"), ("native", "Native"), ("dop", "DoP"), ("pcm", "PCM")])
+            .help("DSD the DAC can't play is converted to PCM. No DAC says whether it knows DoP: if you hear only faint noise, choose PCM.")
+        if let dither = p.status["dither"] as? String {
+            setting("Dither", "dice", Binding(get: { dither }, set: { p.run("dither \($0)") }), [("auto", "Automatic"), ("on", "On"), ("off", "Off")])
+                .help("Automatic: only when DSD is converted to PCM. On: also for other apps' sound. Off: never. Songs that are sent bit-perfect are never dithered.")
+        }
         let ifs = p.interfaces["interfaces"] as? [[String: Any]] ?? []
         let path = p.interfaces["mode"] as? String ?? "auto"
         setting("Network", "network", Binding(get: { path }, set: { p.run("interface \($0)") }),

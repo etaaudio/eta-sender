@@ -113,6 +113,8 @@ static bool open_pcm(drv_format f)
     return true;
 }
 
+eta_dither *drv_dither;
+
 void drv_read(eta_format w, uint8_t *out, uint32_t frames, uint32_t owed)
 {
     static uint8_t in[16384 * 8];
@@ -131,7 +133,7 @@ void drv_read(eta_format w, uint8_t *out, uint32_t frames, uint32_t owed)
         if (A.primed) {
             snd_pcm_sframes_t r = snd_pcm_readi(A.pcm, in, frames);
             if (r > 0) got = (uint32_t)r;
-            if (got) eta_convert(A.open_as.phys, w, in, out, got);
+            if (got) eta_convert_dithered(drv_dither, A.open_as.phys, w, in, out, got);
         }
         snd_pcm_sframes_t left = snd_pcm_avail(A.pcm);
         A.st.level_ms = left > 0 ? left * 1000.0 / A.open_as.rate : 0;

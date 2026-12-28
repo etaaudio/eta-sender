@@ -105,6 +105,8 @@ static void held_frames(const eta_shm *shm, const stream_params *p, uint32_t rf,
     }
 }
 
+_Atomic bool sender_dither;   /* `dither on` */
+
 void sender_cycle(uint64_t now)
 {
     eta_shm *shm = W.shm;
@@ -182,7 +184,8 @@ void sender_cycle(uint64_t now)
     }
 convert:;
     uint32_t f = (uint32_t)due;
-    if (f) eta_convert(phys_of(p.phys), p.wire, phys_buf, wire_buf, f);
+    static eta_dither dither;
+    if (f) eta_convert_dithered(atomic_load_explicit(&sender_dither, memory_order_relaxed) ? &dither : NULL, phys_of(p.phys), p.wire, phys_buf, wire_buf, f);
     /* A member new to the stream starts at wire position 0 here (SPEC 11.4: base) */
     uint32_t n[ETAD_MAX_MEMBERS][255], off[ETAD_MAX_MEMBERS] = { 0 }, most = 0, sent = 0;
     for (int i = 0; i < nm; i++) {

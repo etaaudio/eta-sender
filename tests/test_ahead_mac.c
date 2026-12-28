@@ -52,11 +52,12 @@ static int32_t *mem;
 static bool away;                 /* nothing gets through, either way */
 static int loss;                  /* packets in 100 */
 static uint32_t memory = 3000000; /* frames it can store */
+static bool dsd_dac;              /* its DAC takes DSD64 of 48 kHz's kind */
 static bool cannot;               /* a receiver without all this */
 static int opens, closes, aheads;
 static uint32_t newest;           /* packets that reached past the grant */
 /* what it played: runs of numbers that follow each other */
-static struct { int32_t from, to; uint64_t t0, t1; } heard[2000];
+static struct { int32_t from, to; uint64_t t0, t1; } heard[1000000];
 static int nh;
 
 static void play(uint64_t now)
@@ -74,7 +75,7 @@ static void play(uint64_t now)
     if (dry) to = have;
     for (uint64_t p = r.song.base; p < to; p++) {
         int32_t v = mem[p % SIZE];
-        if (!nh || heard[nh - 1].to != v) { assert(nh < 2000); heard[nh].from = v; heard[nh++].t0 = now; }
+        if (!nh || heard[nh - 1].to != v) { assert(nh < 1000000); heard[nh].from = v; heard[nh++].t0 = now; }
         heard[nh - 1].to = v + 1;
         heard[nh - 1].t1 = now;
     }
@@ -92,10 +93,11 @@ static void say(int type, uint16_t v)
     eta_put16(p, v);
     eta_ctrl_begin(b, sizeof b, (uint8_t)type, r.epoch);
     if (type == ETA_T_CAPS) {
-        uint8_t f[10], bu[8], mp[2];
+        uint8_t f[15], bu[8], mp[2];
+        f[10] = ETA_FMT_DSD_U32_BE; eta_put32(f + 11, 96000);
         f[0] = f[5] = ETA_FMT_S32_LE; eta_put32(f + 1, 96000); eta_put32(f + 6, 48000);
         eta_put32(bu, 20000); eta_put32(bu + 4, 1000); eta_put16(mp, 1500);
-        T(ETA_TAG_VERSIONS, &ver, 1); T(ETA_TAG_NAME, "Pretend", 7); T(ETA_TAG_FORMATS, f, 10); T(ETA_TAG_BUFFER_US, bu, 8);
+        T(ETA_TAG_VERSIONS, &ver, 1); T(ETA_TAG_NAME, "Pretend", 7); T(ETA_TAG_FORMATS, f, dsd_dac ? 15 : 10); T(ETA_TAG_BUFFER_US, bu, 8);
         T(ETA_TAG_MAX_PACKET, mp, 2); T(ETA_TAG_STATE, &st, 1); T(ETA_TAG_DEVICE_ID, id, sizeof id);
         eta_put64(q, (uint64_t)memory * 8);
         if (!cannot) T(ETA_TAG_AHEAD_BYTES, q, 8);
@@ -189,6 +191,19 @@ static int file(int s, uint32_t rate, uint32_t n)
         uint8_t k[6] = { 1, 2, 3, (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16) };
         fwrite(k, 1, 6, f);
     }
+    fflush(f); lseek(fileno(f), 0, SEEK_SET);
+    return dup(fileno(f));
+}
+static int dsf(uint32_t fs, uint32_t blocks)   /* silence, as DSD has it; at 48 kHz's DSD64 a block is 1024 frames of 96 kHz */
+{
+    uint8_t h[92] = "DSD ", b2[8192];
+    uint64_t v[] = { 4, 28, 8, 32, 52, 8, 40, 1, 4, 48, 2, 4, 52, 2, 4, 56, fs, 4, 60, 1, 4, 64, blocks * 32768ull, 8, 72, 4096, 4, 84, 12 + blocks * 8192ull, 8 };
+    memcpy(h + 28, "fmt ", 4); memcpy(h + 80, "data", 4);
+    for (size_t i = 0; i < sizeof v / sizeof *v; i += 3) for (uint64_t k = 0; k < v[i + 2]; k++) h[v[i] + k] = (uint8_t)(v[i + 1] >> 8 * k);
+    memset(b2, 0x69, sizeof b2);
+    FILE *f = tmpfile();
+    fwrite(h, 1, 92, f);
+    while (blocks--) fwrite(b2, 1, sizeof b2, f);
     fflush(f); lseek(fileno(f), 0, SEEK_SET);
     return dup(fileno(f));
 }
@@ -400,10 +415,58 @@ static void skips(void)   /* the ordinary way: a quick receiver opens the next s
     end();
 }
 
+static void files(int n, const int fd[])
+{
+    static play_req q;
+    const char *err;
+    memset(&q, 0, sizeof q);
+    q.file = true; q.n = n;
+    for (int i = 0; i < n; i++) { q.fd[i] = fd[i]; snprintf(q.name[i], sizeof q.name[i], "file %d", i); }
+    assert(!play_start(&q, &err));
+}
+static void no_dsd(void)   /* DSD to a DAC without it: as PCM, in the stream of the songs around it. What can't be played at all is skipped and said, and nothing waits */
+{
+    const char *err;
+    assert(control_set_dither("maybe", &err) && strstr(json(), "\"dither\":\"auto\""));
+    files(5, (int[]){ file(0, HZ, HZ), dsf(3072000, 94), dsf(2822400, 90), file(2, 192000, 192000), file(3, HZ, HZ) });
+    UNTIL(info().index == 1, 4000);
+    play_status p = info();
+    assert(p.dsd_rate == 3072000 && !p.dop && !p.exact && p.phys == ETA_SHM_PHYS_S24_3 && p.rate == HZ);
+    UNTIL(!play_active(), 9000);
+    assert(opens == 1 && heard[0].from == 1 && heard[0].to == HZ + 1 && heard[nh - 1].from == 3 * SONG + 1 && heard[nh - 1].to == 3 * SONG + HZ + 1);
+    int32_t least = 9, most = -9; uint32_t n = 0;
+    for (int i = 1; i < nh - 1; i++) for (int32_t v = heard[i].from; v < heard[i].to; v++, n++) { if (v < least) least = v; if (v > most) most = v; }
+    assert(n == 94 * 1024 && least >= -4 && most <= 4 && most - least >= 2);   /* the dither, and nothing else */
+    assert(strstr(json(), "Skipped a song: the DAC can't play 192 kHz"));
+    assert(!control_set_dither("off", &err) && !control_set_dsd(DSD_NATIVE));
+    nh = 0;
+    files(2, (int[]){ dsf(3072000, 47), dsf(2822400, 9) });
+    UNTIL(!play_active(), 5000);
+    least = 9; most = -9;
+    for (int i = 0; i < nh; i++) { if (heard[i].from < least) least = heard[i].from; if (heard[i].to - 1 > most) most = heard[i].to - 1; }
+    assert(opens == 2 && nh && most - least <= 1 && strstr(json(), "can't play DSD64") && strstr(json(), "\"dither\":\"off\""));   /* bypassed */
+}
+static void other_dac(void)   /* DSD as it is, until another DAC is there that doesn't take it: goes on as PCM, where it was */
+{
+    dsd_dac = true; pthread_mutex_lock(&mu); r.epoch++; pthread_mutex_unlock(&mu); ms(1500);
+    files(1, (int[]){ dsf(3072000, 376) });   /* 4 s */
+    UNTIL(begun(), 1500);
+    assert(info().phys == ETA_SHM_PHYS_DSD32 && info().exact);
+    ms(1500);
+    dsd_dac = false; pthread_mutex_lock(&mu); uint16_t e = r.epoch; memset(&r, 0, sizeof r); r.epoch = (uint16_t)(e + 1); pthread_mutex_unlock(&mu);
+    UNTIL(info().phys == ETA_SHM_PHYS_S24_3 && begun(), 4000);
+    play_status p = info();
+    assert(!p.exact && p.dsd_rate == 3072000 && p.position_s > 0.8 && p.position_s < 3);
+    UNTIL(!play_active(), 6000);
+}
+
+static void other_dac_live(void) { cannot = true; other_dac(); }
+
 static const struct { const char *name; void (*f)(void); } scene[] = {
     { "three songs, 5% lost", songs }, { "breaks shorter than what is stored", break_ }, { "a break that is longer", dry }, { "the end during a break", ended },
     { "pause, next, back, jump", buttons }, { "a pause during a break", away_pause }, { "the receiver restarts", restart }, { "another sender takes it", taken },
-    { "songs in other formats", formats }, { "a song larger than the memory", small }, { "switched off and on; an older receiver", setting }, { "28 skips, not sent ahead", skips } };
+    { "songs in other formats", formats }, { "a song larger than the memory", small }, { "switched off and on; an older receiver", setting }, { "28 skips, not sent ahead", skips },
+    { "DSD to a DAC without it", no_dsd }, { "another DAC, without DSD", other_dac }, { "the same, not sent ahead", other_dac_live } };
 #define N (int)(sizeof scene / sizeof *scene)
 
 static pid_t run(const char *me, int i)

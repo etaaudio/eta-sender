@@ -249,6 +249,7 @@ int net_list(net_if *o, int cap)
 }
 int drv_open(void) { return 0; }
 drv_format drv_get_format(void) { return (drv_format){ 0 }; }
+eta_dither *drv_dither;
 void drv_read(eta_format w, uint8_t *o, uint32_t f, uint32_t owed) { (void)w; (void)o; (void)f; (void)owed; }
 void drv_set_ppb(int64_t p) { (void)p; }
 drv_stats drv_get_stats(void) { return (drv_stats){ 0 }; }
@@ -260,7 +261,9 @@ int status_start(const char *p) { (void)p; return 0; }
 void status_publish(const char *a, const char *b, const char *i) { (void)b; (void)i; snprintf(shown_status, sizeof shown_status, "%s", a); }
 bool status_take_unpair(void) { return false; }
 uint32_t status_take_cycle(void) { return 0; }
-int status_take_dsd(void) { return -1; }
+static int dsd_req = -1, dither_req = -1;
+int status_take_dsd(void) { int v = dsd_req; dsd_req = -1; return v; }
+int status_take_dither(void) { int v = dither_req; dither_req = -1; return v; }
 uint32_t status_take_rx_buffer(void) { return 0; }
 int status_take_rx_block(void) { return -1; }
 int status_take_mode(void) { int v = mode_req; mode_req = -1; return v; }
@@ -305,7 +308,7 @@ static bool counts(uint32_t from, uint32_t to)   /* played[from..to] is one unbr
     return to > from;
 }
 static bool near_last(uint32_t i) { return abs((int)(played[starts[i]] - played[starts[i] - 1])) < (int)RATE / 100; }   /* stream i goes on within 10 ms of the last: nobody said where the DAC stopped */
-static char files[3][64];
+static char files[5][64];
 static void wav(int f, uint32_t rate, uint32_t frames)
 {
     uint8_t h[44] = "RIFF\0\0\0\0WAVEfmt ", v[4];
@@ -315,6 +318,19 @@ static void wav(int f, uint32_t rate, uint32_t frames)
     eta_put32(h + 28, rate * 4); eta_put16(h + 32, 4); eta_put16(h + 34, 16); memcpy(h + 36, "data", 4); eta_put32(h + 40, frames * 4);
     fwrite(h, 1, 44, o);
     for (uint32_t i = 0; i < frames; i++) { eta_put32(v, num(f, i)); fwrite(v, 1, 4, o); }
+    fclose(o);
+}
+static void dsf(int f, uint32_t fs, uint32_t blocks)   /* silence, as DSD has it; at 48 kHz's DSD64 a block is 512 frames of 48 kHz */
+{
+    uint8_t h[92] = "DSD ", b[8192];
+    uint64_t v[] = { 4, 28, 8, 32, 52, 8, 40, 1, 4, 48, 2, 4, 52, 2, 4, 56, fs, 4, 60, 1, 4, 64, blocks * 32768ull, 8, 72, 4096, 4, 84, 12 + blocks * 8192ull, 8 };
+    memcpy(h + 28, "fmt ", 4); memcpy(h + 80, "data", 4);
+    for (size_t i = 0; i < sizeof v / sizeof *v; i += 3) for (uint64_t k = 0; k < v[i + 2]; k++) h[v[i] + k] = (uint8_t)(v[i + 1] >> 8 * k);
+    memset(b, 0x69, sizeof b);
+    snprintf(files[f], sizeof files[f], "%s/%d.dsf", dir, f);
+    FILE *o = fopen(files[f], "wb");
+    fwrite(h, 1, 92, o);
+    while (blocks--) fwrite(b, 1, sizeof b, o);
     fclose(o);
 }
 static void play(int a, int b)
@@ -549,6 +565,19 @@ int main(void)
     strcpy(if_req, "wlan0"); run(2);
     open_fails = true; strcpy(if_req, "eth0"); run(1);
     must(!strcmp(cfg.iface, "wlan0") && says("can't use the network interface eth0") && answers(&g[0]), "one that can't be opened changes nothing");
+
+    puts("DSD, and a DAC that takes none: made into PCM");
+    dsf(3, 3072000, 188); dsf(4, 3072000, 188);   /* 2 s each */
+    for (int ahead = 0; ahead < 2; ahead++) for (int off = 0; off < 2; off++) {
+        ahead_req = ahead; dither_req = off ? 2 : 0; run(1);
+        play(3, 4); run(1.5);
+        must(R.streaming && R.ahead == ahead && R.rate == 48000 && says("\"dsd_rate\":3072000,\"dop\":false") && !says("\"bit_perfect\":true"), "it plays at a rate the DAC takes, and isn't called bit-perfect");
+        run(5);
+        uint32_t loud = 0, most = 0;
+        for (uint32_t i = 0; i < nplayed; i++) for (int c = 0; c < 2; c++) { uint32_t x = (uint32_t)abs((int16_t)(played[i] >> 16 * c)); loud += x > 0; if (x > most) most = x; }
+        must(R.opens == 1 && nplayed <= 2 * 188 * 512 && nplayed >= 2 * 188 * 512 - (ahead ? 0 : 48000 * 6 / 100) && !R.streaming, "two songs, no gap, every frame");
+        must(off ? !loud : loud > nplayed / 8 && most <= 1, off ? "dither off: silence is silence" : "dither: the last bit moves, and nothing else");
+    }
     puts("ok   test_ahead_send");
     char rm[64];
     snprintf(rm, sizeof rm, "rm -rf %s", dir);

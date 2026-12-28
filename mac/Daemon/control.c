@@ -76,7 +76,8 @@ static struct {
     char last_error[192];             /* shown in status until the next CAPS from the peer */
     peer_list seen;                   /* receivers heard recently, any interface */
     bool failover;                    /* SPEC 11.2: off unless the user turns it on */
-    int dsd_mode;                     /* DSD files: DSD_AUTO (native if the receiver lists it, else DoP), DSD_NATIVE, DSD_DOP */
+    int dsd_mode;                     /* DSD files: DSD_AUTO (native if the receiver lists it, else DoP, else PCM), DSD_NATIVE, DSD_DOP, DSD_PCM */
+    int dither;                       /* dither_names */
     unsigned fo_round;                /* T_HELLO rounds in FAULT: which other path to try */
     unsigned disc_rounds;             /* HELLO rounds since DISCOVERING began */
     unsigned lost_rounds;             /* HELLO rounds without the paired receiver */
@@ -2609,6 +2610,10 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
     c.dsd_mode = eta_state_load(p, dm, sizeof dm - 1) > 0 ? dsd_parse(dm) : DSD_AUTO;
     if (c.dsd_mode < 0) c.dsd_mode = DSD_AUTO;
     fprintf(stderr, "etad: dsd %s\n", dsd_names[c.dsd_mode]);
+    char di[8] = { 0 };
+    path(p, sizeof p, "dither");
+    if (eta_state_load(p, di, sizeof di - 1) > 0) for (int i = 0; i < 3; i++) if (!strcmp(di, dither_names[i])) c.dither = i;
+    atomic_store(&sender_dither, c.dither == 1);
     /* Path: state/interface (set at run time) overrides the config. */
     char sel[32] = { 0 };
     path(p, sizeof p, "interface");
@@ -3138,11 +3143,11 @@ int control_set_ahead(bool on)
     return r;
 }
 
-const char *const dsd_names[3] = { "auto", "native", "dop" };
+const char *const dsd_names[4] = { "auto", "native", "dop", "pcm" };
 
 int dsd_parse(const char *s)
 {
-    for (int i = 0; i < 3; i++) if (!strncmp(s, dsd_names[i], strlen(dsd_names[i]))) return i;
+    for (int i = 0; i < 4; i++) if (!strncmp(s, dsd_names[i], strlen(dsd_names[i]))) return i;
     return -1;
 }
 
@@ -3161,17 +3166,68 @@ int control_set_dsd(int mode)
     return r;
 }
 
-/* For a DSD file at this word rate: DoP? Auto picks native DSD when the receiver lists it at the rate, DoP when it
- * lists a 24-bit-capable PCM format at twice the rate instead, and native otherwise (the stream then reports why). */
-bool control_dsd_use_dop(uint32_t word_rate)
+const char *const dither_names[3] = { "auto", "on", "off" };
+
+int control_set_dither(const char *how, const char **err)
 {
-    __block bool dop = false;
+    int m = -1;
+    for (int i = 0; i < 3; i++) if (!strcmp(how, dither_names[i])) m = i;
+    if (m < 0) { *err = "dither takes auto, on or off"; return -1; }
+    __block int r;
     dispatch_sync(q, ^{
-        if (c.dsd_mode != DSD_AUTO) { dop = c.dsd_mode == DSD_DOP; return; }
-        const eta_caps *k = group_caps();   /* a group: what every member takes */
-        dop = k->n && !eta_choose_wire(ETA_PHYS_DSD32, word_rate, k) && eta_choose_wire(ETA_PHYS_S24_3, word_rate * 2, k);
+        c.dither = m;
+        atomic_store(&sender_dither, m == 1);
+        char p[512];
+        path(p, sizeof p, "dither");
+        r = eta_state_save(p, how, strlen(how));
     });
-    return dop;
+    fprintf(stderr, "etad: dither %s\n", how);
+    if (r) *err = "could not save the setting";
+    return r;
+}
+
+/* What can be opened now (a group: what every member takes), without what the receiver refused though it lists it. Empty: not known. */
+static eta_caps now_taken(void)
+{
+    eta_caps k = { 0 };
+    if (c.st < READY || c.st > CLOSING) return k;   /* what we knew of it may be an older DAC's */
+    const eta_caps *all = group_caps();
+    for (uint32_t i = 0; i < all->n; i++) if (all->e[i].format != c.refused_fmt || all->e[i].rate != c.refused_rate) k.e[k.n++] = all->e[i];
+    return k;
+}
+
+int control_dsd_way(uint32_t word_rate, uint32_t *phys, uint32_t *rate, bool *dither)
+{
+    __block int way;
+    __block eta_phys p = ETA_PHYS_DSD32;
+    __block uint32_t r = word_rate;
+    dispatch_sync(q, ^{
+        eta_caps k = now_taken();
+        eta_phys p_; uint32_t r_;
+        *dither = c.dither != 2;
+        if ((way = eta_dsd_way(c.dsd_mode, word_rate, &k, &p_, &r_))) { p = p_; r = r_; }
+        else way = DSD_NATIVE;   /* nothing known yet, or none of them: control_takes says so */
+    });
+    *phys = (uint32_t)p;   /* ETA_SHM_PHYS_* has the same numbers */
+    *rate = r;
+    return way;
+}
+
+bool control_takes(uint32_t phys, uint32_t rate)
+{
+    __block bool ok;
+    dispatch_sync(q, ^{ eta_caps k = now_taken(); ok = !k.n || eta_choose_wire(phys_of(phys), rate, &k); });
+    return ok;
+}
+
+void control_skips(uint32_t rate, uint32_t dsd_rate)
+{
+    char t[96], what[32];
+    if (dsd_rate) snprintf(what, sizeof what, "DSD%u", dsd_rate / (dsd_rate % 48000 ? 44100 : 48000));
+    else snprintf(what, sizeof what, "%g kHz", rate / 1000.0);
+    snprintf(t, sizeof t, "Skipped a song: the DAC can't play %s", what);
+    char *text = t;
+    dispatch_sync(q, ^{ say(etad_now_ns(), text); });
 }
 
 int control_set_failover(bool on)
@@ -3390,13 +3446,13 @@ char *control_status_json(void)
         char *grs = group_json(etad_now_ns());
         if (!grs) { free(o); return; }
         int n = snprintf(o, cap,
-            "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"switched_from\":%s,\"notice\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"dsd\":\"%s\",\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
+            "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"switched_from\":%s,\"notice\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"dsd\":\"%s\",\"dither\":\"%s\",\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
             "\"device_format\":\"%s\",\"rate\":%u,\"sender_mode\":\"%s\",\"auto_switch\":%s,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
             "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"usb_block_ms\":%g,\"usb_block_auto\":%s,\"usb_block_max_ms\":%g,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"ahead\":%s,\"ahead_can\":%s,\"ahead_why\":%s%s%s,\"stored_s\":%.1f,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
             "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx_waiting\":%s,\"rx_system\":\"%s\",\"rx_version\":\"%s\",\"update\":%s,\"group\":%s,\"rx\":",
             stname[sm ? sm->st : c.st], sm && sm->ifi >= 0 ? c.ifs[sm->ifi].name : pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, sf, nt, c.pr.paired ? "true" : "false", pmac[0], pmac[1], pmac[2], pmac[3],
-            pmac[4], pmac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], paths, b, a, phys_name(phys), rate, sender_modes[atomic_load(&smode)], no_switch ? "false" : "true",
+            pmac[4], pmac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], dither_names[c.dither], paths, b, a, phys_name(phys), rate, sender_modes[atomic_load(&smode)], no_switch ? "false" : "true",
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
             atomic_load(&s->bit_perfect) && phys != ETA_SHM_PHYS_F32 && (!ps.active || ps.exact) ? "true" : "false",
             live ? wire_name(c.sp.wire) : "", live ? (sm ? sm->max_packet : c.max_packet) : 0, live ? (sm ? sm->ppc : c.sp.ppc) : 0, live ? (sm ? sm->gen : c.sp.gen) : 0,

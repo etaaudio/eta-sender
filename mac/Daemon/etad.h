@@ -246,14 +246,20 @@ char *control_histo_csv(void);
 int  control_pair_reset(void);
 char *control_peers_json(void);                /* malloc'd */
 int  control_set_failover(bool on);            /* SPEC 11.2; persisted; 0 or -errno (saving) */
-enum { DSD_AUTO, DSD_NATIVE, DSD_DOP };
-extern const char *const dsd_names[3];          /* "auto", "native", "dop" */
+enum { DSD_AUTO = ETA_DSD_AUTO, DSD_NATIVE = ETA_DSD_NATIVE, DSD_DOP = ETA_DSD_DOP, DSD_PCM = ETA_DSD_PCM };
+extern const char *const dsd_names[4];          /* "auto", "native", "dop", "pcm" */
 int  dsd_parse(const char *s);                  /* DSD_* or -1 */
-int  control_set_dsd(int mode);                 /* DSD files: native, DoP or auto; persisted; 0 or -errno */
-bool control_dsd_use_dop(uint32_t word_rate);   /* for a DSD file at this word rate (any thread but control's) */
+int  control_set_dsd(int mode);                 /* DSD files: native, DoP, PCM or auto; persisted; 0 or -errno */
+/* The play thread (not on control's queue). A DSD file at this word rate: DSD_NATIVE, DSD_DOP or DSD_PCM, and what is then sent; *dither: for DSD_PCM */
+int  control_dsd_way(uint32_t word_rate, uint32_t *phys, uint32_t *rate, bool *dither);
+bool control_takes(uint32_t phys, uint32_t rate);   /* true also while no receiver answers: it may */
+void control_skips(uint32_t rate, uint32_t dsd_rate);   /* tells the user that a song at this rate can't be played (dsd_rate: a DSD file's, or 0) */
+extern const char *const dither_names[3];       /* "auto", "on", "off" */
+int  control_set_dither(const char *how, const char **err);   /* auto: only for DSD made into PCM; on: also for other apps' sound; off: never. Saved */
 enum { SENDER_PRIORITY, SENDER_NORMAL, SENDER_STANDBY };
 extern const char *const sender_modes[3];
 int control_sender_mode(void);
+extern _Atomic bool sender_dither;   /* sender.c: the plug-in's float gets dither where it is rounded */
 extern _Atomic int sender_pace;   /* sender.c's thread: the `sender` mode, set by control.c */
 int control_set_sender_mode(const char *name, const char **err);   /* `sender priority|normal|standby` */
 int control_set_autoswitch(const char *how, const char **err);     /* `autoswitch on|off` (SPEC 11.5) */
@@ -297,9 +303,9 @@ typedef struct {
     char name[128];
     int index, count;
     uint32_t phys, rate;
-    uint32_t dsd_rate;                     /* a DSD file: its DSD rate (e.g. 11289600), sent as DoP or native; else 0 */
+    uint32_t dsd_rate;                     /* a DSD file: its DSD rate (e.g. 11289600), sent as DoP, native or PCM; else 0 */
     bool dop;
-    bool exact;                            /* bit-perfect: false for a lossy or float file */
+    bool exact;                            /* bit-perfect: false for a lossy or float file, or DSD as PCM */
     double position_s, duration_s;
 } play_status;
 int  play_start(const play_req *r, const char **err);   /* takes the descriptors */
@@ -326,6 +332,7 @@ dec     *dec_open_mem(uint8_t *ram, size_t size, uint32_t *phys, uint32_t *rate,
 uint32_t dec_read(dec *d, uint8_t *out, uint32_t frames);   /* frames read; fewer at the end */
 bool     dec_exact(const dec *d);           /* false: lossy or float, so not bit-perfect */
 void     dec_set_dop(dec *d);   /* a DSD file as DoP from now: ETA_SHM_PHYS_S24_3 at 2x the rate, 2x the frames */
+bool     dec_set_pcm(dec *d, uint32_t phys, uint32_t rate, bool dither);   /* a DSD file as PCM from now, in this format */
 int      dec_seek(dec *d, uint64_t frame);
 void     dec_close(dec *d);
 

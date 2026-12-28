@@ -36,7 +36,7 @@ typedef int sock_t;
 
 static eta_mutex mu;
 static char *snap[3];        /* status, peers, interfaces */
-static uint32_t unpair_req, cycle_req, rxbuf_req, block_req, dsd_req, mode_req, asw_req, ahead_req;   /* 0 = none; from block_req on: the value + 1 */
+static uint32_t unpair_req, cycle_req, rxbuf_req, block_req, dsd_req, dither_req, mode_req, asw_req, ahead_req;   /* 0 = none; from block_req on: the value + 1 */
 static char rxpair_req[2 * ETA_DEVID_LEN + 1];       /* "" = none */
 static char group_req[8 * 66];   /* revision 1.9: `group a,b`; valid while group_set */
 static bool group_set;
@@ -198,9 +198,14 @@ static char *reply_for(char *cmd, const player_who *who)
         }
     } else if (!strncmp(cmd, "dsd ", 4)) {
         const char *m = cmd + 4;
-        v = !strcmp(m, "auto") ? 1 : !strcmp(m, "native") ? 2 : !strcmp(m, "dop") ? 3 : 0;
+        v = !strcmp(m, "auto") ? 1 : !strcmp(m, "native") ? 2 : !strcmp(m, "dop") ? 3 : !strcmp(m, "pcm") ? 4 : 0;
         if (v) req = &dsd_req;
-        else bad = "dsd takes auto, native or dop";   /* as the Mac's etad */
+        else bad = "dsd takes auto, native, dop or pcm";   /* as the Mac's etad */
+    } else if (!strncmp(cmd, "dither ", 7)) {
+        const char *m = cmd + 7;
+        v = !strcmp(m, "auto") ? 1 : !strcmp(m, "on") ? 2 : !strcmp(m, "off") ? 3 : 0;
+        if (v) req = &dither_req;
+        else bad = "dither takes auto, on or off";
     } else if (!strncmp(cmd, "rx pair ", 8)) {
         const char *h = cmd + 8;
         if (strlen(h) != 2 * ETA_DEVID_LEN || strspn(h, "0123456789abcdefABCDEF") != 2 * ETA_DEVID_LEN) bad = "bad sender id";
@@ -399,6 +404,7 @@ void status_interface(const char *mode, const char *name)
     eta_unlock(&mu);
 }
 
+int status_take_dither(void) { return lsock != BAD_SOCK ? (int)take(&dither_req) - 1 : -1; }
 int status_take_dsd(void) { return lsock != BAD_SOCK ? (int)take(&dsd_req) - 1 : -1; }
 
 bool status_take_rx_pair(char out[2 * ETA_DEVID_LEN + 1])

@@ -157,11 +157,21 @@ static bool open_track(int i)
         return false;
     }
     uint32_t dsd = phys == ETA_SHM_PHYS_DSD32 ? rate * 32 : 0;
-    bool dop = dsd && control_dsd_use_dop(rate);
+    uint32_t word = rate;
+    bool dither = false;
+    int way = dsd ? control_dsd_way(word, &phys, &rate, &dither) : DSD_NATIVE;
+    if (!control_takes(phys, rate) || (way == DSD_PCM && !dec_set_pcm(d, phys, rate, dither))) {
+        control_skips(rate, dsd);
+        dec_close(d);
+        return false;
+    }
+    if (way == DSD_PCM) {
+        frames = frames * rate / word;
+        fprintf(stderr, "etad: play: DSD made into PCM%s\n", dither ? ", with dither" : "");
+    }
+    bool dop = way == DSD_DOP;
     if (dop) {   /* setting dsd, or a receiver without native DSD here */
         dec_set_dop(d);
-        phys = ETA_SHM_PHYS_S24_3;
-        rate *= 2;
         frames *= 2;
     }
     pre_start(i + 1);
@@ -172,7 +182,7 @@ static bool open_track(int i)
     P.trate = rate;
     P.tdsd = dsd;
     P.tdop = dop;
-    P.texact = dec_exact(d);
+    P.texact = dec_exact(d) && way != DSD_PCM;
     P.tframes = frames;
     P.tpos = 0;
     P.pos_base = 0;
@@ -277,7 +287,7 @@ static uint64_t fade_out(uint64_t wp, uint32_t rate)
     return sent < at + n ? sent : at + n;   /* the stream ended before the fade: what wasn't sent wasn't heard */
 }
 
-enum { SEG_END, SEG_STOP, SEG_PAUSE, SEG_SKIP, SEG_SEEK, SEG_AGAIN };
+enum { SEG_END, SEG_STOP, SEG_PAUSE, SEG_SKIP, SEG_SEEK, SEG_AGAIN, SEG_CANT };
 
 /* What the user wants, or SEG_END: play on. */
 static int asked_for(void)
@@ -373,10 +383,12 @@ static int segment(void)
     eta_shm *s = W.shm;
     publish_format();
     /* a stream already open (another format, or before a skip) closes first: wait for the one that was opened for this */
+    unsigned waits = 0;
     while (!link_streaming() || atomic_load(&W.open_fmt) != atomic_load(&s->format_epoch)) {
         if (atomic_load(&P.stop)) return SEG_STOP;
         if (atomic_load(&P.skip)) return SEG_SKIP;
         if (atomic_load(&P.hold)) return SEG_PAUSE;   /* paused again before it started: nothing was read */
+        if (P.r.file && waits++ % 50 == 0 && !control_takes(P.phys, P.rate)) return SEG_CANT;
         nap();
     }
     atomic_store(&P.fresh, false);
@@ -404,6 +416,7 @@ static int segment(void)
     while (1) {
         if ((why = asked_for())) break;
         if (P.r.file && atomic_exchange(&P.again, false)) { why = SEG_PAUSE; break; }   /* one that ends by itself */
+        if (P.r.file && !link_streaming() && waits++ % 100 == 0 && !control_takes(P.phys, P.rate)) { why = SEG_PAUSE; break; }   /* another DAC now: anew, in what it takes */
         uint64_t now = mach_absolute_time();
         while (now >= next.host) {   /* a new lap takes etad's current offset */
             cur = next;
@@ -473,6 +486,13 @@ static void *thread_main(void *arg)
             atomic_store(&P.paused, false);
             control_wake();
             for (int i = 0; i < 1000 && link_streaming() && !atomic_load(&P.stop); i++) nap();   /* a quick resume: it is still closing */
+            continue;
+        }
+        if (why == SEG_CANT) {   /* the DAC takes something else than when the song was opened: go on in that, or with the next song */
+            int idx = P.idx;
+            int64_t at = (int64_t)(P.tpos * 1000 / P.trate);
+            if (!open_from(idx, 1)) break;
+            if (P.idx == idx && at && atomic_load(&P.seek_ms) < 0) atomic_store(&P.seek_ms, at);
             continue;
         }
         if (why == SEG_SKIP && P.r.file) {
