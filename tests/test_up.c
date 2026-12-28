@@ -112,6 +112,11 @@ int main(void)
         uint32_t n = all(&u, &a, two, true);
         assert(n == N * 4 - TO[i] && !memcmp(one + 6 * (size_t)TO[i], two, 6 * (size_t)n));
     }
+    for (uint32_t at = 0; at < 200; at += 11) {   /* a seek behind the end of a file that was cut off, or just before it */
+        eta_up_at(&u, 40000 + at, more, &(mem){ in, N - at, N });
+        uint32_t left = eta_up_rest(&u);
+        assert(left <= 4 * at && all(&u, &(mem){ in, N, N }, two, true) == left);
+    }
     for (uint32_t n = 0; n < 200; n += 11) { eta_up_start(&u); assert(all(&u, &(mem){ in, 0, n }, two, true) == 4 * n); }   /* shorter than the filter */
     eta_up_close(&u);
     puts("ok   up: song after song without a gap, seeking, very short songs");
