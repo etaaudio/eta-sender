@@ -2772,7 +2772,10 @@ static int unpair_now(uint64_t now)
     char p[512];
     path(p, sizeof p, "peer");
     if (unlink(p) && errno != ENOENT) r = -errno;
-    if (c.st == STREAMING) stop_stream(now, false);
+    if (c.st == STREAMING || c.st == OPENING || c.st == CLOSING) {   /* best effort: tell it, else songs it has stored play on */
+        leave(now);
+        if (c.pr.paired) send_close(now);
+    }
     ahead_over(AHEAD_LAST);
     memset(&c.pr, 0, sizeof c.pr);
     memset(c.mac_on_ok, 0, sizeof c.mac_on_ok);
@@ -2796,6 +2799,7 @@ int control_pair_reset(void)
     dispatch_sync(q, ^{
         uint64_t now = etad_now_ns();
         if (c.any) { char none[MAX_MEMBERS][65]; apply_group(none, 0, now); }   /* the user made no group: back to one receiver */
+        for (int i = 1; i < ng; i++) if (g[i].st == STREAMING || g[i].st == OPENING || g[i].st == CLOSING) send_mclose(&g[i], now);
         stop_stream(now, false);
         r = unpair_now(now);
         c.failed.n = 0;

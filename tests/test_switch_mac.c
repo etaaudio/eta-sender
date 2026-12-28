@@ -181,6 +181,11 @@ int main(void)
     begin("the user takes the newcomer out: the first is chosen from then on", "");
     R[D].on = true; music = true; run(20); assert(R[D].playing); choose(BETA); run(5); assert(saved_choice(BETA)); music = false; run(12); assert(ng == 1 && !strcmp(g[0].sel, BETA));
 
+    begin("unpaired while it plays: the receiver is told, not left to find out", "");
+    music = true; run(5); assert(R[OLD].playing); assert(!control_pair_reset() && !R[OLD].playing);
+    puts("     a group: each one");
+    R[D].on = true; run(5); choose(BETA "," KITCHEN); run(10); assert(R[OLD].playing && R[D].playing); assert(!control_pair_reset() && !R[OLD].playing && !R[D].playing);
+
     begin("the first is taken out while its packet size is being asked for: it stays out", "");
     R[D].on = true; run(2); choose(BETA "," KITCHEN); music = true; run(10); assert(R[OLD].playing && R[D].playing);
     R[OLD].playing = false; R[OLD].epoch = 0x55; WAIT(c.st == PROBING); choose(KITCHEN); run(60); assert(!R[OLD].playing && R[D].playing && R[D].opens == 1 && chosen() == 1);
