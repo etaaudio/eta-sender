@@ -19,7 +19,7 @@ static bool music_plays(void) { return music && !quiet; }
 #endif
 static char pending[600];   /* what an app asked with `group` */
 
-int net_raw_open(net_tx *n, const char *i) { (void)n; (void)i; return -1; }
+int net_raw_open(net_tx *n, const char *i) { (void)i; n->mtu = n->max_packet = 1500; return 0; }
 int net_raw_send(net_tx *n, const uint8_t d[6], const void *b, size_t len) { (void)n; (void)len; rig_send(0, d, b); return 0; }
 int net_raw_recv(net_tx *n, uint8_t *b, size_t c, uint8_t m[6]) { (void)n; (void)b; (void)c; (void)m; return 0; }
 int net_udp_open(net_tx *n, const char *i) { (void)n; (void)i; return -1; }
@@ -29,8 +29,8 @@ bool net_wifi(const char *i) { return i && !strncmp(i, "wlan", 4); }
 void net_udp_close(net_tx *n) { n->fd = -1; }
 int net_list(net_if *o, int cap) { (void)o; (void)cap; return 0; }
 int drv_open(void) { return 0; }
-static uint32_t device_rate = 48000;
-drv_format drv_get_format(void) { return (drv_format){ .rate = device_rate, .phys = ETA_PHYS_S16, .known = true, .running = music }; }
+static uint32_t device_rate = 48000;   /* 0: nothing has played to it yet */
+drv_format drv_get_format(void) { return (drv_format){ .rate = device_rate, .phys = ETA_PHYS_S16, .known = device_rate, .running = music }; }
 eta_shape *drv_shape;
 void drv_read(eta_format w, uint8_t *o, uint32_t f, uint32_t owed) { (void)owed; got += f; memset(o, music && !quiet, (size_t)f * eta_bytes_per_frame(w)); }
 void drv_set_ppb(int64_t p) { (void)p; }
@@ -253,6 +253,10 @@ static void joined(void)
     run(4); assert(R[D].playing && ng == 2); run(3); assert(!R[D].playing && ng == 1);
     forget();
 
+    begin("another computer has just stopped using one, and ours goes on over another network: it isn't taken for a minute still", "");
+    forget(); music = true; run(5); R[D].on = R[D].busy = true; run(12); assert(ng == 1); R[D].busy = false; run(6);
+    use_interface("test1", T); run(40); assert(R[OLD].playing && ng == 1 && !R[D].opens); run(30); assert(ng == 2 && R[D].playing);
+
     for (int gone = 0; gone < 2; gone++) {
         begin(gone ? "the same with that one in the group still" : "nobody chose a receiver, one had joined by itself and is off again; unpaired: the first that answers is ours", "");
         forget();
@@ -367,6 +371,18 @@ static void slow_dac(void)
     forget();
 }
 
+/* ---- `last_error` in the status ---- */
+static void errors(void)
+{
+    begin("a command is refused: the status says why, until the receiver has something to say", "");
+    music = true; R[OLD].buffer = 5000; run(3); set_to(4000); assert(cycle_now() == 500 && !strcmp(field("\"last_error\":\""), "cycle: the 5 ms buffer needs half that or less"));
+    R[OLD].playing = false; R[OLD].other = true; run(2); assert(strstr(field("\"last_error\":\""), "another sender"));
+    set_to(4000); assert(strstr(field("\"last_error\":\""), "cycle: "));
+    puts("     or until its next CAPS (docs/status-socket.md)");
+    rx_says(OLD, ETA_T_CAPS); run(1); assert(!strstr(shown_status, "last_error\":\"cycle"));
+    forget();
+}
+
 /* ---- SPEC 11.6: chosen by name, and never heard of ---- */
 static void never_heard(void)
 {
@@ -421,6 +437,11 @@ int main(void)
     device_rate = 44100; run(3); assert(R[OLD].playing && R[OLD].rate == 44100 && !s.fmt_wait && strstr(shown_status, "\"bit_perfect\":true"));
     device_rate = 48000; run(1); assert(R[OLD].playing && R[OLD].rate == 48000);
 
+    begin("nothing has played to the device yet: a song plays, and then what the computer plays", "");
+    device_rate = 0; rx_says(OLD, ETA_T_CAPS); run(1); assert(!strstr(shown_status, "last_error") && strstr(shown_status, "\"device_format\":\"?\""));
+    song = true; song_rate = 44100; run(3); assert(R[OLD].playing && R[OLD].rate == 44100); song = false; song_rate = 48000; run(3); assert(!R[OLD].playing);
+    music = true; device_rate = 44100; run(3); assert(R[OLD].playing && R[OLD].rate == 44100 && R[OLD].opens == 2); device_rate = 48000;
+
     begin("standby: a song that was going stays silent; pressing play ends it", "");
     song = true; run(3); assert(s.playing && R[OLD].playing);
     mode_asked = MODE_STANDBY; run(3); assert(s.mode == MODE_STANDBY && !R[OLD].playing);
@@ -443,6 +464,7 @@ int main(void)
     joined();
     trial();
     never_heard();
+    errors();
     slow_dac();
     probes();
     before_1_6();
