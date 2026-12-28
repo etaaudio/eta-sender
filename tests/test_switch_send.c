@@ -60,7 +60,9 @@ int status_start(const char *p) { (void)p; return 0; }
 void status_publish(const char *a, const char *b, const char *i) { (void)i; snprintf(shown_status, sizeof shown_status, "%s", a); snprintf(shown_peers, sizeof shown_peers, "%s", b); }
 static bool unpair_asked;
 bool status_take_unpair(void) { bool u = unpair_asked; unpair_asked = false; return u; }
-uint32_t status_take_cycle(void) { return 0; }
+static uint32_t cycle_asked;
+static bool while_opening(void);   /* `cycle` comes just then */
+uint32_t status_take_cycle(void) { uint32_t v = cycle_asked; if (!while_opening()) return 0; cycle_asked = 0; return v; }
 int status_take_dsd(void) { return -1; }
 bool status_take_feed(char *o, size_t n) { (void)o; (void)n; return false; }
 int status_take_dither(void) { return -1; }
@@ -297,6 +299,43 @@ static void probes(void)
     }
 }
 
+/* ---- SPEC 9.1: a receiver from before revision 1.6 takes the 500 us cycle only ---- */
+static bool shows_cycle(unsigned now, unsigned set) { char want[60]; snprintf(want, sizeof want, "\"cycle_us\":%u,\"cycle_setting_us\":%u,", now, set); return strstr(shown_status, want); }
+static bool wait_open;
+static bool while_opening(void) { return !wait_open || g[0].st == OPENING; }
+static void set_to(uint32_t us) { cycle_asked = us; run(1); }
+static void before_1_6(void)
+{
+    begin("one from before revision 1.6: it gets the 500 us cycle, and the setting stays", "");
+    set_to(2000); R[OLD].old = true; music = true; run(5); assert(R[OLD].playing && R[OLD].cycle == 500 && R[OLD].opens == 2 && shows_cycle(500, 2000));
+    music = false; run(12); music = true; run(5); assert(R[OLD].playing && R[OLD].opens == 3);   /* known by now */
+    puts("     another takes its place: the user's cycle");
+    off(OLD); run(20); R[NEW].on = true; run(6); ON("Lyte-OS"); assert(R[NEW].playing && R[NEW].cycle == 2000 && shows_cycle(2000, 2000));
+    begin("it is updated and restarts: the user's cycle", "");
+    set_to(2000); R[OLD].old = true; music = true; run(5); assert(R[OLD].cycle == 500);
+    off(OLD); run(2); R[OLD].on = true; R[OLD].old = false; R[OLD].epoch = 0x55; run(6); assert(R[OLD].playing && R[OLD].cycle == 2000);
+    begin("the user sets another cycle: asked for once", "");
+    set_to(2000); R[OLD].old = true; music = true; run(5); int n = R[OLD].opens; set_to(1000); run(4); assert(R[OLD].playing && R[OLD].cycle == 500 && R[OLD].opens == n + 2 && shows_cycle(500, 1000));
+
+    begin("in a group: all at 500 us, whoever answered first", "");
+    set_to(2000); R[D].on = true; run(2); choose(BETA "," KITCHEN); run(5); R[D].old = true; music = true; run(5);
+    assert(R[OLD].playing && R[D].playing && R[OLD].cycle == 500 && R[D].cycle == 500 && shows_cycle(500, 2000));
+    puts("     it leaves: the stream goes on as it is, and the next one has the user's cycle");
+    choose(BETA); n = R[OLD].opens; run(5); assert(ng == 1 && R[OLD].playing && R[OLD].opens == n && shows_cycle(500, 2000));
+    music = false; run(12); music = true; run(5); assert(R[OLD].playing && R[OLD].cycle == 2000 && shows_cycle(2000, 2000));
+    begin("it is on again while the group plays: it waits for the next stream, and says so", "");
+    set_to(2000); autoswitch(false); R[D].old = true; choose(BETA "," KITCHEN); music = true; run(8); R[D].on = true; run(20);
+    assert(R[OLD].playing && R[OLD].opens == 1 && R[OLD].cycle == 2000 && !R[D].playing && R[D].opens == 1 && strstr(shown_status, "\"last_error\":\"needs the 500 us cycle"));
+    rx_says(D, ETA_T_CAPS); run(5); assert(R[D].opens == 1 && strstr(shown_status, "\"last_error\":\"needs the 500 us cycle"));
+    music = false; run(12); music = true; run(5); assert(R[OLD].playing && R[D].playing && R[OLD].cycle == 500 && R[D].cycle == 500); autoswitch(true); run(1);
+    begin("one that joins the music by itself changes nobody's cycle: it is off again", "");
+    forget(); set_to(2000); music = true; run(5); R[D].old = R[D].on = true; run(20); assert(ng == 1 && !R[D].playing && R[D].opens < 3 && R[OLD].playing && R[OLD].opens == 1 && R[OLD].cycle == 2000);
+
+    begin("the user sets another cycle while the receiver answers OPEN: opened again at that one", "");
+    song = wait_open = true; set_to(2000); run(3); wait_open = false; assert(!cycle_asked && R[OLD].playing && R[OLD].opens == 2 && R[OLD].cycle == 2000 && cycle_now() == 2000);
+    song = false; run(1); forget(); remove(state_path("cycle_us"));
+}
+
 /* ---- SPEC 11.6: chosen by name, and never heard of ---- */
 static void never_heard(void)
 {
@@ -364,6 +403,7 @@ int main(void)
     trial();
     never_heard();
     probes();
+    before_1_6();
 
     begin("--receivers: never", "");
     cfg.receivers = "Beta-OS"; set_group("Beta-OS", T); run(3);
