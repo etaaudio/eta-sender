@@ -8,6 +8,7 @@
 #include "sha-256.h"
 #include <assert.h>
 #include <math.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
 #define RATE 44100u
@@ -280,6 +281,16 @@ void status_interface(const char *m, const char *n) { (void)n; snprintf(if_mode,
 bool status_take_rx_pair(char o[2 * ETA_DEVID_LEN + 1]) { (void)o; return false; }
 bool status_take_rx_output(char *o, size_t n) { (void)o; (void)n; return false; }
 bool status_take_group(char *o, size_t n) { bool any = group_req[0]; if (any) snprintf(o, n, "%s", group_req); group_req[0] = 0; return any; }
+
+static _Atomic bool slow;   /* a slow drive: 64 kB every 2 ms */
+static _Atomic size_t nread;
+ssize_t read(int fd, void *b, size_t n)
+{
+    if (slow) { usleep(2000); if (n > 65536) n = 65536; }
+    ssize_t r = syscall(SYS_read, fd, b, n);
+    if (r > 0) nread += (size_t)r;
+    return r;
+}
 
 /* ---- driving it ---- */
 static bool loading(void) { eta_phys p; uint32_t r; char j[1200]; if (player_want(&p, &r)) return false; player_json(j, sizeof j); return strstr(j, "\"loading\""); }
@@ -576,6 +587,16 @@ int main(void)
     must(says("\"state\":\"failed\"") && says("went back to the old one") && !updates_running(), "one that doesn't work is reported");
     play(0, -1); run(2); must(R.streaming, "and music plays again");
     cmd("play stop"); run(1);
+
+    puts("a slow drive");   /* file 1 is 7 MB, file 0 is 1 MB */
+    slow = true;
+    size_t before = nread; play(1, -1); play(0, -1); run(1);
+    must(R.streaming && played[0] == num(0, 0) && nread - before < 4 << 20, "another song is chosen while one loads: it doesn't wait for that one");
+    before = nread; play(1, 0); ask("play next"); run(1);
+    must(R.streaming && track() == 1 && played[0] == num(0, 0) && nread - before < 4 << 20, "the same with next");
+    ask("play prev"); run(1);
+    must(R.streaming && track() == 0 && played[starts[nstarts - 1]] == num(1, 0) && !says("skipped"), "and back: that one is loaded after all");
+    slow = false; cmd("play stop"); run(1);
 
     puts("which network");
     strcpy(if_req, "wlan0"); run(1);
