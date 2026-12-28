@@ -300,6 +300,13 @@ static double shown_pos(void) { const char *p = strstr(shown_status, "\"position
 static int track(void) { const char *p = strstr(shown_status, "\"index\":"); return p ? atoi(p + 8) : -1; }
 static bool says(const char *x) { return strstr(shown_status, x); }
 static void cmd(const char *c) { player_who w = { 0 }; char o[300]; player_command(c, &w, o, sizeof o); if (!strstr(o, "\"ok\":true")) { printf("%s: %s\n", c, o); abort(); } usleep(50000); }
+static void ask(const char *c) { player_who w = { 0 }; char o[300]; player_command(c, &w, o, sizeof o); assert(strstr(o, "\"ok\":true")); }   /* at once: nothing has been loaded since */
+static void song(int first, const char *a, const char *b)   /* the same with `play files` */
+{
+    char c[300];
+    snprintf(c, sizeof c, "play files %d\t%s%s%s", first, a, b ? "\t" : "", b ? b : "");
+    ask(c);
+}
 static void must(bool ok, const char *what) { if (!ok) { printf("FAIL %s\n%s\nplayed %u, streams %d\n", what, shown_status, nplayed, R.opens); exit(1); } printf("     %s\n", what); }
 static void standby(void) { mode_req = MODE_STANDBY; run(2); assert(s.mode == MODE_STANDBY && !R.streaming); }
 /* A frame's number: which file, and where in it */
@@ -497,8 +504,44 @@ int main(void)
         must(s.mode == MODE_STANDBY && says("\"player\":null"), "next after the last song: nothing to play, so it stays in standby");
         play(0, -1); run(2);
         must(s.mode == MODE_NORMAL && R.streaming, "a new song plays");
-        cmd("play stop"); run(1);
+        play(0, 1); run(4); standby(); run(3);
+        must(s.mode == MODE_STANDBY && R.opens == 1 && track() == 0, ahead ? "the next song is being decoded already: silent, and it stays with the one that was heard" : "4 s into a song: silent");
+        cmd("play resume"); run(1);
+        must(s.mode == MODE_NORMAL && track() == 0 && counts(ahead ? 0 : starts[1], nplayed), "resume: it plays on there");
+        cmd("play pause"); run(1); standby(); cmd("play seek 1"); run(2);
+        must(s.mode == MODE_STANDBY && !R.streaming && fabs(shown_pos() - 1) < .01, "a seek in a paused song isn't pressing play either");
+        cmd("play resume"); run(1);
+        must(played[starts[nstarts - 1]] == num(0, RATE), "resume: it plays from there");
+        ask("play stop"); run(1);
+        song(0, files[1], NULL); timers(T += 2 * MS); mode_req = MODE_STANDBY; timers(T += 2 * MS); run(2);
+        must(s.mode == MODE_STANDBY && !R.streaming, "chosen while a song loads: silent once it is there");
+        ask("play stop"); mode_req = MODE_NORMAL; run(1);
     }
+
+    puts("a seek is for the song it was asked in");
+    snprintf(d, sizeof d, "%s/bad.wav", dir);
+    fclose(fopen(d, "wb"));
+    for (int k = 0; k < 3; k++) {   /* asked while the song loads */
+        ahead_req = k & 1; run(1);
+        nplayed = nstarts = 0;
+        song(k == 1, k == 2 ? d : files[0], files[1]); ask("play seek 3");
+        if (k < 2) ask(k ? "play prev" : "play next");
+        run(1);
+        must(played[0] == (k == 1 ? num(0, 0) : num(1, 0)), k == 0 ? "then next: the next song plays from its start" : k == 1 ? "then previous: the same" : "that file can't be read: the same");
+        ask("play stop"); run(1);
+    }
+    song(0, files[1], NULL); ask("play seek 3"); nplayed = nstarts = 0; run(1);
+    must(played[0] == num(1, 3 * RATE), "the song itself: it starts there");
+
+    puts("live, and a new song comes between two cycles");
+    for (int k = 2; k >= 0; k -= 2) {   /* another rate; the same */
+        ahead_req = 0; run(.5); play(1, -1); run(1);
+        song(0, files[k], NULL); usleep(50000); run(1);
+        bool in = false;
+        for (uint32_t i = 0; i < starts[1]; i++) in |= played[i] >> 26 != 2;
+        must(nstarts == 2 && !in && played[starts[1]] == num(k, 0), k ? "nothing of it is heard at the old rate, and it begins at its start" : "at the same rate too");
+    }
+    cmd("play stop"); run(1);
 
     puts("an update to the receiver");
     eta_update u = { 0 };

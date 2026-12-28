@@ -91,13 +91,24 @@ static void jstr(const char *j, const char *key, char *out, size_t cap)
 /* ---- the page ---- */
 
 static size_t buf_first;   /* the smallest BUFFERS entry listed: what the receiver and the cycle allow */
-static unsigned cur_cycle, cur_buffer;   /* what eta-send reported when the page opened */
+static unsigned cur_cycle, cur_buffer;   /* what eta-send last reported, never only what it was asked for */
+static unsigned shown_cycle, shown_buffer;   /* the boxes as load() filled them, or as applied since: anything else is the user's choice */
 
-static int pick(HWND d, int id, const unsigned *v, size_t n)
+static int status(char *j, int cap)
+{
+    if (ask("status", j, cap)) return -1;
+    cur_cycle = jnum(j, "cycle_setting_us");
+    cur_buffer = jms(j, "buffer_ms", 50);
+    return 0;
+}
+
+static unsigned pick(HWND d, int id, const unsigned *v, size_t n)
 {
     LRESULT i = SendDlgItemMessageA(d, id, CB_GETCURSEL, 0, 0);
-    return i >= 0 && (size_t)i < n ? (int)v[i] : 0;
+    return i >= 0 && (size_t)i < n ? v[i] : 0;
 }
+static unsigned pick_cycle(HWND d) { return pick(d, IDC_CYCLE, CYCLES, N(CYCLES)); }
+static unsigned pick_buffer(HWND d) { return pick(d, IDC_BUFFER, BUFFERS + buf_first, N(BUFFERS) - buf_first); }
 
 static void fill(HWND d, int id, const unsigned *v, size_t n, unsigned cur, const char *unit, unsigned rate)
 {
@@ -119,21 +130,21 @@ static void load(HWND d)
     char j[4096], t[256], rx[96], dac[96];
     SendDlgItemMessageA(d, IDC_CYCLE, CB_RESETCONTENT, 0, 0);
     SendDlgItemMessageA(d, IDC_BUFFER, CB_RESETCONTENT, 0, 0);
-    if (ask("status", j, sizeof j)) {
+    bool up = !status(j, sizeof j), paired = up && strstr(j, "\"paired\":true");
+    EnableWindow(GetDlgItem(d, IDC_CYCLE), up);
+    EnableWindow(GetDlgItem(d, IDC_BUFFER), paired);
+    if (!up) {
         SetDlgItemTextA(d, IDC_STATE, "eta-send isn't running (it starts at logon: Task Scheduler, \"ETA sender\").");
-        EnableWindow(GetDlgItem(d, IDC_CYCLE), FALSE);
-        EnableWindow(GetDlgItem(d, IDC_BUFFER), FALSE);
         return;
     }
-    cur_cycle = jnum(j, "cycle_setting_us");
-    cur_buffer = jms(j, "buffer_ms", 50);
     unsigned min = jms(j, "buffer_min_ms", 10);
     if (min < 2 * cur_cycle) min = 2 * cur_cycle;
     for (buf_first = 0; BUFFERS[buf_first] < min && BUFFERS[buf_first] < cur_buffer && buf_first < N(BUFFERS) - 1;) buf_first++;
     unsigned rate = jnum(j, "dsd_rate") ? 0 : jnum(j, "rate");   /* the samples of a size at the rate now; a DSD file has none of that kind, as in eta-tui */
     fill(d, IDC_CYCLE, CYCLES, N(CYCLES), cur_cycle ? cur_cycle : 500, "\xb5s", rate);
     fill(d, IDC_BUFFER, BUFFERS + buf_first, N(BUFFERS) - buf_first, cur_buffer, "ms", rate);
-    bool paired = strstr(j, "\"paired\":true") != NULL;
+    shown_cycle = pick_cycle(d);
+    shown_buffer = pick_buffer(d);
     jstr(j, "receiver", rx, sizeof rx);
     jstr(j, "dac", dac, sizeof dac);
     char state[32];
@@ -141,27 +152,35 @@ static void load(HWND d)
     if (paired) snprintf(t, sizeof t, "Receiver: %s%s%s%s   (%s)", rx[0] ? rx : "connected", dac[0] ? " (" : "", dac, dac[0] ? ")" : "", state);
     else snprintf(t, sizeof t, "No receiver yet: pair this PC on the receiver (eta-tui there, key p).");
     SetDlgItemTextA(d, IDC_STATE, t);
-    EnableWindow(GetDlgItem(d, IDC_BUFFER), paired);
 }
 
+/* Two sends must fit the buffer, before and after each change: shorter sends go first, longer ones last (as the Mac's panel).
+ * eta-send's "ok" only says that it has the command. What came of it is in its status, renewed every 0.2 s: a buffer
+ * once the receiver has answered. */
 static bool apply(HWND d)
 {
-    char r[512], cmd[64];
-    unsigned c = (unsigned)pick(d, IDC_CYCLE, CYCLES, N(CYCLES)), b = (unsigned)pick(d, IDC_BUFFER, BUFFERS + buf_first, N(BUFFERS) - buf_first);
-    struct { unsigned v, *cur; const char *fmt; double unit; } set[] = { { c, &cur_cycle, "cycle %g", 1 }, { b, &cur_buffer, "rx buffer %g", 1000 } };
-    for (size_t i = 0; i < N(set); i++) {
-        if (!set[i].v || set[i].v == *set[i].cur) continue;
+    char j[4096] = "", cmd[64], e[200] = "";
+    unsigned c = pick_cycle(d), b = pick_buffer(d);
+    struct { unsigned v, *shown, *cur; const char *fmt; double unit; } set[] = { { c, &shown_cycle, &cur_cycle, "cycle %g", 1 }, { b, &shown_buffer, &cur_buffer, "rx buffer %g", 1000 } };
+    bool longer = c > cur_cycle;
+    if (c == shown_cycle && b == shown_buffer) return true;   /* the window's OK asks every page */
+    if (b < 2 * c) snprintf(e, sizeof e, "The buffer must be at least twice the send cycle.");
+    for (size_t k = 0; k < N(set) && !e[0]; k++) {
+        size_t i = k ^ longer;
+        if (!set[i].v || set[i].v == *set[i].shown) continue;
         snprintf(cmd, sizeof cmd, set[i].fmt, set[i].v / set[i].unit);
-        if (ask(cmd, r, sizeof r) || !strstr(r, "\"ok\":true")) {
-            char e[200], m[300];
-            jstr(r, "error", e, sizeof e);
-            snprintf(m, sizeof m, "%s: %s", cmd, e[0] ? e : "eta-send didn't answer");
-            MessageBoxA(d, m, "ETA", MB_ICONWARNING);
-            return false;
+        bool ok = !ask(cmd, j, sizeof j) && strstr(j, "\"ok\":true"), done = false;
+        for (int t = 0; ok && !done && t < 20; t++) {
+            Sleep(100);
+            if (status(j, sizeof j)) break;
+            done = *set[i].cur == set[i].v;
         }
-        *set[i].cur = set[i].v;
+        if (done) { *set[i].shown = set[i].v; continue; }
+        jstr(j, ok ? "last_error" : "error", e, sizeof e);
+        if (!e[0]) snprintf(e, sizeof e, ok ? "Not confirmed yet. Refresh shows what is in use." : "eta-send didn't answer. Try again.");
     }
-    return true;
+    if (e[0]) MessageBoxA(d, e, "ETA", MB_ICONWARNING);
+    return !e[0];
 }
 
 static INT_PTR CALLBACK page_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)

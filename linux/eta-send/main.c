@@ -81,8 +81,8 @@ static struct {
     const char *iface, *file;
     eta_format fmt;
     uint32_t rate, max_packet;   /* max_packet 0 = interface MTU */
-    uint32_t cycle_us;           /* --cycle (SPEC 1.6): 125..4000 us, default 500 */
-    uint32_t cycle_set;          /* the chosen cycle; cycle_us falls back to 500 for an older receiver */
+    uint32_t cycle_us;           /* --cycle (SPEC 1.6): 125..4000 us, default 500; the stream's own is cycle_us() */
+    uint32_t cycle_set;          /* the chosen cycle; cycle_us is another while ETA's defaults are tried (SPEC 11.7) */
     int dsd;                     /* DSD files: 0 auto (native if the DAC lists it, else PCM), 1 native, 2 DoP, 3 PCM */
     int dither;                  /* 0 auto (only what we change: DSD made into PCM, crossfeed), 1 on (also for float sound), 2 off */
     char feed[40];               /* crossfeed: "" or off, or dB, Hz and us */
@@ -116,10 +116,11 @@ typedef struct {
     uint8_t peer_id[ETA_DEVID_LEN];   /* SPEC 11.1 */
     bool have_peer_id;           /* the receiver sent DEVICE_ID: recognise it by that, not by address */
     uint32_t caps_max_packet, max_packet, probe_size;   /* max_packet 0 = not agreed */
+    bool only_500;               /* it refused another cycle: from before revision 1.6 (SPEC 9.1) */
     int tries;
     uint64_t timer, next_hello, last_status, retry_at;
     bool status_armed, busy_said;
-    bool yielded;                /* TAKEN_OVER: no TAKEOVER until our audio starts anew */
+    bool yielded;                /* it has had our audio, or another sender's took it: no TAKEOVER until ours starts anew */
     /* its stream */
     uint32_t ppc, cap_frames, seq;
     uint32_t rate; eta_format fmt;   /* what its OPEN said */
@@ -135,6 +136,7 @@ typedef struct {
     uint32_t slips;
     uint64_t lag_at;
     eta_caps caps;               /* its last CAPS formats */
+    eta_caps refused;            /* those its DAC didn't open with since (SPEC 9.1) */
     uint32_t block_us;   /* its USB block, CAPS BLOCK_US (SPEC 1.13); 0 = it doesn't say */
     bool block_auto;
     uint32_t block_most;   /* the largest it takes, us (BLOCK_MAX_US, SPEC 1.18) */
@@ -166,8 +168,8 @@ static struct {
     uint64_t next_hello, next_report, give_up, next_sync;
     /* the group stream: one source, one cycle, one clock */
     bool streaming;              /* the cycle runs */
+    uint32_t cycle_us;           /* what the OPENs said: the same for all, and fixed until they end (SPEC 8.2) */
     int mode;                    /* `sender`: MODE_PRIORITY, MODE_NORMAL (the default) or MODE_STANDBY (no stream) */
-    bool song_on;                /* standby: the file player had a song going at the last look */
     uint64_t first_ok;           /* a member's OPEN_OK while the group waits for the others (0 = none yet) */
     uint32_t cycles;             /* turns the send order (SPEC 11.4) */
     uint16_t bpf;
@@ -185,7 +187,8 @@ static struct {
     int leader;                  /* the member whose DAC the clock follows; -1 = none streaming */
     /* our counters */
     uint64_t packets, late_cycles, dropped;
-    eta_caps caps;               /* formats every member with a DAC lists: the group's choice */
+    eta_caps caps;               /* formats every member with a DAC lists, but for those they all refused: the group's choice */
+    bool listed;                 /* they list any at all */
     bool reformat;               /* driver: Windows switched format; re-open */
     bool drv_playing, fmt_wait;  /* fmt_wait: driver plays a rate the DAC doesn't take */
     uint32_t drv_rate;           /* the driver's rate at the last look; 0: not known */
@@ -213,6 +216,7 @@ static struct {
     bool no_switch;              /* `autoswitch off`: stay with the chosen receiver, also when it is gone */
     gone_rx gone[GONE_MAX];      /* SPEC 11.6: switched off, not answering */
     uint64_t next_gone, next_ask;
+    bool chosen;                 /* the user chose the receivers; else it is whoever answers first, also when sel names one since another joined */
     try_set trial;               /* SPEC 11.7 */
     char notice[96];             /* what we did about it, for the apps */
     uint64_t notice_at;
@@ -335,6 +339,27 @@ static const char *who(const member *m)
     return b;
 }
 
+/* SPEC 11.8: it joined by itself, and isn't all that is left: it never takes its receiver from another sender. */
+static bool guest(const member *m) { return m->aut && ng > 1; }
+
+/* SPEC 9.1: 500 us with a receiver that takes no other cycle, else the chosen one. A guest changes nobody's. */
+static uint32_t next_cycle(void)
+{
+    for (int i = 0; i < ng; i++) if (g[i].only_500 && !guest(&g[i])) return ETA_CYCLE_US;
+    return cfg.cycle_us;
+}
+
+/* The cycle in force, or the next stream's while none is open. */
+static uint32_t cycle_us(void)
+{
+    for (int i = 0; i < ng; i++) if (g[i].st == OPENING || g[i].st == STREAMING) return s.cycle_us;
+    return next_cycle();
+}
+
+/* It takes 500 us only, and the group plays at another cycle: it waits for the next stream. */
+static bool sits_out(const member *m) { return m->only_500 && cycle_us() != ETA_CYCLE_US; }
+static const char needs_500[] = "needs the 500 us cycle (older than revision 1.6)";
+
 static void go(member *m, enum st n)
 {
     if (n != m->st) fprintf(stderr, "%s: %s -> %s\n", who(m), stname[m->st], stname[n]);
@@ -347,6 +372,10 @@ _Noreturn static void quit(int code, const char *why)
     fprintf(stderr, "eta-send: %s\n", why);
     exit(code);
 }
+
+/* One receiver, and it can't play: a command line's stream has nothing left to do and ends. The installed sender and the
+ * player run on: the next song, or the receiver's next CAPS, may change it. */
+static bool ends(void) { return ng == 1 && !cfg.driver && !cfg.player_only; }
 
 /* ---- control packets out ---- */
 
@@ -400,7 +429,7 @@ static void send_probe(member *m, uint64_t now)
 static void send_open(member *m, uint64_t now)
 {
     uint8_t gg[2], f = (uint8_t)cfg.fmt, r[4], mp[2], ppc = (uint8_t)m->ppc, cy[2];
-    eta_put16(gg, m->gen); eta_put32(r, cfg.rate); eta_put16(mp, (uint16_t)m->max_packet); eta_put16(cy, (uint16_t)cfg.cycle_us);
+    eta_put16(gg, m->gen); eta_put32(r, cfg.rate); eta_put16(mp, (uint16_t)m->max_packet); eta_put16(cy, (uint16_t)s.cycle_us);
     eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_OPEN, s.epoch);
     ADD(ETA_TAG_GENERATION, gg, 2);
     ADD(ETA_TAG_FORMAT, &f, 1);
@@ -408,7 +437,7 @@ static void send_open(member *m, uint64_t now)
     ADD(ETA_TAG_MAX_PACKET, mp, 2);
     ADD(ETA_TAG_PACKETS_PER_CYCLE, &ppc, 1);
     ADD(ETA_TAG_CYCLE_US, cy, 2);
-    if (!m->yielded && !m->aut) ADD(ETA_TAG_TAKEOVER, NULL, 0);   /* new audio wins the receiver (SPEC 1.7) */
+    if (!m->yielded && !guest(m)) ADD(ETA_TAG_TAKEOVER, NULL, 0);   /* new audio wins the receiver (SPEC 1.7) */
 #if HAVE_DRV
     if (m->tries == 1) {   /* the same in every try of one OPEN */
         uint64_t most = s.ahead && s.playing && !songs_not() && songs_memory(&s.songs) ? m->ahead_bytes / s.bpf : 0;
@@ -487,6 +516,14 @@ static void set_level(void)
     eta_clock_set_target_us(&s.clk, s.streaming && ng > 1 && s.level_us > us ? s.level_us : us);
 }
 
+static bool lists(const eta_caps *c, eta_format f, uint32_t rate)
+{
+    for (uint32_t i = 0; i < c->n; i++) if (c->e[i].format == f && c->e[i].rate == rate) return true;
+    return false;
+}
+
+static bool takes(const member *m, eta_format f, uint32_t rate) { return lists(&m->caps, f, rate) && !lists(&m->refused, f, rate); }
+
 /* Formats every member with a DAC lists (a group plays one stream format). One that joined by itself never lowers the
  * quality (SPEC 11.8): it counts only when no other is left. */
 static void group_caps(void)
@@ -509,6 +546,12 @@ static void group_caps(void)
 #if defined(_WIN32) && !defined(ETA_SEND_HOST)
     if (cfg.driver) drv_takes(&s.caps);
 #endif
+    s.listed = s.caps.n > 0;
+    uint32_t left = 0;   /* one that nobody's DAC opens with is no choice before a CAPS (SPEC 9.1) */
+    for (uint32_t a = 0; a < s.caps.n; a++)
+        for (int i = 0; i < ng; i++)
+            if (g[i].paired && takes(&g[i], s.caps.e[a].format, s.caps.e[a].rate)) { s.caps.e[left++] = s.caps.e[a]; break; }
+    s.caps.n = left;
 #if HAVE_DRV
     bool same = was.n == s.caps.n;
     for (uint32_t i = 0; same && i < was.n; i++) same = was.e[i].format == s.caps.e[i].format && was.e[i].rate == s.caps.e[i].rate;
@@ -516,12 +559,6 @@ static void group_caps(void)
 #else
     (void)was;
 #endif
-}
-
-static bool lists(const eta_caps *c, eta_format f, uint32_t rate)
-{
-    for (uint32_t i = 0; i < c->n; i++) if (c->e[i].format == f && c->e[i].rate == rate) return true;
-    return false;
 }
 
 #if HAVE_DRV
@@ -560,7 +597,8 @@ static void start_probe(member *m, uint64_t now)
 static void start_open(member *m, uint64_t now)
 {
     uint32_t payload = m->max_packet - ETA_AUDIO_HDR;
-    m->ppc = eta_packets_per_cycle(cfg.rate, s.bpf, (uint16_t)payload, cfg.cycle_us);
+    s.cycle_us = cycle_us();
+    m->ppc = eta_packets_per_cycle(cfg.rate, s.bpf, (uint16_t)payload, s.cycle_us);
     m->cap_frames = payload / s.bpf;
     m->rate = cfg.rate;
     m->fmt = cfg.fmt;
@@ -588,7 +626,10 @@ static void start_group(uint64_t now)
     s.streaming = true;
     s.first_ok = 0;
     s.leader = pick_leader();
-    for (int i = 0; i < ng; i++) if (g[i].st == STREAMING) g[i].base = 0;
+    for (int i = 0; i < ng; i++) {
+        if (g[i].st == STREAMING) g[i].base = 0;
+        g[i].w.good = g[i].w.bad = 0;   /* how long it has been in sync, or out of it, counts from here */
+    }
     s.grown_at = 0;
     s.level_us = group_buffer_us();
     /* the leader starts at its own level: a larger one begins as silence, before the first sound */
@@ -667,10 +708,12 @@ static void stop_group(uint64_t now, bool close)
     }
 }
 
-/* One member leaves the stream (an error, a lost link, a restart); the others play on. */
+/* One member leaves the stream (an error, a lost link, a restart); the others play on. Its next OPEN goes on with the same
+ * audio, so without TAKEOVER: who has the receiver by then keeps it (SPEC 11). */
 static void member_stop(member *m, uint64_t now, enum st next)
 {
     (void)now;
+    m->yielded = true;
     go(m, next);
     if (!s.streaming) return;
     int l = pick_leader();
@@ -894,6 +937,7 @@ static bool new_epoch(member *m, uint16_t epoch)
         fprintf(stderr, "%s: receiver restarted (new epoch)\n", who(m));
         epoch_changed(&m->ew, was);
         m->max_packet = 0;
+        m->only_500 = false;   /* it may have been updated */
 #if HAVE_DRV
         if (m == &g[0]) songs_end(SONGS_LAST);
 #endif
@@ -904,7 +948,7 @@ static bool new_epoch(member *m, uint16_t epoch)
 /* The format to send, chosen from the formats every member lists (driver and loopback sources). */
 static void choose_format(void)
 {
-    if (!(cfg.loopback || cfg.driver) || !s.caps.n || s.playing || s.streaming) return;
+    if (!(cfg.loopback || cfg.driver) || !s.listed || s.playing || s.streaming) return;
 #if HAVE_DRV
     eta_phys ph = cfg.driver ? device_format().phys : ETA_PHYS_F32;   /* loopback: a float mix */
     if (cfg.driver) {   /* the device's format now, not the one at startup */
@@ -929,18 +973,18 @@ static void choose_format(void)
     }
 }
 
-/* Whether each member lists the format we send; one that doesn't sits out (alone, we stop). */
+/* Whether each member takes the format we send; one that doesn't sits out (alone, we stop if it doesn't list it). */
 static void check_members(uint64_t now)
 {
     for (int i = 0; i < ng; i++) {
         member *m = &g[i];
         if (!m->paired) continue;
         bool was = m->pair_ok;
-        m->pair_ok = !s.fmt_wait && lists(&m->caps, cfg.fmt, cfg.rate);
-        if (!m->pair_ok && m->caps.n && !s.fmt_wait && !s.playing && !cfg.player_only) {
+        m->pair_ok = !s.fmt_wait && takes(m, cfg.fmt, cfg.rate);
+        if (!lists(&m->caps, cfg.fmt, cfg.rate) && m->caps.n && !s.fmt_wait && !s.playing && !cfg.player_only) {
             fprintf(stderr, "%s: receiver doesn't list %s at %u Hz. It lists:", who(m), fmt_name((uint8_t)cfg.fmt), cfg.rate);
             for (uint32_t k = 0; k < m->caps.n; k++) fprintf(stderr, " %s@%u", fmt_name(m->caps.e[k].format), m->caps.e[k].rate);
-            if (ng == 1) quit(1, "");
+            if (ends()) quit(1, "");
             fprintf(stderr, "; it sits this stream out\n");
             snprintf(m->last_error, sizeof m->last_error, "doesn't list %s at %u Hz", fmt_name((uint8_t)cfg.fmt), cfg.rate);
         }
@@ -962,14 +1006,34 @@ static bool selected(const member *m, const tlvs *t)
     return true;
 }
 
+/* Does a selector (a NAME, or 8+ hex digits of a DEVICE_ID) name this receiver? */
+static bool names(const char *sel, const char *name, const uint8_t *id)
+{
+    if (!sel[0]) return false;
+    if (!strcmp(sel, name)) return true;
+    char hex[2 * ETA_DEVID_LEN + 1];
+    size_t k = strlen(sel);
+    if (!id || k < 8 || k >= sizeof hex) return false;
+    eta_devid_hex(id, hex);
+    for (size_t i = 0; i < k; i++) if (tolower((unsigned char)sel[i]) != hex[i]) return false;
+    return true;
+}
+
+/* It answers: off the "not answering" list, where one that had never answered is under the name it was chosen by. */
+static void back(const char *name, const uint8_t *id)
+{
+    if (id) gone_del(s.gone, id);
+    for (int i = 0; i < GONE_MAX; i++) if (s.gone[i].at && !gone_known(&s.gone[i]) && names(s.gone[i].name, name, id)) s.gone[i].at = 0;
+}
+
 /* A receiver that answered but isn't a member, for `peers` and `group` (docs/status-socket.md). */
 static void note_seen(const tlvs *t, const net_addr *src, uint64_t now)
 {
-    if (has(t, ETA_TAG_DEVICE_ID, ETA_DEVID_LEN)) gone_del(s.gone, t->v[ETA_TAG_DEVICE_ID]);   /* back: available, off */
     char id[80], nm[64];
     if (has(t, ETA_TAG_DEVICE_ID, ETA_DEVID_LEN)) eta_devid_hex(t->v[ETA_TAG_DEVICE_ID], id);
     else net_addr_str(src, id, sizeof id);
     snprintf(nm, sizeof nm, "%.*s", has(t, ETA_TAG_NAME, 0) ? t->n[ETA_TAG_NAME] : 0, has(t, ETA_TAG_NAME, 0) ? (const char *)t->v[ETA_TAG_NAME] : "");
+    back(nm, has(t, ETA_TAG_DEVICE_ID, ETA_DEVID_LEN) ? t->v[ETA_TAG_DEVICE_ID] : NULL);   /* available, off */
     int i = 0;
     while (i < s.nseen && strcmp(s.seen[i].id, id)) i++;
     if (i == s.nseen) {
@@ -996,10 +1060,9 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
         char a[80], hex[48] = "none (1.2: matched by address)";
         m->peer = *src;
         m->paired = true;
-        m->have_peer_id = false;
-        s.trial.st = ng == 1 ? TRY_WATCH : TRY_OFF;
+        m->have_peer_id = m->only_500 = false;
+        try_anew(&s.trial, ng == 1, &cfg.cycle_us);
         if (s.on_wifi == 1) s.on_wifi = -1;   /* a new receiver: it needs the sizes for Wi-Fi too */
-        if (has_id) gone_del(s.gone, t->v[ETA_TAG_DEVICE_ID]);
         if (has_id) eta_devid_hex(t->v[ETA_TAG_DEVICE_ID], hex);
         fprintf(stderr, "eta-send: paired with %s \"%.*s\", device %s\n", net_addr_str(src, a, sizeof a),
                 t->n[ETA_TAG_NAME], (const char *)t->v[ETA_TAG_NAME], hex);
@@ -1010,6 +1073,7 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
     }
     snprintf(m->rx_name, sizeof m->rx_name, "%.*s", t->n[ETA_TAG_NAME], t->v[ETA_TAG_NAME] ? (const char *)t->v[ETA_TAG_NAME] : "");
     snprintf(m->dac_name, sizeof m->dac_name, "%.*s", t->n[ETA_TAG_DAC_NAME], t->v[ETA_TAG_DAC_NAME] ? (const char *)t->v[ETA_TAG_DAC_NAME] : "");
+    back(m->rx_name, has_id ? t->v[ETA_TAG_DEVICE_ID] : NULL);
     m->last_error[0] = 0;
     bool restarted = new_epoch(m, epoch);
     m->caps_max_packet = eta_get16(t->v[ETA_TAG_MAX_PACKET]);
@@ -1042,10 +1106,11 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
         m->rx_out[m->n_rx_out++].name[nl] = 0;
         i += 3 + il + nl;
     }
-    m->caps.n = 0;
+    m->caps.n = m->refused.n = 0;
     for (size_t i = 0; i + 5 <= t->nlist[1] && m->caps.n < ETA_CAPS_MAX; i += 5)
         m->caps.e[m->caps.n++] = (eta_cap_entry){ t->list[1][i], eta_get32(t->list[1] + i + 1) };
     if (!m->caps.n) snprintf(m->last_error, sizeof m->last_error, "the receiver finds no DAC");
+    else if (sits_out(m)) snprintf(m->last_error, sizeof m->last_error, "%s", needs_500);
 #ifdef ETA_SEND_UPDATES
     if (m == &g[0]) {
         if (!has(t, ETA_TAG_SYSTEM, 0) || eta_system_parse(t->v[ETA_TAG_SYSTEM], t->n[ETA_TAG_SYSTEM], rx_system, rx_version)) rx_system[0] = rx_version[0] = 0;
@@ -1069,6 +1134,33 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
 /* SPEC 11.8, below. Both may take members out of g[]: m is void after them. */
 static bool count_failure(member *m, bool sync, uint64_t now);
 static void remove_member(int i, uint64_t now);
+
+/* Another sender wants or has this receiver. Nobody chose a guest here, so it leaves (SPEC 11.8): true, and m is void. */
+static bool let_go(member *m, uint64_t now)
+{
+    if (!guest(m)) return false;
+    int k = 0;
+    while (k < s.nseen && !(s.seen[k].has_id && !memcmp(s.seen[k].devid, m->peer_id, ETA_DEVID_LEN))) k++;
+    if (k < s.nseen) s.seen[k].busy_at = now;
+    if (m->st == STREAMING) member_stop(m, now, READY); else go(m, READY);   /* it isn't ours to CLOSE any more */
+    remove_member((int)(m - g), now);
+    return true;
+}
+
+/* SPEC 1.7, 10.4: another sender's audio has the receiver, as TAKEN_OVER says, or its STATUS should that be lost. We ask for
+ * it again each second, without TAKEOVER. */
+static void taken_over(member *m, uint64_t now)
+{
+    if (let_go(m, now)) return;
+    fprintf(stderr, "%s: another sender plays there; we resume when it stops\n", who(m));
+    snprintf(m->last_error, sizeof m->last_error, "another sender took over the receiver");
+    m->yielded = true;
+    m->retry_at = now + 1000 * MS;
+#if HAVE_DRV
+    if (m->st == STREAMING && ng == 1) songs_end(SONGS_LAST);
+#endif
+    if (m->st == STREAMING) member_stop(m, now, READY); else go(m, READY);
+}
 
 #if HAVE_DRV
 /* SPEC 10.4: a report while the last stream is one of songs sent ahead. True: nothing more to do. As etad's. */
@@ -1095,11 +1187,7 @@ static bool songs_status(member *m, const tlvs *t, bool streaming, uint64_t now)
     if (ours) songs_end(eta_get64(at));   /* faded out, or played to the end */
     else if (gen && !early) songs_end(SONGS_LAST);   /* without a generation it is still fading out: the next report says where, or READY gives up after 2 s */
     if (m->st == STREAMING && streaming && !early) {   /* another sender took it while we didn't hear each other */
-        fprintf(stderr, "%s: another sender plays there; we resume when it stops\n", who(m));
-        snprintf(m->last_error, sizeof m->last_error, "another sender took over the receiver");
-        m->yielded = true;
-        m->retry_at = now + 1000 * MS;
-        member_stop(m, now, READY);
+        taken_over(m, now);
         return true;
     }
     return false;
@@ -1135,14 +1223,18 @@ static void on_status(member *m, const tlvs *t, uint16_t epoch, uint64_t now)
     if (m->st == CLOSING && (!streaming || eta_get16(t->v[ETA_TAG_GENERATION]) != m->gen)) { go(m, READY); return; }
     if (m->st == STREAMING && m->rstate == ETA_ST_IDLE && now - m->join_at > 300 * MS) {
         /* the receiver ended our stream (`output` switched its DACs, T_IDLE, a restart we missed): open a new one at
-         * once rather than at the next track, as the Mac's etad does (SPEC 12.1) */
+         * once rather than at the next track, as the Mac's etad does (SPEC 12.1). If another sender gets it first (its
+         * TAKEN_OVER to us late or lost), we get BUSY and wait */
         fprintf(stderr, "%s: receiver is IDLE but we are streaming; opening a new stream\n", who(m));
-        m->yielded = true;   /* no TAKEOVER: if another sender got it first (its TAKEN_OVER to us late or lost), we get BUSY and wait */
         member_stop(m, now, READY);
         count_failure(m, false, now);
         return;
     }
-    if (m->st != STREAMING || !streaming || eta_get16(t->v[ETA_TAG_GENERATION]) != m->gen) return;
+    if (m->st != STREAMING || !streaming) return;
+    if (m->rgen != m->gen) {   /* not a report from just before our OPEN_OK: another sender's stream */
+        if (now - m->join_at > 300 * MS) taken_over(m, now);
+        return;
+    }
 
     for (int i = 0; i < 6; i++) m->counters[i] = eta_get32(t->v[ETA_TAG_COUNTERS] + 4 * i);
     m->rx_running = t->v[ETA_TAG_OUTPUT_RUNNING][0];
@@ -1158,7 +1250,7 @@ static void on_status(member *m, const tlvs *t, uint16_t epoch, uint64_t now)
         s.grown_at = 0;   /* its lag starts afresh: no need to hold (SPEC 11.8) */
         eta_clock_underrun(&s.clk);
     }
-    eta_clock_on_status(&s.clk, eta_clock_sent(&s.clk, s.pos + s.lead, s.sent_ns, now, cfg.cycle_us) - m->base, eta_get64(t->v[ETA_TAG_PLAYED_POS]), m->rx_running, now);
+    eta_clock_on_status(&s.clk, eta_clock_sent(&s.clk, s.pos + s.lead, s.sent_ns, now, s.cycle_us) - m->base, eta_get64(t->v[ETA_TAG_PLAYED_POS]), m->rx_running, now);
 }
 
 static void on_error(member *m, const tlvs *t, uint64_t now)
@@ -1167,38 +1259,40 @@ static void on_error(member *m, const tlvs *t, uint64_t now)
     uint16_t code = eta_get16(t->v[ETA_TAG_ERROR_CODE]);
     fprintf(stderr, "%s: receiver ERROR 0x%04x %.*s\n", who(m), code,
             has(t, ETA_TAG_ERROR_TEXT, 0) ? t->n[ETA_TAG_ERROR_TEXT] : 0, (const char *)t->v[ETA_TAG_ERROR_TEXT]);
-    if (m->aut && ((code == ETA_ERR_BUSY && m->st == OPENING) || (code == ETA_ERR_TAKEN_OVER && (m->st == OPENING || m->st == STREAMING)))) {
-        int k = 0;
-        while (k < s.nseen && !(s.seen[k].has_id && !memcmp(s.seen[k].devid, m->peer_id, ETA_DEVID_LEN))) k++;
-        if (k < s.nseen) s.seen[k].busy_at = now;
-        if (m->st == STREAMING) member_stop(m, now, READY); else go(m, READY);   /* it isn't ours to CLOSE any more */
-        remove_member((int)(m - g), now);   /* SPEC 11.8: another sender wants it, and nobody chose it here */
-        return;
-    }
     switch (code) {
     case ETA_ERR_UNSUPPORTED_VERSION:
-        if (ng == 1) quit(1, "no protocol version in common");
+        if (ends()) quit(1, "no protocol version in common");
         snprintf(m->last_error, sizeof m->last_error, "no protocol version in common");
         m->pair_ok = false;
         if (m->st == STREAMING) member_stop(m, now, READY);
         break;
     case ETA_ERR_NOT_PAIRED:
         snprintf(m->last_error, sizeof m->last_error, "receiver is paired with another sender: pair this PC from the receiver");
-        if (!cfg.driver && ng == 1) quit(1, "receiver is paired with another sender (eta-rx --unpair clears it)");
-        if (m->st == STREAMING) member_stop(m, now, DISCOVERING);   /* driver or group: run on, so pairing from the receiver just works */
+        if (ends()) quit(1, "receiver is paired with another sender (eta-rx --unpair clears it)");
+        if (m->st == STREAMING) member_stop(m, now, DISCOVERING);   /* run on, so pairing from the receiver just works */
         m->paired = false;
         m->have_peer_id = false;
         go(m, DISCOVERING);
         break;
     case ETA_ERR_UNSUPPORTED_FORMAT:
-        if (ng == 1) quit(1, "receiver refused the format");
-        snprintf(m->last_error, sizeof m->last_error, "refused %s at %u Hz", fmt_name((uint8_t)cfg.fmt), cfg.rate);
-        m->pair_ok = false;   /* until its next CAPS */
+        if (ends()) quit(1, "receiver refused the format");
+        snprintf(m->last_error, sizeof m->last_error, "refused %s at %u Hz", fmt_name((uint8_t)m->fmt), m->rate);
+        if (takes(m, m->fmt, m->rate)) m->refused.e[m->refused.n++] = (eta_cap_entry){ (uint8_t)m->fmt, m->rate };   /* until its next CAPS */
         if (m->st == STREAMING) member_stop(m, now, READY); else go(m, READY);
+        m->retry_at = now + 300 * MS;   /* another format: receivers send one ERROR a second, so its first tries may go unanswered and the last won't */
+        group_caps();
+        choose_format();
+        check_members(now);
         break;
-    case ETA_ERR_NO_DAC:              m->pair_ok = false; if (m->st == STREAMING) member_stop(m, now, READY); else go(m, READY); break;
+    case ETA_ERR_NO_DAC:   /* whatever its CAPS said: wait for the next (SPEC 9.1) */
+        m->caps.n = 0;
+        if (m->st == STREAMING) member_stop(m, now, READY); else go(m, READY);
+        group_caps();
+        check_members(now);
+        break;
     case ETA_ERR_BUSY:   /* another paired sender is playing: wait, then try again */
         if (m->st != OPENING) break;   /* only ever a reply to OPEN */
+        if (let_go(m, now)) break;
         if (!m->busy_said) fprintf(stderr, "%s: the receiver is playing from another sender; waiting\n", who(m));
         m->busy_said = true;
         snprintf(m->last_error, sizeof m->last_error, "playing from another sender; waiting");
@@ -1206,26 +1300,13 @@ static void on_error(member *m, const tlvs *t, uint64_t now)
         go(m, READY);
         break;
     case ETA_ERR_TAKEN_OVER:   /* SPEC 1.7: another sender's new audio has the receiver */
-        if (m->st != STREAMING && m->st != OPENING) break;
-        fprintf(stderr, "%s: another sender started playing; we resume when it stops\n", who(m));
-        snprintf(m->last_error, sizeof m->last_error, "another sender took over the receiver");
-        m->yielded = true;
-        m->retry_at = now + 1000 * MS;
-#if HAVE_DRV
-        if (m->st == STREAMING && ng == 1) songs_end(SONGS_LAST);
-#endif
-        if (m->st == STREAMING) member_stop(m, now, READY); else go(m, READY);
+        if (m->st == STREAMING || m->st == OPENING) taken_over(m, now);
         break;
     case ETA_ERR_BAD_PACKET_SIZE:     /* SPEC 9.1: re-probe; a receiver before 1.6 only takes the 500 us cycle */
-        if (cfg.cycle_us != ETA_CYCLE_US && s.streaming) {   /* the group's cycle is fixed while it plays */
-            snprintf(m->last_error, sizeof m->last_error, "needs the 500 us cycle (older than revision 1.6)");
-            m->pair_ok = false;
-            go(m, READY);
-            break;
-        }
-        if (cfg.cycle_us != ETA_CYCLE_US) {
-            fprintf(stderr, "%s: the receiver refused a %u us cycle (older than revision 1.6?): using 500\n", who(m), cfg.cycle_us);
-            cfg.cycle_us = ETA_CYCLE_US;
+        if (s.cycle_us != ETA_CYCLE_US) {
+            fprintf(stderr, "%s: the receiver refused a %u us cycle (older than revision 1.6?): using 500\n", who(m), s.cycle_us);
+            m->only_500 = true;
+            snprintf(m->last_error, sizeof m->last_error, "%s", needs_500);   /* until it streams */
         } else if (ng == 1) try_failed(&s.trial);
         m->max_packet = 0;
         if (m->st == STREAMING) member_stop(m, now, READY); else go(m, READY);
@@ -1249,18 +1330,6 @@ static const char *state_path(const char *name);
 static bool answers(const member *m) { return m->st != DISCOVERING && m->st != FAULT; }
 static const char *rxname(const member *m) { return m->rx_name[0] ? m->rx_name : m->sel; }
 
-/* Does a selector (a NAME, or 8+ hex digits of a DEVICE_ID) name this receiver? */
-static bool names(const char *sel, const char *name, const uint8_t *id)
-{
-    if (!sel[0]) return false;
-    if (!strcmp(sel, name)) return true;
-    char hex[2 * ETA_DEVID_LEN + 1];
-    size_t k = strlen(sel);
-    if (!id || k < 8 || k >= sizeof hex) return false;
-    eta_devid_hex(id, hex);
-    for (size_t i = 0; i < k; i++) if (tolower((unsigned char)sel[i]) != hex[i]) return false;
-    return true;
-}
 static bool names_member(const char *sel, const member *m)
 {
     return !strcmp(sel, m->sel) || names(sel, m->rx_name, m->have_peer_id ? m->peer_id : NULL);
@@ -1268,17 +1337,19 @@ static bool names_member(const char *sel, const member *m)
 
 static void list_gone(const member *m, uint64_t now)
 {
-    if (m->have_peer_id) gone_add(s.gone, m->peer_id, rxname(m), now);
+    static const uint8_t none[ETA_DEVID_LEN];   /* chosen by name, and it never answered */
+    if (m->have_peer_id || rxname(m)[0]) gone_add(s.gone, m->have_peer_id ? m->peer_id : none, rxname(m), now);
     s.next_ask = now + GONE_ASK;
 }
 
-/* The receivers chosen, for the next start. The ones that joined by themselves do so again; if only those are left, they are kept. */
+/* The receivers chosen, for the next start: none if whoever answers first will do. The ones that joined by themselves do so
+ * again; if only those are left, they are kept. */
 static void save_group(void)
 {
 #if HAVE_DRV
     FILE *f = fopen(state_path("group"), "w");
     if (!f) return;
-    bool any = false;
+    bool any = !s.chosen;
     for (int aut = 0; aut < 2 && !any; aut++)
         for (int i = 0; i < ng; i++) if (g[i].aut == aut) { fprintf(f, "%s%s", any ? "," : "", g[i].sel); any = true; }
     fprintf(f, "\n");
@@ -1499,9 +1570,8 @@ static bool switch_receiver(uint64_t now)
 #if HAVE_DRV
     songs_end(SONGS_LAST);
 #endif
-    s.trial.st = TRY_WATCH;
+    try_anew(&s.trial, true, &cfg.cycle_us);
     if (s.on_wifi == 1) s.on_wifi = -1;
-    bool chosen = m->sel[0];
     ng = 1;
     memset(m, 0, sizeof *m);
     m->paired = m->have_peer_id = true;
@@ -1510,8 +1580,8 @@ static bool switch_receiver(uint64_t now)
     memcpy(m->peer_id, s.seen[who_[k]].devid, ETA_DEVID_LEN);
     m->st = DISCOVERING;   /* HELLO at once; only its CAPS makes it READY (a STATUS has no name or formats) */
     s.next_hello = now;
-    if (chosen) snprintf(m->sel, sizeof m->sel, "%.64s", id);
-    if (chosen) save_group();   /* else a restart goes back to the old one */
+    if (s.chosen) snprintf(m->sel, sizeof m->sel, "%.64s", id);
+    if (s.chosen) save_group();   /* else a restart goes back to the old one */
     s.seen[who_[k]].at = 0;   /* a member from here on */
     s.lost_rounds = 0, s.lost_at = 0;
     return true;
@@ -1682,7 +1752,7 @@ static bool driver_playing(uint64_t now)
         s.drv_playing = df.running;
         s.drv_check_at = now + 100 * MS;
         if (s.streaming && df.running && df.known && df.rate != cfg.rate) s.reformat = true;   /* only silence goes out until the stream is opened anew */
-        if (!s.streaming && df.known && s.caps.n) {   /* between streams: follow Windows' format */
+        if (!s.streaming && df.known && s.listed) {   /* between streams: follow Windows' format */
             eta_format w = eta_choose_wire(df.phys, df.rate, &s.caps);
             if (w && (s.fmt_wait || w != cfg.fmt || df.rate != cfg.rate)) {
                 fprintf(stderr, "eta-send: " HOST " plays at %u Hz: sending as %s\n", df.rate, fmt_name((uint8_t)w));
@@ -1757,7 +1827,7 @@ static void publish_status(uint64_t now)
     n += snprintf(st + n, sizeof st - (size_t)n,
         "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"dsd\":\"%s\",\"dither\":\"%s\",\"crossfeed\":\"%s\",\"album_queue\":%s,\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"usb_block_ms\":%g,\"usb_block_auto\":%s,\"usb_block_max_ms\":%g,"
         "\"gaps\":%u,\"late_cycles\":%llu,\"underruns\":%u,\"packets\":%llu,\"overwrites\":0,\"late_io\":0,\"dropped\":%llu,",
-        cfg.cycle_us, cfg.cycle_set, dsd_names[cfg.dsd], dither_names[cfg.dither], cfg.feed[0] ? cfg.feed : "off", eta_dec_queue ? "true" : "false", streaming ? jstr(fmt_name((uint8_t)cfg.fmt), a, sizeof a) : "null", m->max_packet, streaming ? m->ppc : 0, m->gen,
+        cycle_us(), cfg.cycle_set, dsd_names[cfg.dsd], dither_names[cfg.dither], cfg.feed[0] ? cfg.feed : "off", eta_dec_queue ? "true" : "false", streaming ? jstr(fmt_name((uint8_t)cfg.fmt), a, sizeof a) : "null", m->max_packet, streaming ? m->ppc : 0, m->gen,
         s.clk.ppb / 1000.0, streaming && !s.songs.on ? eta_clock_level_ms(&s.clk) : 0.0, group_buffer_us() / 1000.0, group_min_us() / 1000.0, g[0].block_us / 1000.0, g[0].block_auto ? "true" : "false", g[0].block_most / 1000.0, m->counters[0], (unsigned long long)s.late_cycles,
         m->counters[3], (unsigned long long)s.packets, (unsigned long long)s.dropped);
     const char *why = songs_not();
@@ -1839,8 +1909,8 @@ static void publish_status(uint64_t now)
         if (!s.gone[i].at) continue;
         char id[2 * ETA_DEVID_LEN + 1];
         eta_devid_hex(s.gone[i].id, id);
-        n += snprintf(pe + n, sizeof pe - (size_t)n, "%s{\"id\":\"%s\",\"mac\":\"\",\"name\":%s,\"detail\":\"\",\"status\":\"not answering\",\"last_seen_s\":%.1f}",
-                      k++ ? "," : "", id, jstr(s.gone[i].name, b, sizeof b), (double)(now - s.gone[i].at) * 1e-9);
+        n += snprintf(pe + n, sizeof pe - (size_t)n, "%s{\"id\":%s,\"mac\":\"\",\"name\":%s,\"detail\":\"\",\"status\":\"not answering\",\"last_seen_s\":%.1f}",
+                      k++ ? "," : "", jstr(gone_known(&s.gone[i]) ? id : s.gone[i].name, a, sizeof a), jstr(s.gone[i].name, b, sizeof b), (double)(now - s.gone[i].at) * 1e-9);
     }
     for (int i = 0; i < s.nseen; i++) {
         if (now - s.seen[i].at > 60000 * MS) continue;
@@ -1948,6 +2018,7 @@ static int set_group(const char *list, uint64_t now)
         if (!e) break;
         p = e + 1;
     }
+    s.chosen = k > 0;
 #if HAVE_DRV
     /* SPEC 11.8: a member the user leaves out stays out, unless it wasn't there to begin with */
     bool stay[MAX_MEMBERS];
@@ -2003,6 +2074,7 @@ static int set_group(const char *list, uint64_t now)
         if (old[j].sel[0] != 1 && old[j].st == CLOSING) send_close(&old[j], now);   /* leaving: one more CLOSE, then forgotten */
     ng = k;
     s.leader = -1;
+    if (ng > 1) try_anew(&s.trial, false, &cfg.cycle_us);   /* SPEC 11.7: not in a group, whose streams have one cycle */
     group_caps();
     fprintf(stderr, "eta-send: %s", ng > 1 ? "group:" : "one receiver");
     for (int i = 0; i < ng && ng > 1; i++) fprintf(stderr, "%s %s", i ? "," : "", g[i].sel);
@@ -2024,8 +2096,9 @@ static void set_cycle(uint64_t now, uint32_t us)
     if (us * 2 > group_buffer_us()) { snprintf(s.last_error, sizeof s.last_error, "cycle: the %g ms buffer needs half that or less", group_buffer_us() / 1000.0); return; }
     s.last_error[0] = 0;
     s.trial.st = TRY_OFF;   /* the user's own choice from here */
-    bool changed = us != cfg.cycle_us;
+    bool changed = us != cycle_us();
     cfg.cycle_us = us;
+    for (int i = 0; i < ng; i++) g[i].only_500 = false;   /* asked for once more */
     save_cycle();
     fprintf(stderr, "eta-send: send cycle %u us\n", us);
     if (changed && s.streaming) stop_group(now, true);
@@ -2038,7 +2111,7 @@ static void rx_set_buffer(uint32_t us)
     uint8_t bv[4], tag;
     uint8_t bn = (uint8_t)eta_buffer_set(us, bv, &tag);
     if (us < group_min_us()) { snprintf(s.last_error, sizeof s.last_error, "rx buffer: the receiver's smallest is %g ms", group_min_us() / 1000.0); return; }
-    if (us < 2 * cfg.cycle_us) { snprintf(s.last_error, sizeof s.last_error, "rx buffer: %g ms needs a send cycle of half that or less", us / 1000.0); return; }
+    if (us < 2 * cycle_us()) { snprintf(s.last_error, sizeof s.last_error, "rx buffer: %g ms needs a send cycle of half that or less", us / 1000.0); return; }
     for (int i = 0; i < ng; i++) {
         if (!g[i].paired) continue;
         eta_ctrl_begin(cbuf, sizeof cbuf, ETA_T_SET, s.epoch);
@@ -2170,7 +2243,7 @@ static bool player_pick(uint64_t now)
 {
     eta_phys ph;
     uint32_t r;
-    for (int tries = 0; tries < 400 && s.caps.n && player_want(&ph, &r); tries++) {
+    for (int tries = 0; tries < 400 && s.listed && player_want(&ph, &r); tries++) {
         eta_format w = eta_choose_wire(ph, r, &s.caps);
         if (ph == ETA_PHYS_DSD32) {
             eta_phys p;
@@ -2309,8 +2382,8 @@ static void report(uint64_t now)
         fprintf(stderr, "          driver: level %.1f ms, silent %llu frames, resyncs %llu\n", ds.level_ms,
                 (unsigned long long)ds.silent, (unsigned long long)ds.resyncs);
         drv_format df = device_format();
-        if (df.known && df.rate != cfg.rate) s.reformat = true;
-        if (df.known && s.caps.n && eta_choose_wire(df.phys, df.rate, &s.caps) != cfg.fmt) s.reformat = true;
+        eta_caps as = { 1, { { (uint8_t)cfg.fmt, cfg.rate } } };   /* what goes out carries it: no reason to stop, though another format may be chosen by now */
+        if (df.known && !eta_choose_wire(df.phys, df.rate, &as)) s.reformat = true;
     }
 #endif
 }
@@ -2524,7 +2597,7 @@ static void member_timers(member *m, uint64_t now, bool want)
         if (ng == 1 && (s.trial.st == TRY_WANT || s.trial.st == TRY_UNDO)) { change_settings(m, now); break; }
         if (ng == 1 && path_settings(m, now)) break;
 #endif
-        if (want && m->pair_ok && now >= m->retry_at) {
+        if (want && m->pair_ok && now >= m->retry_at && !sits_out(m)) {
             if (!m->max_packet) start_probe(m, now);
             else start_open(m, now);
         }
@@ -2532,8 +2605,9 @@ static void member_timers(member *m, uint64_t now, bool want)
     case PROBING:
         if (now < m->timer) break;
         if (m->tries < 3) { m->tries++; send_probe(m, now); break; }
-        fprintf(stderr, "%s: no PROBE_OK at %u bytes; using 1500\n", who(m), m->probe_size);
-        m->max_packet = 1500;
+        m->max_packet = s.net.kind == NET_UDP ? 1500 - NET_UDP_HEADERS : 1500;   /* SPEC 8.3: what a usual link carries, */
+        if (m->probe_size < m->max_packet) m->max_packet = m->probe_size;           /* and never more than was proposed */
+        fprintf(stderr, "%s: no PROBE_OK at %u bytes; using %u\n", who(m), m->probe_size, m->max_packet);
         start_open(m, now);
         break;
     case OPENING:
@@ -2547,7 +2621,7 @@ static void member_timers(member *m, uint64_t now, bool want)
     case CLOSING:
         if (now < m->timer) break;
         if (++m->tries > 25) {
-            if (ng == 1) quit(1, "receiver never reported IDLE after CLOSE");
+            if (ends()) quit(1, "receiver never reported IDLE after CLOSE");
             fprintf(stderr, "%s: never reported IDLE after CLOSE\n", who(m));
             go(m, FAULT);
             break;
@@ -2612,18 +2686,26 @@ static void timers(uint64_t now)
     } else {
         if (s.finished && !closing) exit(0);
         bool ready = false;
-        /* fmt_wait: the device is at a rate the DAC doesn't take. want_audio() still has to look: the player
-         * may have a track the DAC does take, and the device may be at another rate by now. */
-        for (int i = 0; i < ng; i++) ready |= g[i].st == READY && (g[i].pair_ok || (s.fmt_wait && s.caps.n));
+        /* listed: want_audio() has to look, also when no member takes what is due: the device may be at another
+         * rate by now, and the player skips such a track, or has another. */
+        for (int i = 0; i < ng; i++) ready |= g[i].st == READY && (g[i].pair_ok || s.listed);
         bool held = updating();
 #if HAVE_DRV
         held |= songs_pending() && !waiting;   /* waiting: they have only just been agreed */
 #endif
         if ((ready || waiting) && !s.finished && s.mode != MODE_STANDBY && !held) want = want_audio(now);
-        /* another track or rate since OPEN: close, and open again for it */
+#if HAVE_DRV
+        eta_phys ph;
+        uint32_t r;
+        if (!want && !starting && !waiting && s.playing && !songs_pending() && !player_want(&ph, &r)) {   /* stopped while nothing asks for a stream: standby, or no receiver */
+            s.playing = false;
+            if (cfg.driver) { choose_format(); check_members(now); }
+        }
+#endif
+        /* another track, rate or cycle since OPEN: close, and open again for it */
         for (int i = 0; i < ng; i++) {
             member *m = &g[i];
-            if ((m->st != STREAMING && m->st != OPENING) || (m->fmt == cfg.fmt && m->rate == cfg.rate)) continue;
+            if ((m->st != STREAMING && m->st != OPENING) || (m->fmt == cfg.fmt && m->rate == cfg.rate && s.cycle_us == next_cycle())) continue;
             m->tries = 1;
             go(m, CLOSING);
             send_close(m, now);
@@ -2657,6 +2739,9 @@ static void timers(uint64_t now)
     if (now >= s.next_publish) { publish_status(now); s.next_publish = now + 200 * MS; }
     if (status_take_unpair()) {
         stop_group(now, true);
+        for (int i = ng - 1; i >= 0; i--) if (g[i].aut) remove_member(i, now);   /* nobody chose it: it may join again */
+        if (!ng || !s.chosen) set_group("", now);   /* whoever answers first, also when sel had a name by now */
+        if (!cfg.receivers) save_group();
         for (int i = 0; i < ng; i++) {
             g[i].paired = false;
             g[i].have_peer_id = false;
@@ -2709,12 +2794,11 @@ static void timers(uint64_t now)
 #else
     bool pressed = player_take_pressed();   /* asked every time: one from before standby must not end it */
 #endif
-    if (s.mode == MODE_STANDBY || sm == MODE_STANDBY) {   /* pressing play ends standby; a song that was going when it was chosen doesn't */
+    if (s.mode == MODE_STANDBY || sm == MODE_STANDBY) {   /* pressing play ends standby. A song that is due doesn't: it was going, or only had to be loaded */
         eta_phys ph;
         uint32_t r;
-        bool on = songs_pending() || player_want(&ph, &r), fresh = player_take_started() || pressed;
-        if (sm < 0 && (fresh || (on && !s.song_on))) { sm = MODE_NORMAL; unyield_all(); }
-        s.song_on = on;
+        if (!songs_pending()) player_want(&ph, &r);   /* it is loaded, and a seek shows */
+        if ((player_take_started() || pressed) && sm < 0) { sm = MODE_NORMAL; unyield_all(); }
     }
     if (sm >= 0 && sm != s.mode) {   /* saved: a restart keeps it */
         s.mode = sm;
@@ -3074,7 +3158,7 @@ int main(int argc, char **argv)
     for (;;) {
         wait_until(deadline, !idle);
         uint64_t now = mono();
-        uint64_t cycle_ns = (uint64_t)cfg.cycle_us * 1000;   /* SPEC 1.6: may drop to 500 after an older receiver refuses */
+        uint64_t cycle_ns = (uint64_t)cycle_us() * 1000;
         bool songs = songs_streaming();   /* the receiver's DAC keeps the time: no cycle, and nothing to spin for */
         if (songs) cycle_ns = SONGS_ROUND_NS;
         if (now - deadline >= cycle_ns) {   /* woke a cycle late or more: skip, never burst */
