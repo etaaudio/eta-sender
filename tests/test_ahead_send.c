@@ -249,7 +249,7 @@ int net_list(net_if *o, int cap)
 }
 int drv_open(void) { return 0; }
 drv_format drv_get_format(void) { return (drv_format){ 0 }; }
-eta_dither *drv_dither;
+eta_shape *drv_shape;
 void drv_read(eta_format w, uint8_t *o, uint32_t f, uint32_t owed) { (void)w; (void)o; (void)f; (void)owed; }
 void drv_set_ppb(int64_t p) { (void)p; }
 drv_stats drv_get_stats(void) { return (drv_stats){ 0 }; }
@@ -263,6 +263,8 @@ bool status_take_unpair(void) { return false; }
 uint32_t status_take_cycle(void) { return 0; }
 static int dsd_req = -1, dither_req = -1;
 int status_take_dsd(void) { int v = dsd_req; dsd_req = -1; return v; }
+static char feed_req[40];
+bool status_take_feed(char *o, size_t n) { bool any = feed_req[0]; if (any) snprintf(o, n, "%s", feed_req); feed_req[0] = 0; return any; }
 int status_take_dither(void) { int v = dither_req; dither_req = -1; return v; }
 uint32_t status_take_rx_buffer(void) { return 0; }
 int status_take_rx_block(void) { return -1; }
@@ -578,6 +580,20 @@ int main(void)
         must(R.opens == 1 && nplayed <= 2 * 188 * 512 && nplayed >= 2 * 188 * 512 - (ahead ? 0 : 48000 * 6 / 100) && !R.streaming, "two songs, no gap, every frame");
         must(off ? !loud : loud > nplayed / 8 && most <= 1, off ? "dither off: silence is silence" : "dither: the last bit moves, and nothing else");
     }
+
+    puts("crossfeed");
+    ahead_req = 1; play(1, -1); run(2);
+    must(R.opens == 1 && says("\"crossfeed\":\"off\"") && says("\"bit_perfect\":true") && counts(0, nplayed), "off: every sample as it is");
+    strcpy(feed_req, "6 700 280"); run(.1); strcpy(feed_req, "0 0 0"); run(2);   /* mono: both sides the same, but for the dither */
+    must(R.opens == 2 && says("\"crossfeed\":\"0 0 0\"") && says("\"bit_perfect\":false,\"crossfeed\":true,\"to_rate\":44100,\"to_bits\":16") && !says("\"bit_perfect\":true"), "set while a stored song plays: sent again, once");
+    bool same = nplayed > starts[1] + RATE;
+    for (uint32_t i = starts[1]; i < nplayed; i++) same = same && abs((int16_t)played[i] - (int16_t)(played[i] >> 16)) <= 3;
+    must(same, "and heard");
+    strcpy(feed_req, "off"); run(2);
+    must(R.opens == 3 && counts(starts[2], nplayed), "off again: every sample as it is");
+    ahead_req = 0; run(1); strcpy(feed_req, "0 0 0"); run(1);
+    must(R.opens == 4 && !R.ahead, "live: at once, in the same stream");
+    cmd("play stop"); run(1);
     puts("ok   test_ahead_send");
     char rm[64];
     snprintf(rm, sizeof rm, "rm -rf %s", dir);

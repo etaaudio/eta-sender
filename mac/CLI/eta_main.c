@@ -21,7 +21,8 @@ static void usage(void)
         "       eta interface <name|auto>        (choose the path to the receiver; Wi-Fi is experimental)\n"
         "       eta failover on|off               (with interface auto: switch to another wired path if this one dies)\n"
         "       eta dsd auto|native|dop|pcm       (DSD files, beta: native DSD, DoP, PCM, or auto: native if the DAC takes it, else DoP, else PCM)\n"
-        "       eta dither auto|on|off            (auto: only for DSD made into PCM; on: also when other apps' sound is rounded; off: never)\n"
+        "       eta dither auto|on|off            (auto: only where ETA changes the sound; on: also when other apps' sound is rounded; off: never)\n"
+        "       eta crossfeed off|light|medium|strong|mono|<dB> <Hz> <us>   (for headphones; not for DSD)\n"
         "       eta ahead <on|off>                (send whole songs ahead; the receiver stores them)\n"
         "       eta cycle <us>                    (send cycle 125..4000 us, default 500: longer = fewer, bigger packets)\n"
         "       eta autoswitch on|off             (play to another receiver when yours is gone; default on)\n"
@@ -402,6 +403,17 @@ int main(int argc, char **argv)
         if (print_reply_error(j)) return 1;
         free(j);
         printf("dither %s\n", argv[2]);
+        return 0;
+    }
+    if (!strcmp(cmd, "crossfeed") && (argc == 3 || argc == 5)) {
+        static const char *const KIND[][2] = { { "light", "9.5 700 280" }, { "medium", "6 700 280" }, { "strong", "4.5 700 280" }, { "mono", "0 0 0" } };   /* BAE's */
+        char c[120];
+        snprintf(c, sizeof c, argc == 3 ? "play feed %s" : "play feed %s %s %s", argv[2], argc == 5 ? argv[3] : "", argc == 5 ? argv[4] : "");
+        for (int i = 0; i < 4; i++) if (argc == 3 && !strcmp(argv[2], KIND[i][0])) snprintf(c, sizeof c, "play feed %s", KIND[i][1]);
+        char *j = sock_cmd(c);
+        if (print_reply_error(j)) return 1;
+        free(j);
+        printf("crossfeed %s\n", c + 10);
         return 0;
     }
     if (!strcmp(cmd, "autoswitch") && argc == 3) {   /* SPEC 11.5 */

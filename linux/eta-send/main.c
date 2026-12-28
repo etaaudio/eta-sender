@@ -83,7 +83,8 @@ static struct {
     uint32_t cycle_us;           /* --cycle (SPEC 1.6): 125..4000 us, default 500 */
     uint32_t cycle_set;          /* the chosen cycle; cycle_us falls back to 500 for an older receiver */
     int dsd;                     /* DSD files: 0 auto (native if the DAC lists it, else DoP, else PCM), 1 native, 2 DoP, 3 PCM */
-    int dither;                  /* 0 auto (only for DSD made into PCM), 1 on (also for float sound), 2 off */
+    int dither;                  /* 0 auto (only what we change: DSD made into PCM, crossfeed), 1 on (also for float sound), 2 off */
+    char feed[40];               /* crossfeed: "" or off, or dB, Hz and us */
     double seconds;
     uint64_t seed;
     int binding;                 /* NET_RAW, or NET_UDP with --udp */
@@ -97,6 +98,7 @@ static struct {
 #if HAVE_DRV
 static const char *const dsd_names[4] = { "auto", "native", "dop", "pcm" };   /* cfg.dsd */
 static const char *const dither_names[3] = { "auto", "on", "off" };   /* cfg.dither */
+static eta_shape shape;   /* what is done to the sound on its way to the wire: dither, crossfeed */
 static const char *const mode_names[3] = { "normal", "priority", "standby" };   /* s.mode */
 #endif
 
@@ -572,6 +574,9 @@ static void start_open(member *m, uint64_t now)
 static void start_group(uint64_t now)
 {
     s.pos = 0;
+#if HAVE_DRV
+    shape.begun = false;
+#endif
     s.sent_ns = now;
     eta_clock_init(&s.clk, cfg.rate, s.saved_ppb, s.saved_integral);
     eta_lap_init(&s.cur, now, cfg.rate * ETA_MAC_RING_MS / 1000, cfg.rate, (eta_timebase){ 1, 1 });
@@ -762,7 +767,7 @@ static void send_cycle(uint64_t now)
     } else if (s.playing) {   /* decoded samples in their own format; the wire's is at least as wide */
         uint32_t got = player_read(pbuf, f);
         if (got < f) { f = got; eof = true; }   /* the queue's end or a format change: timers() re-opens or closes */
-        if (f && eta_convert(s.pfmt, cfg.fmt, pbuf, gbuf, f)) f = 0;
+        if (f && eta_shape_run(&shape, s.pfmt, cfg.fmt, cfg.rate, pbuf, gbuf, f)) f = 0;
 #endif
     } else if (s.src) {
         size_t got = fread(gbuf, s.bpf, f, s.src);
@@ -822,7 +827,7 @@ static void songs_send(uint64_t now)
     eta_phys ph;
     while (room && player_want(&ph, &rate) && ph == a->phys && rate == a->rate) {   /* another format waits until this stream has played */
         uint32_t k = room < 8192 ? room : 8192, got = player_read(pbuf, k);
-        songs_put(a, pbuf, got);
+        songs_put(a, &shape, pbuf, got);
         room -= got;
         if (got < k) break;
     }
@@ -1731,6 +1736,13 @@ static void publish_status(uint64_t now)
     drv_stats ds = cfg.driver ? drv_get_stats() : (drv_stats){ 0 };
     bool streaming = s.streaming && m->st == STREAMING;
     player_json(pl, sizeof pl);
+    bool fed = shape.cross.on && !(s.playing && (s.pfmt == ETA_PHYS_DSD32 || strstr(pl, "\"dop\":true")));
+    char *yes = strstr(pl, "\"bit_perfect\":true");
+    if (fed && yes) {   /* as the player's own outputs say it */
+        char rest[1200];
+        snprintf(rest, sizeof rest, "%s", yes + 18);
+        snprintf(yes, sizeof pl - (size_t)(yes - pl), "\"bit_perfect\":false,\"crossfeed\":true,\"to_rate\":%u,\"to_bits\":%d%s", cfg.rate, cfg.fmt == ETA_FMT_S16_LE ? 16 : 24, rest);
+    }
     int n = snprintf(st, sizeof st,
         "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":%s,\"interface_mode\":%s,"
         "\"paired\":%s,\"peer\":%s,\"receiver\":%s,\"dac\":%s,\"device_format\":\"%s\",\"rate\":%u,"
@@ -1739,12 +1751,12 @@ static void publish_status(uint64_t now)
         jstr(peer, c, sizeof c), jstr(m->rx_name, d, sizeof d), jstr(m->dac_name, e, sizeof e),
         s.playing ? physname[s.pfmt] : cfg.driver && df.known ? physname[df.phys] : "?", cfg.rate, mode_names[s.mode], s.no_switch ? "false" : "true",
         s.playing || (cfg.driver && df.running) ? "true" : "false", s.playing && streaming ? "true" : "false",
-        s.playing ? strstr(pl, "\"bit_perfect\":false") ? "false" : "true" : cfg.driver && df.known && df.phys != ETA_PHYS_F32 && !s.fmt_wait ? "true" : "false",   /* false: DSD made into PCM */
+        s.playing ? strstr(pl, "\"bit_perfect\":false") ? "false" : "true" : cfg.driver && df.known && df.phys != ETA_PHYS_F32 && !s.fmt_wait && !fed ? "true" : "false",   /* false: DSD made into PCM */
         s.playing ? "ETA player" : cfg.driver ? (df.running ? HOST " (ETA driver)" : "idle (ETA driver)") : cfg.loopback ? "loopback capture" : cfg.file ? "file" : "test signal");
     n += snprintf(st + n, sizeof st - (size_t)n,
-        "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"dsd\":\"%s\",\"dither\":\"%s\",\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"usb_block_ms\":%g,\"usb_block_auto\":%s,\"usb_block_max_ms\":%g,"
+        "\"cycle_us\":%u,\"cycle_setting_us\":%u,\"dsd\":\"%s\",\"dither\":\"%s\",\"crossfeed\":\"%s\",\"wire_format\":%s,\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"usb_block_ms\":%g,\"usb_block_auto\":%s,\"usb_block_max_ms\":%g,"
         "\"gaps\":%u,\"late_cycles\":%llu,\"underruns\":%u,\"packets\":%llu,\"overwrites\":0,\"late_io\":0,\"dropped\":%llu,",
-        cfg.cycle_us, cfg.cycle_set, dsd_names[cfg.dsd], dither_names[cfg.dither], streaming ? jstr(fmt_name((uint8_t)cfg.fmt), a, sizeof a) : "null", m->max_packet, streaming ? m->ppc : 0, m->gen,
+        cfg.cycle_us, cfg.cycle_set, dsd_names[cfg.dsd], dither_names[cfg.dither], cfg.feed[0] ? cfg.feed : "off", streaming ? jstr(fmt_name((uint8_t)cfg.fmt), a, sizeof a) : "null", m->max_packet, streaming ? m->ppc : 0, m->gen,
         s.clk.ppb / 1000.0, streaming && !s.songs.on ? eta_clock_level_ms(&s.clk) : 0.0, group_buffer_us() / 1000.0, group_min_us() / 1000.0, g[0].block_us / 1000.0, g[0].block_auto ? "true" : "false", g[0].block_most / 1000.0, m->counters[0], (unsigned long long)s.late_cycles,
         m->counters[3], (unsigned long long)s.packets, (unsigned long long)s.dropped);
     const char *why = songs_not();
@@ -1889,9 +1901,18 @@ static const char *state_path(const char *name)
 #ifndef ETA_SEND_HOST
 static void use_dither(int mode)
 {
-    static eta_dither state;
-    cfg.dither = mode;
-    drv_dither = mode == 1 ? &state : NULL;
+    cfg.dither = shape.dither = mode;
+    drv_shape = &shape;
+}
+static void use_feed(const char *how)
+{
+    eta_feed f;
+    bool on;
+    if (!eta_feed_parse(how, &on, &f)) return;
+    snprintf(cfg.feed, sizeof cfg.feed, "%s", how);
+    if (on) shape.cross.feed = f;
+    shape.cross.on = on;
+    drv_shape = &shape;
 }
 #endif
 
@@ -2661,6 +2682,18 @@ static void timers(uint64_t now)
         if (f) { fprintf(f, "%s\n", dither_names[di]); fclose(f); }
         fprintf(stderr, "eta-send: dither %s\n", dither_names[di]);
     }
+    static uint64_t again;   /* live, crossfeed glides there. A song stored in the receiver is sent again, once nobody moves a slider any more */
+    char fe[40];
+    if (status_take_feed(fe, sizeof fe)) {
+        use_feed(fe);
+        again = now + 300 * MS;
+        FILE *f = fopen(state_path("crossfeed"), "w");
+        if (f) { fprintf(f, "%s\n", fe); fclose(f); }
+    }
+    if (again && now >= again) {
+        again = 0;
+        if (s.streaming && s.playing && songs_streaming() && s.pfmt != ETA_PHYS_DSD32) stop_group(now, true);
+    }
 #endif
     int sm = status_take_mode();
 #ifdef ETA_SEND_HOST
@@ -2991,6 +3024,10 @@ int main(int argc, char **argv)
     if (tf && fscanf(tf, "%7s", tm_) == 1)
         for (int i = 0; i < 3; i++) if (!strcmp(tm_, dither_names[i])) use_dither(i);
     if (tf) fclose(tf);
+    FILE *cf = fopen(state_path("crossfeed"), "r");
+    char cm[40] = "";
+    if (cf && fgets(cm, sizeof cm, cf)) { cm[strcspn(cm, "\r\n")] = 0; use_feed(cm); }
+    if (cf) fclose(cf);
 #endif
     cfg.cycle_set = cfg.cycle_us;
     known_load(&s.known, state_path("known"));

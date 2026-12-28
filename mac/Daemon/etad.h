@@ -16,6 +16,7 @@
 #include <dispatch/dispatch.h>
 #include <netinet/in.h>
 #include <sys/types.h>
+#include "eta_feed.h"
 #include "eta_format.h"
 #include "eta_histo.h"
 #include "eta_proto.h"
@@ -259,7 +260,10 @@ int  control_set_dither(const char *how, const char **err);   /* auto: only for 
 enum { SENDER_PRIORITY, SENDER_NORMAL, SENDER_STANDBY };
 extern const char *const sender_modes[3];
 int control_sender_mode(void);
-extern _Atomic bool sender_dither;   /* sender.c: the plug-in's float gets dither where it is rounded */
+void shape_now(eta_shape *s);     /* caps.c: dither and crossfeed as they are set, for the threads that send */
+extern _Atomic int shape_dither;
+extern _Atomic uint64_t shape_feed;   /* 0: off; else 1 << 48, dB * 100, Hz and us, 16 bits each */
+int  control_set_feed(const char *how, const char **err);   /* crossfeed: off, or dB, Hz and us. Saved */
 extern _Atomic int sender_pace;   /* sender.c's thread: the `sender` mode, set by control.c */
 int control_set_sender_mode(const char *name, const char **err);   /* `sender priority|normal|standby` */
 int control_set_autoswitch(const char *how, const char **err);     /* `autoswitch on|off` (SPEC 11.5) */

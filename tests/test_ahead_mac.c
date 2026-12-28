@@ -460,13 +460,29 @@ static void other_dac(void)   /* DSD as it is, until another DAC is there that d
     UNTIL(!play_active(), 6000);
 }
 
+static void feed_(void)   /* crossfeed while a song is stored in the receiver: sent again from what is heard, once, though a slider moved */
+{
+    const char *err;
+    uint32_t len[1] = { HZ * 5 };
+    start(1, one, len);
+    UNTIL(begun(), 1000);
+    ms(1000);
+    assert(control_set_feed("loud", &err) && strstr(json(), "\"crossfeed\":\"off\"") && strstr(json(), "\"bit_perfect\":true"));
+    assert(!control_set_feed("6 700 280", &err)); ms(50); assert(!control_set_feed("3 700 280", &err)); ms(50); assert(!control_set_feed("0 0 0", &err));   /* mono: half of each side */
+    ms(600);
+    assert(opens == 2 && strstr(json(), "\"crossfeed\":\"0 0 0\"") && !strstr(json(), "\"bit_perfect\":true") && strstr(json(), "\"crossfeed\":true,\"to_rate\":"));
+    UNTIL(!play_active(), 9000);
+    int32_t was = heard[0].to, first = 2 * heard[1].from - 0x030201, last = 2 * heard[nh - 1].to - 0x030201;
+    assert(opens == 2 && heard[0].from == 1 && nh > 1000 && abs(first - was) < (int)HZ / 5 && abs(last - (int32_t)len[0]) < 9);
+}
 static void other_dac_live(void) { cannot = true; other_dac(); }
 
 static const struct { const char *name; void (*f)(void); } scene[] = {
     { "three songs, 5% lost", songs }, { "breaks shorter than what is stored", break_ }, { "a break that is longer", dry }, { "the end during a break", ended },
     { "pause, next, back, jump", buttons }, { "a pause during a break", away_pause }, { "the receiver restarts", restart }, { "another sender takes it", taken },
     { "songs in other formats", formats }, { "a song larger than the memory", small }, { "switched off and on; an older receiver", setting }, { "28 skips, not sent ahead", skips },
-    { "DSD to a DAC without it", no_dsd }, { "another DAC, without DSD", other_dac }, { "the same, not sent ahead", other_dac_live } };
+    { "DSD to a DAC without it", no_dsd }, { "another DAC, without DSD", other_dac }, { "the same, not sent ahead", other_dac_live },
+    { "crossfeed, set while a song plays", feed_ } };
 #define N (int)(sizeof scene / sizeof *scene)
 
 static pid_t run(const char *me, int i)

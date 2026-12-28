@@ -105,7 +105,7 @@ static void held_frames(const eta_shm *shm, const stream_params *p, uint32_t rf,
     }
 }
 
-_Atomic bool sender_dither;   /* `dither on` */
+static eta_shape shape;   /* dither and crossfeed */
 
 void sender_cycle(uint64_t now)
 {
@@ -116,6 +116,7 @@ void sender_cycle(uint64_t now)
     if (p.epoch != st.epoch) {   /* a new stream: positions start over */
         st.epoch = p.epoch;
         st.started = false;
+        shape.begun = false;
         st.wire_pos = 0;
         st.lead = 0;
         for (int i = 0; i < ETAD_MAX_MEMBERS; i++) {
@@ -184,8 +185,8 @@ void sender_cycle(uint64_t now)
     }
 convert:;
     uint32_t f = (uint32_t)due;
-    static eta_dither dither;
-    if (f) eta_convert_dithered(atomic_load_explicit(&sender_dither, memory_order_relaxed) ? &dither : NULL, phys_of(p.phys), p.wire, phys_buf, wire_buf, f);
+    shape_now(&shape);
+    if (f) eta_shape_run(&shape, phys_of(p.phys), p.wire, p.rate, phys_buf, wire_buf, f);
     /* A member new to the stream starts at wire position 0 here (SPEC 11.4: base) */
     uint32_t n[ETAD_MAX_MEMBERS][255], off[ETAD_MAX_MEMBERS] = { 0 }, most = 0, sent = 0;
     for (int i = 0; i < nm; i++) {

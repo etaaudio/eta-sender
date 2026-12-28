@@ -78,6 +78,7 @@ static struct {
     bool failover;                    /* SPEC 11.2: off unless the user turns it on */
     int dsd_mode;                     /* DSD files: DSD_AUTO (native if the receiver lists it, else DoP, else PCM), DSD_NATIVE, DSD_DOP, DSD_PCM */
     int dither;                       /* dither_names */
+    char feed[40];                    /* crossfeed: off, or dB, Hz and us */
     unsigned fo_round;                /* T_HELLO rounds in FAULT: which other path to try */
     unsigned disc_rounds;             /* HELLO rounds since DISCOVERING began */
     unsigned lost_rounds;             /* HELLO rounds without the paired receiver */
@@ -2550,6 +2551,17 @@ static int send_on(int ifi, const uint8_t dst[6], const void *buf, size_t len)
     return ifi < 0 || ifi >= c.nifs ? -ENETDOWN : bpf_send(&c.ifs[ifi], dst, buf, len);
 }
 
+/* On q, or before it runs. false: that is no crossfeed. */
+static bool use_feed(const char *how)
+{
+    eta_feed f;
+    bool on;
+    if (!eta_feed_parse(how, &on, &f)) return false;
+    if (on) snprintf(c.feed, sizeof c.feed, "%g %g %g", f.db, f.hz, f.us); else strcpy(c.feed, "off");
+    atomic_store(&shape_feed, on ? 1ull << 48 | (uint64_t)(f.db * 100 + .5) << 32 | (uint64_t)(f.hz + .5) << 16 | (uint64_t)(f.us + .5) : 0);
+    return true;
+}
+
 static int parse_group(const char *list, char sel[][65]);
 
 void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
@@ -2613,7 +2625,10 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
     char di[8] = { 0 };
     path(p, sizeof p, "dither");
     if (eta_state_load(p, di, sizeof di - 1) > 0) for (int i = 0; i < 3; i++) if (!strcmp(di, dither_names[i])) c.dither = i;
-    atomic_store(&sender_dither, c.dither == 1);
+    atomic_store(&shape_dither, c.dither);
+    char fe[40] = { 0 };
+    path(p, sizeof p, "crossfeed");
+    if (eta_state_load(p, fe, sizeof fe - 1) > 0) use_feed(fe);
     /* Path: state/interface (set at run time) overrides the config. */
     char sel[32] = { 0 };
     path(p, sizeof p, "interface");
@@ -3168,6 +3183,29 @@ int control_set_dsd(int mode)
 
 const char *const dither_names[3] = { "auto", "on", "off" };
 
+/* What plays is sound that crossfeed can change: not DSD, as it is or as DoP. */
+static bool feedable(const play_status *ps) { return !ps->active || (!ps->dop && ps->phys != ETA_SHM_PHYS_DSD32); }
+
+int control_set_feed(const char *how, const char **err)
+{
+    __block int r = 0;
+    dispatch_sync(q, ^{
+        static unsigned asked;
+        if (!use_feed(how)) { r = -EINVAL; return; }
+        char p[512];
+        path(p, sizeof p, "crossfeed");
+        r = eta_state_save(p, how, strlen(how));
+        unsigned mine = ++asked;   /* live, it glides there. A song stored in the receiver is sent again, once nobody moves a slider any more */
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * (int64_t)NSEC_PER_MSEC), q, ^{
+            play_status ps;
+            play_info(&ps);
+            if (mine == asked && ahead_on() && !ahead_is_over(NULL) && ps.active && feedable(&ps)) play_again();
+        });
+    });
+    if (r) *err = r == -EINVAL ? "crossfeed: off, or dB, Hz and microseconds" : "could not save the setting";
+    return r;
+}
+
 int control_set_dither(const char *how, const char **err)
 {
     int m = -1;
@@ -3176,7 +3214,7 @@ int control_set_dither(const char *how, const char **err)
     __block int r;
     dispatch_sync(q, ^{
         c.dither = m;
-        atomic_store(&sender_dither, m == 1);
+        atomic_store(&shape_dither, m);
         char p[512];
         path(p, sizeof p, "dither");
         r = eta_state_save(p, how, strlen(how));
@@ -3427,15 +3465,17 @@ char *control_status_json(void)
             snprintf(rxw + k, sizeof rxw - k, "%s{\"id\":\"%s\",\"name\":%s}", k > 1 ? "," : "", c.rx_wait[i].id, jn);
         }
         strlcat(rxw, "]", sizeof rxw);
-        char player[512] = "null", tn[300];   /* eta play: what is playing, and where */
+        char player[600] = "null", tn[300];   /* eta play: what is playing, and where */
         play_status ps;
         play_info(&ps);
+        bool fed = atomic_load(&shape_feed) && feedable(&ps);
         if (ps.active) {
             if (json_str(tn, sizeof tn, ps.name, true) < 0) strcpy(tn, "\"\"");
             snprintf(player, sizeof player, "{\"state\":\"%s\",\"track\":%s,\"index\":%d,\"count\":%d,\"format\":\"%s\",\"rate\":%u,"
                      "\"dsd_rate\":%u,\"dop\":%s,\"position_s\":%.1f,\"duration_s\":%.1f,\"bit_perfect\":%s}",
                      ps.pausing ? "pausing" : ps.paused ? "paused" : "playing", tn, ps.index + 1, ps.count, phys_name(ps.phys), ps.rate,
-                     ps.dsd_rate, ps.dop ? "true" : "false", ps.position_s, ps.duration_s, ps.exact ? "true" : "false");
+                     ps.dsd_rate, ps.dop ? "true" : "false", ps.position_s, ps.duration_s, ps.exact && !fed ? "true" : "false");
+            if (fed) snprintf(player + strlen(player) - 1, sizeof player - strlen(player) + 1, ",\"crossfeed\":true,\"to_rate\":%u,\"to_bits\":%d}", ps.rate, c.sp.wire == ETA_FMT_S16_LE ? 16 : 24);   /* as the player's own outputs say it */
         }
         static const char *const upn[] = { "", "asking", "sending", "writing", "restarting", "keeping", "done", "failed" };
         char up[420] = "null", ue[200] = "null";   /* SPEC 7.5 */
@@ -3446,15 +3486,15 @@ char *control_status_json(void)
         char *grs = group_json(etad_now_ns());
         if (!grs) { free(o); return; }
         int n = snprintf(o, cap,
-            "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"switched_from\":%s,\"notice\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"dsd\":\"%s\",\"dither\":\"%s\",\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
+            "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"switched_from\":%s,\"notice\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"dsd\":\"%s\",\"dither\":\"%s\",\"crossfeed\":\"%s\",\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
             "\"device_format\":\"%s\",\"rate\":%u,\"sender_mode\":\"%s\",\"auto_switch\":%s,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
             "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"usb_block_ms\":%g,\"usb_block_auto\":%s,\"usb_block_max_ms\":%g,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"ahead\":%s,\"ahead_can\":%s,\"ahead_why\":%s%s%s,\"stored_s\":%.1f,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
             "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx_waiting\":%s,\"rx_system\":\"%s\",\"rx_version\":\"%s\",\"update\":%s,\"group\":%s,\"rx\":",
             stname[sm ? sm->st : c.st], sm && sm->ifi >= 0 ? c.ifs[sm->ifi].name : pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, sf, nt, c.pr.paired ? "true" : "false", pmac[0], pmac[1], pmac[2], pmac[3],
-            pmac[4], pmac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], dither_names[c.dither], paths, b, a, phys_name(phys), rate, sender_modes[atomic_load(&smode)], no_switch ? "false" : "true",
+            pmac[4], pmac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], dither_names[c.dither], c.feed[0] ? c.feed : "off", paths, b, a, phys_name(phys), rate, sender_modes[atomic_load(&smode)], no_switch ? "false" : "true",
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
-            atomic_load(&s->bit_perfect) && phys != ETA_SHM_PHYS_F32 && (!ps.active || ps.exact) ? "true" : "false",
+            atomic_load(&s->bit_perfect) && phys != ETA_SHM_PHYS_F32 && (!ps.active || ps.exact) && !fed ? "true" : "false",
             live ? wire_name(c.sp.wire) : "", live ? (sm ? sm->max_packet : c.max_packet) : 0, live ? (sm ? sm->ppc : c.sp.ppc) : 0, live ? (sm ? sm->gen : c.sp.gen) : 0,
             atomic_load(&s->rate_offset_ppb) / 1000.0, level, (c.buffer_us ? c.buffer_us : ETA_TARGET_MS * 1000) / 1000.0, group_min_us() / 1000.0, c.block_us / 1000.0, c.block_auto ? "true" : "false", c.block_most / 1000.0,
             live ? c.sp.cycle_us : (c.cycle_fallback ? ETA_CYCLE_US : c.cycle_us), c.cycle_us,

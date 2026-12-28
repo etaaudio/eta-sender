@@ -5,6 +5,7 @@
 #define ETA_SONGS_H
 
 #include "eta_ahead.h"
+#include "eta_feed.h"
 #include "eta_format.h"
 #include <stdbool.h>
 #include <stdlib.h>
@@ -86,13 +87,14 @@ static inline uint32_t songs_room(const songs_tx *a)
     return to > a->end ? (uint32_t)(to - a->end) : 0;
 }
 
-/* n frames as decoded */
-static inline void songs_put(songs_tx *a, const uint8_t *in, uint32_t n)
+/* n frames as decoded; shape: crossfeed */
+static inline void songs_put(songs_tx *a, eta_shape *shape, const uint8_t *in, uint32_t n)
 {
     uint32_t size = SONGS_KEEP / a->bpf;
+    if (!a->end) shape->begun = false;
     while (n) {
         uint32_t at = (uint32_t)(a->end % size), k = size - at < n ? size - at : n;
-        eta_convert(a->phys, a->wire, in, a->ring + (size_t)at * a->bpf, k);
+        eta_shape_run(shape, a->phys, a->wire, a->rate, in, a->ring + (size_t)at * a->bpf, k);
         in += (size_t)k * a->bpf_phys;
         a->end += k;
         n -= k;

@@ -31,6 +31,8 @@ uint32_t status_take_cycle(void);
 int status_take_dsd(void);
 /* `dither auto|on|off`: 0, 1, 2; -1 when not asked. */
 int status_take_dither(void);
+/* `play feed off|<dB> <Hz> <us>`: crossfeed, checked. false: not asked. */
+bool status_take_feed(char *out, size_t cap);
 uint32_t status_take_rx_buffer(void);
 /* `rx usb <ms|auto>`: the USB block, us, 0 = automatic; -1 when not asked. */
 int status_take_rx_block(void);

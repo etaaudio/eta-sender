@@ -352,7 +352,7 @@ struct EtaPanel: View {
             .help("DSD the DAC can't play is converted to PCM. No DAC says whether it knows DoP: if you hear only faint noise, choose PCM.")
         if let dither = p.status["dither"] as? String {
             setting("Dither", "dice", Binding(get: { dither }, set: { p.run("dither \($0)") }), [("auto", "Automatic"), ("on", "On"), ("off", "Off")])
-                .help("Automatic: only when DSD is converted to PCM. On: also for other apps' sound. Off: never. Songs that are sent bit-perfect are never dithered.")
+                .help("Automatic: only when ETA changes the sound: DSD converted to PCM, and crossfeed. On: also for other apps' sound. Off: never. Songs that are sent bit-perfect are never dithered.")
         }
         let ifs = p.interfaces["interfaces"] as? [[String: Any]] ?? []
         let path = p.interfaces["mode"] as? String ?? "auto"
