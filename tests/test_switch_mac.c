@@ -225,6 +225,12 @@ int main(void)
     assert(!control_rx_set(3000, NULL, &e)); run(10); assert(R[OLD].buffer == 3000 && cycle_now() == 500);
     { char p[512], v[16] = ""; path(p, sizeof p, "cycle_us"); assert(eta_state_load(p, v, sizeof v - 1) > 0 && !strcmp(v, "500\n")); }
 
+    autoswitch(false);
+    begin("lost on Wi-Fi, just after the cable was asked: it is called at once all the same", "");
+    hop(OLD, true); R[OLD].ifi = 1; run(20); music = true; run(5); assert(R[OLD].playing && c.pinned == 1);
+    { int n = hellos; while (hellos == n) run(.1); off(OLD); while (c.st != FAULT) run(.1); n = hellos; run(.2); assert(hellos > n); }
+    autoswitch(true);
+
     begin("another interface is chosen while an OPEN is out, and the answer to that comes after it: looked for as before", "");
     R[OLD].how = NEVER; music = true; while (!R[OLD].opens) run(.1);
     assert(!control_set_interface("en3", &e) && c.st == DISCOVERING); R[OLD].err = ETA_ERR_UNSUPPORTED_FORMAT; rx_says(OLD, ETA_T_ERROR); assert(c.st == DISCOVERING);

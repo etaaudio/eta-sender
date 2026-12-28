@@ -2634,6 +2634,7 @@ static void tick(void)
         fprintf(stderr, "etad: no STATUS for 500 ms; last packet %llu ms ago\n", (now - c.ew.heard) / MS);
         if (c.st == STREAMING) leave(now);
         go(FAULT);
+        c.next_hello = now;   /* not when the cable would have been asked next */
         count_failure(0, false, now);
     }
 }
