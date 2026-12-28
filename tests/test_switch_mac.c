@@ -225,6 +225,21 @@ int main(void)
     assert(!control_rx_set(3000, NULL, &e)); run(10); assert(R[OLD].buffer == 3000 && cycle_now() == 500);
     { char p[512], v[16] = ""; path(p, sizeof p, "cycle_us"); assert(eta_state_load(p, v, sizeof v - 1) > 0 && !strcmp(v, "500\n")); }
 
+    autoswitch(false);
+    begin("an old one is a group's second: it waits for the next stream, which has the 500 us cycle for all", "");
+    settings(2000); R[D].on = true; run(2); choose(BETA "," KITCHEN); R[D].old = true; music = true; run(20);
+    assert(R[OLD].playing && R[OLD].opens == 1 && R[OLD].cycle == 2000 && !R[D].playing && R[D].opens == 1 && strstr(g[1].last_error, "needs the 500 us cycle"));
+    music = false; run(12); music = true; run(5); assert(R[OLD].playing && R[D].playing && R[OLD].cycle == 500 && R[D].cycle == 500);
+    puts("     it is taken out: the user's cycle again from the next stream on");
+    choose(BETA); run(2); music = false; run(12); music = true; run(5); assert(ng == 1 && R[OLD].playing && R[OLD].cycle == 2000);
+    begin("it is updated and restarts, or the user sets another cycle: asked again", "");
+    settings(2000); R[D].on = true; run(2); choose(BETA "," KITCHEN); R[D].old = true; music = true; run(5); assert(!R[D].playing);
+    off(D); run(1); R[D].on = true; R[D].old = false; R[D].epoch = 0x55; run(8); assert(R[D].playing && R[D].cycle == 2000 && R[OLD].opens == 1);
+    R[D].old = true; R[D].playing = false; run(5); assert(!control_set_cycle(500, &e)); run(5); assert(R[D].playing && R[D].cycle == 500 && R[OLD].playing);
+    autoswitch(true);
+    begin("one that joins the music by itself changes nobody's cycle", "");
+    settings(2000); music = true; run(5); R[D].old = R[D].on = true; run(20); music = false; run(12); music = true; run(5); assert(R[OLD].playing && R[OLD].cycle == 2000 && !R[D].playing);
+
     begin("another sender took it, and nothing plays here: that is said until the other one stops", "");
     music = true; run(5); takes_over(OLD); music = false; run(20); assert(says_error("another sender")); R[OLD].other = false; run(2); assert(!c.last_error[0]);
     begin("the same, and this Mac's music waited for a while", "");

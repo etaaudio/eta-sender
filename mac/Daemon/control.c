@@ -124,6 +124,7 @@ typedef struct {
     int ifi;
     uint16_t peer_epoch, gen;
     uint32_t caps_max_packet, max_packet, probe_size, ppc, cap_frames, buffer_us, buffer_min_us;
+    bool only_500;                /* as c.cycle_fallback */
     int tries;
     uint64_t timer, next_hello, last_status, busy_until, join_at;
     eta_caps caps, refused;       /* as c.refused */
@@ -940,6 +941,15 @@ static bool group_formed(int self)
     return false;
 }
 
+/* SPEC 9.1: 500 us with a receiver that takes no other cycle, else the user's. One that joined by itself changes nobody's. */
+static uint32_t next_cycle(void)
+{
+    bool old = c.cycle_fallback;
+    for (int i = 1; i < ng; i++) old |= g[i].only_500 && !g[i].aut && !g[i].off;
+    return old || !eta_cycle_ok(c.cycle_us) ? ETA_CYCLE_US : c.cycle_us;
+}
+static const char needs_500[] = "needs the 500 us cycle (older than revision 1.6)";
+
 /* The stream format for the device's current format (the group's formats), into c.sp. False if the wire can't carry it. */
 static bool choose_format(void)
 {
@@ -961,7 +971,7 @@ static bool choose_format(void)
     c.sp.wire = w;
     c.sp.bpf_phys = (uint16_t)bpf;
     c.sp.bpf_wire = eta_bytes_per_frame(w);
-    c.sp.cycle_us = c.cycle_fallback || !eta_cycle_ok(c.cycle_us) ? ETA_CYCLE_US : c.cycle_us;
+    c.sp.cycle_us = next_cycle();
     c.stream_fmt_epoch = e;
     return true;
 }
@@ -975,7 +985,7 @@ static bool start_open(uint64_t now)
             return false;
         }
         if (c.cycle_fallback && c.sp.cycle_us != ETA_CYCLE_US) {   /* the same: the cycle is fixed until the group's stream ends (SPEC 8.2) */
-            strlcpy(c.last_error, "needs the 500 us cycle (older than revision 1.6)", sizeof c.last_error);
+            strlcpy(c.last_error, needs_500, sizeof c.last_error);
             return false;
         }
     } else if (!choose_format()) {
@@ -1550,6 +1560,10 @@ static bool mopen(member *m, uint64_t now)
         snprintf(m->last_error, sizeof m->last_error, "doesn't list the group's format (0x%02x at %u Hz)", c.sp.wire, c.sp.rate);
         return false;
     }
+    if (m->only_500 && c.sp.cycle_us != ETA_CYCLE_US) {
+        strlcpy(m->last_error, needs_500, sizeof m->last_error);
+        return false;
+    }
     if (!takes(midx(m), c.sp.wire, c.sp.rate)) return false;
     uint32_t payload = m->max_packet - ETA_AUDIO_HDR;
     uint32_t ppc = eta_packets_per_cycle(c.sp.rate, c.sp.bpf_wire, (uint16_t)payload, c.sp.cycle_us);
@@ -1610,6 +1624,7 @@ static bool mnew_epoch(member *m, uint16_t epoch)
         fprintf(stderr, "etad [%s]: receiver restarted (new epoch)\n", mname(m));
         epoch_changed(&m->ew, was);
         m->max_packet = 0;
+        m->only_500 = false;
     }
     return changed;
 }
@@ -1749,11 +1764,8 @@ static void merror(member *m, const eta_tlv_index *t, uint64_t now)
     case ETA_ERR_NO_DAC:
         m->caps.n = 0;
         break;
-    case ETA_ERR_BAD_PACKET_SIZE:   /* SPEC 9.1: probe again; one before 1.6 takes only the 500 us cycle, fixed for the group */
-        if (c.sp.cycle_us != ETA_CYCLE_US) {
-            snprintf(m->last_error, sizeof m->last_error, "needs the 500 us cycle (older than revision 1.6)");
-            m->busy_until = now + 5000 * MS;
-        }
+    case ETA_ERR_BAD_PACKET_SIZE:   /* SPEC 9.1: probe again; one before 1.6 takes only the 500 us cycle, so it waits for the next stream */
+        if (c.sp.cycle_us != ETA_CYCLE_US) m->only_500 = true;
         m->max_packet = 0;
         break;
     default:
@@ -3261,10 +3273,11 @@ int control_set_cycle(uint32_t us, const char **err)
     dispatch_sync(q, ^{
         if ((small = us * 2 > group_buffer_us())) return;
         c.trial.st = TRY_OFF;   /* the user's own choice from here */
-        bool changed = us != c.cycle_us || c.cycle_fallback;
+        bool changed = us != c.cycle_us || next_cycle() != c.cycle_us;
         c.cycle_us = us;
         r = save_cycle();
         c.cycle_fallback = false;
+        for (int i = 1; i < ng; i++) g[i].only_500 = false;
         fprintf(stderr, "etad: send cycle %u us\n", us);
         bool group = c.sp.live || grp.first_ok;   /* revision 1.9: a group plays, or waits to start, without the first receiver */
         if (changed && (c.st == STREAMING || c.st == OPENING || group)) {   /* fixed per stream (SPEC 8.2): reopen at the new cycle */
@@ -3643,7 +3656,7 @@ char *control_status_json(void)
             atomic_load(&s->bit_perfect) && phys != ETA_SHM_PHYS_F32 && (!ps.active || ps.exact) && !fed ? "true" : "false",
             live ? wire_name(c.sp.wire) : "", live ? (sm ? sm->max_packet : c.max_packet) : 0, live ? (sm ? sm->ppc : c.sp.ppc) : 0, live ? (sm ? sm->gen : c.sp.gen) : 0,
             atomic_load(&s->rate_offset_ppb) / 1000.0, level, (c.buffer_us ? c.buffer_us : ETA_TARGET_MS * 1000) / 1000.0, group_min_us() / 1000.0, c.block_us / 1000.0, c.block_auto ? "true" : "false", c.block_most / 1000.0,
-            live ? c.sp.cycle_us : (c.cycle_fallback ? ETA_CYCLE_US : c.cycle_us), c.cycle_us,
+            live ? c.sp.cycle_us : next_cycle(), c.cycle_us,
             c.ahead ? "true" : "false", why ? "false" : "true", why ? "\"" : "", why ? why : "null", why ? "\"" : "", c.songs ? ahead_stored_s(etad_now_ns()) : 0, (unsigned long long)atomic_load(&W.gaps),
             (unsigned long long)atomic_load(&W.late_cycles), (unsigned long long)atomic_load(&W.underruns),
             (unsigned long long)atomic_load(&W.packets), (unsigned long long)atomic_load(&s->overwrites),
