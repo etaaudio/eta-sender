@@ -53,7 +53,7 @@ static struct {
     bool status_armed, noted_unsupported;
     stream_params sp;
     uint32_t stream_fmt_epoch;
-    eta_format refused_fmt;
+    eta_caps refused;                 /* what its DAC didn't open with since its last CAPS (SPEC 9.1) */
     uint32_t buffer_us, buffer_min_us;   /* the receiver's buffer level, CAPS BUFFER_MS or BUFFER_US (SPEC 1.4, 1.12), and its smallest */
     uint32_t block_us;                /* its USB block, CAPS BLOCK_US (SPEC 1.13); 0 = it doesn't say */
     bool block_auto;
@@ -64,7 +64,6 @@ static struct {
     int n_rx_wait;
     uint32_t cycle_us;                /* the send cycle setting (SPEC 1.6), default 500 */
     bool cycle_fallback;              /* the receiver refused it (older than 1.6): 500 until the setting changes */
-    uint32_t refused_rate;
     eta_clock clk;
     int64_t saved_ppb;
     double saved_integral;
@@ -126,7 +125,7 @@ typedef struct {
     uint32_t caps_max_packet, max_packet, probe_size, ppc, cap_frames, buffer_us, buffer_min_us;
     int tries;
     uint64_t timer, next_hello, last_status, busy_until, join_at;
-    eta_caps caps;
+    eta_caps caps, refused;       /* as c.refused */
     char rx_name[64], dac_name[64], last_error[96];
     uint8_t rstate;
     uint16_t rgen;      /* the stream it says it plays */
@@ -807,6 +806,30 @@ static bool lists(const eta_caps *k, eta_format f, uint32_t rate)
     return false;
 }
 
+static bool takes(int i, eta_format f, uint32_t rate)
+{
+    return lists(i ? &g[i].caps : &c.caps, f, rate) && !lists(i ? &g[i].refused : &c.refused, f, rate);
+}
+
+/* SPEC 9.1: listed, but its DAC didn't open with it: not again before its next CAPS. */
+static void refuses(int i)
+{
+    eta_caps *k = i ? &g[i].refused : &c.refused;
+    if (takes(i, c.sp.wire, c.sp.rate)) k->e[k->n++] = (eta_cap_entry){ c.sp.wire, c.sp.rate };
+}
+
+/* What a stream can start with: group_caps(), but for what they all refused. One that refused it sits that stream out. */
+static const eta_caps *open_caps(void)
+{
+    static eta_caps k;
+    const eta_caps *all = group_caps();
+    k.n = 0;
+    for (uint32_t a = 0; a < all->n; a++)
+        for (int i = 0; i < ng; i++)
+            if ((i ? g[i].paired : c.pr.paired) && !g[i].off && takes(i, all->e[a].format, all->e[a].rate)) { k.e[k.n++] = all->e[a]; break; }
+    return &k;
+}
+
 /* The stream to the sender thread, with every member's part */
 static void group_publish(void)
 {
@@ -916,8 +939,8 @@ static bool choose_format(void)
     /* Shared memory is input: the frame size must be the format's (sender.c copies by it). */
     uint32_t want = phys == ETA_SHM_PHYS_S16 ? 4 : phys == ETA_SHM_PHYS_S24_3 ? 6 : phys <= ETA_SHM_PHYS_DSD32 ? 8 : 0;
     if (!want || bpf != want) rate = 0;
-    eta_format w = rate ? eta_choose_wire(phys_of(phys), rate, group_caps()) : 0;
-    if (!w || (w == c.refused_fmt && rate == c.refused_rate)) {
+    eta_format w = rate ? eta_choose_wire(phys_of(phys), rate, open_caps()) : 0;
+    if (!w) {
         if (!c.noted_unsupported)
             fprintf(stderr, "etad: the receiver%s can't carry device format %u at %u Hz without loss; not streaming\n", ng > 1 ? "s" : "", phys, rate);
         c.noted_unsupported = true;
@@ -945,7 +968,7 @@ static bool start_open(uint64_t now)
     } else if (!choose_format()) {
         return false;
     }
-    if (g[0].aut && !lists(&c.caps, c.sp.wire, c.sp.rate)) return false;
+    if (!takes(0, c.sp.wire, c.sp.rate)) return false;
     uint32_t payload = c.max_packet - ETA_AUDIO_HDR;
     uint16_t gen = c.next_gen++;
     uint32_t ppc = eta_packets_per_cycle(c.sp.rate, c.sp.bpf_wire, (uint16_t)payload, c.sp.cycle_us);
@@ -1224,7 +1247,7 @@ static void on_caps(const uint8_t *b, size_t len, const eta_tlv_index *t, int if
     c.caps = nc;
     strcpy(c.dac_name, dac);
     strcpy(c.rx_name, rx);
-    c.refused_fmt = 0;
+    c.refused.n = 0;
     if (changed) {
         publish_caps();
         save_caps_cache();
@@ -1407,8 +1430,8 @@ static void on_error(const eta_tlv_index *t, const uint8_t src[6], uint64_t now)
         set_error("receiver %s does not know this Mac yet: pair it from the receiver (eta-tui there, key p)", src);
         break;
     case ETA_ERR_UNSUPPORTED_FORMAT:   /* SPEC 9.1: don't retry the same pair until a new CAPS */
-        c.refused_fmt = c.sp.wire;
-        c.refused_rate = c.sp.rate;
+        refuses(0);
+        snprintf(c.last_error, sizeof c.last_error, "the receiver refused the format (0x%02x at %u Hz)", c.sp.wire, c.sp.rate);
         if (c.st == STREAMING) leave(now);
         go(READY);
         break;
@@ -1509,6 +1532,7 @@ static bool mopen(member *m, uint64_t now)
         snprintf(m->last_error, sizeof m->last_error, "doesn't list the group's format (0x%02x at %u Hz)", c.sp.wire, c.sp.rate);
         return false;
     }
+    if (!takes(midx(m), c.sp.wire, c.sp.rate)) return false;
     uint32_t payload = m->max_packet - ETA_AUDIO_HDR;
     uint32_t ppc = eta_packets_per_cycle(c.sp.rate, c.sp.bpf_wire, (uint16_t)payload, c.sp.cycle_us);
     if (ppc < 1 || ppc > 255) { snprintf(m->last_error, sizeof m->last_error, "rate too high for max_packet %u", m->max_packet); return false; }
@@ -1592,6 +1616,7 @@ static void mcaps(member *m, const uint8_t *b, size_t len, const eta_tlv_index *
     for (int i = 0; i + 5 <= nf && nc.n < ETA_CAPS_MAX; i += 5) nc.e[nc.n++] = (eta_cap_entry){ fm[i], eta_get32(fm + i + 1) };
     bool changed = memcmp(&nc, &m->caps, sizeof nc) != 0;
     m->caps = nc;
+    m->refused.n = 0;
     if (changed && !m->aut) publish_caps();   /* the Mac's device offers what every member takes */
     set_level();   /* SPEC 10.2, 11.4: the largest level asked */
     if (!m->caps.n) snprintf(m->last_error, sizeof m->last_error, "receiver has no DAC");
@@ -1690,9 +1715,9 @@ static void merror(member *m, const eta_tlv_index *t, uint64_t now)
     case ETA_ERR_BAD_SETTING:
         snprintf(m->last_error, sizeof m->last_error, "refused the setting");
         return;
-    case ETA_ERR_UNSUPPORTED_FORMAT:   /* SPEC 9.1: not the same again at once */
+    case ETA_ERR_UNSUPPORTED_FORMAT:   /* SPEC 9.1, as above */
+        refuses(midx(m));
         snprintf(m->last_error, sizeof m->last_error, "refused the group's format");
-        m->busy_until = now + 5000 * MS;
         break;
     case ETA_ERR_BUSY:
         if (m->st != OPENING) return;   /* only ever a reply to OPEN */
@@ -3271,14 +3296,12 @@ int control_set_dither(const char *how, const char **err)
     return r;
 }
 
-/* What can be opened now (a group: what every member takes), without what the receiver refused though it lists it. Empty: not known. */
+/* What can be opened now. Empty: not known. */
 static eta_caps now_taken(void)
 {
     eta_caps k = { 0 };
     if (c.st < READY || c.st > CLOSING) return k;   /* what we knew of it may be an older DAC's */
-    const eta_caps *all = group_caps();
-    for (uint32_t i = 0; i < all->n; i++) if (all->e[i].format != c.refused_fmt || all->e[i].rate != c.refused_rate) k.e[k.n++] = all->e[i];
-    return k;
+    return *open_caps();
 }
 
 int control_dsd_way(uint32_t word_rate, uint32_t *phys, uint32_t *rate, bool *dither)

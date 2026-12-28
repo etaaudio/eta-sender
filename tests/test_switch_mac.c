@@ -135,6 +135,20 @@ int main(void)
     R[D].other = false; run(5); assert(R[D].playing); R[C].on = true; run(15); assert(R[C].playing); reports_other(C); assert(chosen() == 2);
     { int n = R[C].opens; run(30); assert(R[C].opens == n && !R[C].taken && R[D].playing && R[OLD].playing); }
 
+    /* ---- SPEC 9.1: a format it lists, and its DAC doesn't open with ---- */
+    autoswitch(false);   /* no CAPS every 5 s */
+    begin("its DAC refuses one format and takes another at that rate: that one plays", "");
+    R[OLD].wide = 1; R[OLD].wont = 48000; rx_says(OLD, ETA_T_CAPS); music = true; run(20); assert(R[OLD].playing && R[OLD].fmt == ETA_FMT_S32_LE && R[OLD].opens == 2);
+    begin("it takes no other: that is said, and only its next CAPS makes us ask again", "");
+    R[OLD].wont = 48000; music = true; run(20); R[OLD].wont = 0; run(20); assert(R[OLD].opens == 1 && says_error("refused the format"));
+    rx_says(OLD, ETA_T_CAPS); run(3); assert(R[OLD].playing && R[OLD].opens == 2 && !says_error("refused"));
+    for (int i = OLD; i <= D; i += D - OLD) {
+        begin(i == D ? "a group, and the second one refuses the format: the other plays on" : "a group, and its first receiver refuses the format: it sits this stream out", "");
+        R[D].on = true; run(2); choose(BETA "," KITCHEN); run(3); R[i].wont = 48000; music = true; run(20); assert(R[i].opens == 1 && !R[i].playing && R[OLD + D - i].playing);
+        R[i].wont = 0; rx_says(i, ETA_T_CAPS); run(3); assert(R[OLD].playing && R[D].playing);
+    }
+    autoswitch(true);
+
     begin("the receiver chosen by name: the choice moves too, for the next start", "Beta-OS");
     off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS");
     char f[80], v[80] = "", want[33];
