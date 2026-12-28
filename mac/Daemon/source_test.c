@@ -150,8 +150,9 @@ void play_info(play_status *o)
     pthread_mutex_unlock(&P.mu);
 }
 
-/* Open track i (closing the current one). False: unplayable, logged and skipped by the caller. */
-static bool open_track(int i)
+/* Open track i (closing the current one), to go on at `from`, in frames of the stream so far. Status shows the song and its
+ * place in one step: looking up a place can take a while. False: unplayable, logged and skipped by the caller. */
+static bool open_track(int i, uint64_t from)
 {
     if (P.d) dec_close(P.d);
     P.d = NULL;
@@ -183,6 +184,9 @@ static bool open_track(int i)
         dec_set_dop(d);
         frames *= 2;
     }
+    if (from && P.rate != rate) from = from * rate / P.rate;
+    if (frames && from > frames) from = frames;
+    if (from && dec_seek(d, from)) from = 0;
     pre_start(i + 1);
     pthread_mutex_lock(&P.mu);
     P.d = d;
@@ -194,8 +198,7 @@ static bool open_track(int i)
     P.texact = dec_exact(d) && way != DSD_PCM;
     atomic_store(&P.live, dec_live(d));
     P.tframes = frames;
-    P.tpos = 0;
-    P.pos_base = 0;
+    P.tpos = P.pos_base = from;
     P.seg_pos0 = UINT64_MAX;       /* the stream before counts for nothing here */
     snprintf(P.name, sizeof P.name, "%s", P.r.name[i]);
     pthread_mutex_unlock(&P.mu);
@@ -208,7 +211,7 @@ static bool open_track(int i)
 static bool open_from(int i, int dir)
 {
     for (; i >= 0 && i < P.r.n && !stopping(); i += dir)
-        if (open_track(i)) return true;
+        if (open_track(i, 0)) return true;
     return false;
 }
 
@@ -373,8 +376,21 @@ static int segment_ahead(void)
     } else pos = ahead_heard(etad_now_ns());
     int i = song_of(pos), idx = P.song[i].idx;
     uint64_t in = pos - P.song[i].pos + P.song[i].from;
-    if (why == SEG_SKIP) { pthread_mutex_lock(&P.mu); P.idx = idx; P.tpos = in; pthread_mutex_unlock(&P.mu); return why; }   /* the next one is opened anyway */
-    if ((P.d && P.idx == idx) || open_track(idx)) {
+    if (why == SEG_SKIP) {   /* the next one is opened anyway; until then this one is shown, where it was heard */
+        pthread_mutex_lock(&P.mu);
+        P.idx = idx;
+        snprintf(P.name, sizeof P.name, "%s", P.r.name[idx]);
+        P.tframes = P.song[i].frames;
+        P.tdsd = P.song[i].dsd;
+        P.tdop = P.song[i].dop;
+        P.texact = P.song[i].exact;
+        P.tpos = P.pos_base = in;
+        P.seg_pos0 = UINT64_MAX;
+        pthread_mutex_unlock(&P.mu);
+        return why;
+    }
+    if (!P.d || P.idx != idx) open_track(idx, in);
+    else {
         if (P.tframes && in > P.tframes) in = P.tframes;
         if (!dec_seek(P.d, in)) { pthread_mutex_lock(&P.mu); P.tpos = P.pos_base = in; P.seg_pos0 = UINT64_MAX; pthread_mutex_unlock(&P.mu); }
     }
@@ -462,9 +478,9 @@ static int segment(void)
     if (why == SEG_PAUSE && P.r.file) {   /* resume where the DAC stopped, not where decoding had got to */
         uint64_t rp = heard < wp ? heard : atomic_load_explicit(&s->read_pos, memory_order_acquire), unsent = wp > rp ? wp - rp : 0;
         uint64_t in = P.d ? P.tpos : 0;
-        if (unsent > in && P.last_pos && open_track(P.last)) {   /* that is in the track before, or decoding is past the last one */
-            P.tpos = P.last_pos;
+        if (unsent > in && P.last_pos) {   /* that is in the track before, or decoding is past the last one */
             unsent -= in;
+            if (open_track(P.last, unsent < P.last_pos ? P.last_pos - unsent : 0)) return why;
         }
         uint64_t back = unsent <= P.tpos ? P.tpos - unsent : 0;
         if (P.d && !dec_seek(P.d, back)) { P.tpos = back; pthread_mutex_lock(&P.mu); P.pos_base = back; P.seg_pos0 = UINT64_MAX; pthread_mutex_unlock(&P.mu); }
@@ -502,10 +518,7 @@ static void *thread_main(void *arg)
             continue;
         }
         if (why == SEG_CANT) {   /* the DAC takes something else than when the song was opened: go on in that, or with the next song */
-            int idx = P.idx;
-            int64_t at = (int64_t)(P.tpos * 1000 / P.trate);
-            if (!open_from(idx, 1)) break;
-            if (P.idx == idx && at && atomic_load(&P.seek_ms) < 0) atomic_store(&P.seek_ms, at);
+            if (!open_track(P.idx, P.tpos) && !open_from(P.idx + 1, 1)) break;
             continue;
         }
         if (why == SEG_SKIP && P.r.file) {
