@@ -20,7 +20,7 @@ static void usage(void)
         "       eta interfaces\n"
         "       eta interface <name|auto>        (choose the path to the receiver; Wi-Fi is experimental)\n"
         "       eta failover on|off               (with interface auto: switch to another wired path if this one dies)\n"
-        "       eta dsd auto|native|dop|pcm       (DSD files, beta: native DSD, DoP, PCM, or auto: native if the DAC takes it, else DoP, else PCM)\n"
+        "       eta dsd auto|native|dop|pcm       (DSD files, beta: native DSD, DoP, PCM, or auto: native if the DAC takes it, else PCM)\n"
         "       eta dither auto|on|off            (auto: only where ETA changes the sound; on: also when other apps' sound is rounded; off: never)\n"
         "       eta crossfeed off|light|medium|strong|mono|<dB> <Hz> <us>   (for headphones; not for DSD)\n"
         "       eta album-queue on|off            (load long DSD songs that don't fit in memory while they play; default on)\n"
