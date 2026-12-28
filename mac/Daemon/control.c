@@ -63,7 +63,7 @@ static struct {
     struct { char id[2 * ETA_DEVID_LEN + 1], name[41]; } rx_wait[4];   /* senders waiting to pair, CAPS WAITING (revision 1.8) */
     int n_rx_wait;
     uint32_t cycle_us;                /* the send cycle setting (SPEC 1.6), default 500 */
-    bool cycle_fallback;              /* the receiver refused it (older than 1.6): 500 until the setting changes */
+    bool cycle_fallback;              /* this receiver refused it (older than 1.6): 500 until it restarts or the setting changes */
     eta_clock clk;
     int64_t saved_ppb;
     double saved_integral;
@@ -974,6 +974,10 @@ static bool start_open(uint64_t now)
             snprintf(c.last_error, sizeof c.last_error, "the receiver doesn't list the group's format (0x%02x at %u Hz)", c.sp.wire, c.sp.rate);
             return false;
         }
+        if (c.cycle_fallback && c.sp.cycle_us != ETA_CYCLE_US) {   /* the same: the cycle is fixed until the group's stream ends (SPEC 8.2) */
+            strlcpy(c.last_error, "needs the 500 us cycle (older than revision 1.6)", sizeof c.last_error);
+            return false;
+        }
     } else if (!choose_format()) {
         return false;
     }
@@ -1063,6 +1067,7 @@ static bool new_epoch(uint16_t epoch)
         fprintf(stderr, "etad: receiver restarted (new epoch)\n");
         epoch_changed(&c.ew, was);
         c.max_packet = 0;
+        c.cycle_fallback = false;   /* it may have been updated */
         ahead_over(AHEAD_LAST);   /* its memory is gone */
     }
     return changed;
@@ -2800,6 +2805,7 @@ static int unpair_now(uint64_t now)
     memset(c.mac_on_ok, 0, sizeof c.mac_on_ok);
     c.have_peer_epoch = false;
     c.max_packet = 0;
+    c.cycle_fallback = false;
     c.status_armed = false;
     c.last_error[0] = c.switched_from[0] = 0;
     c.lost_rounds = 0, c.lost_at = 0;
@@ -2968,6 +2974,7 @@ static void pair_with(const peer_seen *d, const char *id, uint64_t now)
     atomic_store_explicit(&c.pinned, ifi, memory_order_release);
     bpf_set_peer(&c.ifs[ifi], hears());
     c.max_packet = 0;
+    c.cycle_fallback = false;
     c.have_peer_epoch = false;
     c.status_armed = false;
     c.rx.have = false;

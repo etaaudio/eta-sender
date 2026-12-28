@@ -225,6 +225,25 @@ int main(void)
     assert(!control_rx_set(3000, NULL, &e)); run(10); assert(R[OLD].buffer == 3000 && cycle_now() == 500);
     { char p[512], v[16] = ""; path(p, sizeof p, "cycle_us"); assert(eta_state_load(p, v, sizeof v - 1) > 0 && !strcmp(v, "500\n")); }
 
+    begin("one from before revision 1.6: it gets the 500 us cycle; another in its place gets the user's", "");
+    settings(2000); R[OLD].old = true; music = true; run(5); assert(R[OLD].playing && R[OLD].cycle == 500 && R[OLD].opens == 2);
+    off(OLD); run(20); R[NEW].on = true; run(6); ON("Lyte-OS"); assert(R[NEW].playing && R[NEW].cycle == 2000 && R[NEW].opens == 1);
+    begin("the user chooses another", "");
+    autoswitch(false); settings(2000); R[OLD].old = true; music = true; run(5); R[D].on = true; run(1); choose(KITCHEN); run(5); assert(ng == 1 && R[D].playing && R[D].cycle == 2000); autoswitch(true);
+    begin("another had joined by itself, and the old one is taken out: the stream goes on as it is, the next one has the user's cycle", "");
+    settings(2000); R[OLD].old = true; music = true; run(5); R[D].on = true; run(20); assert(R[D].playing); choose(KITCHEN); run(5); assert(R[D].playing && R[D].opens == 1 && !R[OLD].playing);
+    music = false; run(12); music = true; run(5); assert(R[D].playing && R[D].cycle == 2000);
+    begin("it is updated and restarts: the user's cycle", "");
+    settings(2000); R[OLD].old = true; music = true; run(5); assert(R[OLD].cycle == 500);
+    off(OLD); run(2); R[OLD].on = true; R[OLD].old = false; R[OLD].epoch = 0x55; run(6); assert(R[OLD].playing && R[OLD].cycle == 2000);
+    autoswitch(false);
+    begin("it is a group's first one, and on again while the others play: it waits for the next stream, and says so", "");
+    settings(2000); R[D].on = true; run(2); choose(BETA "," KITCHEN); off(OLD); run(3); music = true; run(8); R[OLD].old = R[OLD].on = true; run(20);
+    assert(R[D].playing && R[D].opens == 1 && R[D].cycle == 2000 && !R[OLD].playing && R[OLD].opens == 1 && says_error("needs the 500 us cycle"));
+    rx_says(OLD, ETA_T_CAPS); run(5); assert(R[OLD].opens == 1 && says_error("needs the 500 us cycle"));
+    music = false; run(12); music = true; run(5); assert(R[OLD].playing && R[D].playing && R[OLD].cycle == 500 && R[D].cycle == 500);
+    autoswitch(true);
+
     static const struct { const char *what; bool udp; uint32_t mtu, room, size; } lost[] = {
         { "three PROBEs are lost on UDP: what fits there, and the user's cycle", true, 1500, 1452, 1452 },
         { "larger packets on both sides, and not on the way: UDP's own headers count", true, 9000, 8952, 1452 },
