@@ -518,6 +518,31 @@ int main(void)
         ask("play stop"); mode_req = MODE_NORMAL; run(1);
     }
 
+    puts("a seek is for the song it was asked in");
+    snprintf(d, sizeof d, "%s/bad.wav", dir);
+    fclose(fopen(d, "wb"));
+    for (int k = 0; k < 3; k++) {   /* asked while the song loads */
+        ahead_req = k & 1; run(1);
+        nplayed = nstarts = 0;
+        song(k == 1, k == 2 ? d : files[0], files[1]); ask("play seek 3");
+        if (k < 2) ask(k ? "play prev" : "play next");
+        run(1);
+        must(played[0] == (k == 1 ? num(0, 0) : num(1, 0)), k == 0 ? "then next: the next song plays from its start" : k == 1 ? "then previous: the same" : "that file can't be read: the same");
+        ask("play stop"); run(1);
+    }
+    song(0, files[1], NULL); ask("play seek 3"); nplayed = nstarts = 0; run(1);
+    must(played[0] == num(1, 3 * RATE), "the song itself: it starts there");
+
+    puts("live, and a new song comes between two cycles");
+    for (int k = 2; k >= 0; k -= 2) {   /* another rate; the same */
+        ahead_req = 0; run(.5); play(1, -1); run(1);
+        song(0, files[k], NULL); usleep(50000); run(1);
+        bool in = false;
+        for (uint32_t i = 0; i < starts[1]; i++) in |= played[i] >> 26 != 2;
+        must(nstarts == 2 && !in && played[starts[1]] == num(k, 0), k ? "nothing of it is heard at the old rate, and it begins at its start" : "at the same rate too");
+    }
+    cmd("play stop"); run(1);
+
     puts("an update to the receiver");
     eta_update u = { 0 };
     for (int i = 0; i < LEN; i++) file[ETA_UPD_HDR + i] = (uint8_t)random();
