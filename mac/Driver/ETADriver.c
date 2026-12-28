@@ -236,11 +236,11 @@ static void apply_caps(uint32_t n, const eta_shm_format *f, const char *name)
 static void finish_attach(eta_shm *s, size_t size)
 {
     s->timebase = g.tb;
-    pthread_mutex_lock(&g.mu);
+    pthread_mutex_lock(&g.mu);   /* an app that starts or stops, or a new format, comes before the exchange or finds the new region */
     shm_write_format(s);
-    pthread_mutex_unlock(&g.mu);
     atomic_store(&s->io_running, atomic_load(&g.io_clients) > 0);
     eta_shm *old = atomic_exchange(&g.shm, s);
+    pthread_mutex_unlock(&g.mu);
     if (old && old != s) {
         if (g.old_shm && g.old_size) munmap(g.old_shm, g.old_size);
         g.old_shm = old;
@@ -631,8 +631,8 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID dev, UInt32 
 {
     (void)d; (void)dev; (void)client;
     if (atomic_fetch_add(&g.io_clients, 1) == 0) {
-        eta_shm *s = atomic_load(&g.shm);
         pthread_mutex_lock(&g.mu);
+        eta_shm *s = atomic_load(&g.shm);
         uint32_t rf = atomic_load(&g.ring_frames);
         /* A short stop (Chrome between videos): the timeline runs on, so the stream etad held
          * through the stop carries on at the same positions. Otherwise sample 0 now; both keep
@@ -643,8 +643,8 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID dev, UInt32 
             timeline_reset();
         /* what was written before the stop must not play again where the new audio hasn't landed yet */
         if (s && !atomic_load(&s->source_override)) memset(s->ring, 0, (size_t)rf * atomic_load(&g.bpf));
-        pthread_mutex_unlock(&g.mu);
         if (s) atomic_store(&s->io_running, 1);
+        pthread_mutex_unlock(&g.mu);
     }
     return 0;
 }
@@ -653,9 +653,11 @@ static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID dev, UInt32 c
 {
     (void)d; (void)dev; (void)client;
     if (atomic_load(&g.io_clients) && atomic_fetch_sub(&g.io_clients, 1) == 1) {
+        pthread_mutex_lock(&g.mu);
         g.stop_ns = now_ns();
         eta_shm *s = atomic_load(&g.shm);
         if (s) atomic_store(&s->io_running, 0);
+        pthread_mutex_unlock(&g.mu);
     }
     return 0;
 }
