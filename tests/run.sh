@@ -21,6 +21,8 @@ if [ "$(uname)" = Linux ]; then   # songs sent ahead, receiver updates, network 
     $CC -D_GNU_SOURCE -I "$W" -I tests -I windows tests/test_proppage.c -o "$OUT/test_proppage"
     $CC -D_GNU_SOURCE -I "$W" -I tests -I windows tests/test_eta_driver.c -o "$OUT/test_eta_driver"
     $CC -D_GNU_SOURCE -I "$W" -I tests -I windows tests/test_loopback.c $P/eta_format.c $P/eta_proto.c -lm -o "$OUT/test_loopback"
-    more="ahead_send direct proppage eta_driver loopback"
+    $CC -D_GNU_SOURCE -I linux/eta-send tests/test_up.c linux/eta-send/player.c $P/eta_decode.c $P/eta_flac.c $P/eta_format.c $P/eta_proto.c -lm -lpthread -o "$OUT/test_up"
+    more="up ahead_send direct proppage eta_driver loopback"
 fi
-for t in drv_point drv_clock switch_send ${more:-}; do echo "== $t"; "$OUT/test_$t"; done
+$CC -O2 tests/test_wma.c mac/Daemon/wma/Wma.c -lm -o "$OUT/test_wma"
+for t in drv_point drv_clock switch_send wma ${more:-}; do echo "== $t"; "$OUT/test_$t"; done

@@ -5,8 +5,8 @@
  * the file's own bit depth and rate: the original samples, exactly. DSD files (DSF and
  * uncompressed DFF) are read by common/eta_decode.c, shared with the Linux and Windows
  * players, and come out as native DSD words (ETA_SHM_PHYS_DSD32): the file's bits,
- * exactly, at the DSD rate / 32. Lossy files (MP3, AAC) and float files come out as 24-bit
- * PCM at their own rate: they play, but dec_exact() says that it isn't bit-perfect. Mono
+ * exactly, at the DSD rate / 32. Standard WMA, which macOS doesn't know, is decoded by wma/. Lossy files (MP3, AAC, WMA) and float files come out as 24-bit
+ * PCM at their own rate: they play, but dec_exact() says that it isn't bit-perfect (source_test.c sends the lossy ones at up to four times it). Mono
  * plays the same samples on both sides. The file is read through the descriptor `eta` handed over:
  * etad runs as _eta and can't open the user's files by path. The whole file is read
  * into RAM first (ram_load), so playback never waits on the disk; a DSD file that doesn't fit there comes piece by piece (eta_dec_open_part).
@@ -17,6 +17,8 @@
  * PCM until it is closed. It has no length and can't seek, and where nothing comes there is silence. */
 #include "etad.h"
 #include "eta_decode.h"
+#include "eta_format.h"
+#include "wma/Wma.h"
 #include <AudioToolbox/AudioToolbox.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -33,7 +35,10 @@ struct dec {
     ExtAudioFileRef ext;
     uint32_t bpf;
     bool inexact;            /* lossy or float: made into 24-bit PCM */
+    bool lossy;
     eta_dec *dsd;            /* DSF and DFF: common/eta_decode.c */
+    eta_wma *wma;            /* WMA: wma/; it reads from ram */
+    int mono;
     int live;                /* the pipe, or -1; ram: a ring for LIVE_S seconds */
     size_t in, out;          /* bytes put into the ring and taken from it, in all */
     size_t least;            /* so much has to be there before it goes on after a gap */
@@ -193,6 +198,18 @@ dec *dec_open_mem(uint8_t *ram, size_t size, uint32_t *phys, uint32_t *rate, uin
         *phys = ETA_SHM_PHYS_DSD32;
         return d;
     }
+    if (size > 16 && !memcmp(ram, "\x30\x26\xB2\x75\x8E\x66\xCF\x11", 8)) {
+        eta_wma_info i;
+        if (!(d->wma = eta_wma_open(ram, size, &i, err))) goto fail;   /* also protected songs, WMA Pro and Lossless */
+        d->inexact = d->lossy = true;
+        d->mono = i.channels == 1;
+        d->bpf = 6;
+        *phys = ETA_SHM_PHYS_S24_3;
+        *rate = (uint32_t)i.rate;
+        *frames = i.frames;
+        *err = NULL;
+        return d;
+    }
     AudioStreamBasicDescription f = { 0 };
     UInt32 sz = sizeof f;
     SInt64 n = 0;
@@ -202,7 +219,7 @@ dec *dec_open_mem(uint8_t *ram, size_t size, uint32_t *phys, uint32_t *rate, uin
         ExtAudioFileGetProperty(d->ext, kExtAudioFileProperty_FileDataFormat, &sz, &f) ||
         ExtAudioFileGetProperty(d->ext, kExtAudioFileProperty_FileLengthFrames, &nsz, &n)) { *err = "can't read the file's format"; goto fail; }
     uint32_t bits = source_bits(&f);
-    if (!bits) { d->inexact = true; bits = 24; }
+    if (!bits) { d->inexact = true; d->lossy = f.mFormatID != kAudioFormatLinearPCM; bits = 24; }
     if (f.mChannelsPerFrame != 1 && f.mChannelsPerFrame != 2) { *err = "more than two channels"; goto fail; }
     if (bits != 16 && bits != 24 && bits != 32) { *err = "unusual bit depth"; goto fail; }
     *phys = bits == 16 ? ETA_SHM_PHYS_S16 : bits == 24 ? ETA_SHM_PHYS_S24_3 : ETA_SHM_PHYS_S32;
@@ -235,6 +252,7 @@ fail:
 }
 
 bool dec_exact(const dec *d) { return !d->inexact; }
+bool dec_lossy(const dec *d) { return d->lossy; }
 bool dec_live(const dec *d) { return d->live >= 0; }
 
 void dec_set_dop(dec *d)
@@ -246,9 +264,26 @@ bool dec_set_pcm(dec *d, uint32_t phys, uint32_t rate, bool dither) { return d->
 
 uint32_t dec_ready(dec *d) { return d->dsd ? eta_dec_ready(d->dsd) : UINT32_MAX; }
 
+static uint32_t wma_read(dec *d, uint8_t *out, uint32_t frames)
+{
+    uint32_t done = 0;
+    while (done < frames) {
+        float x[1024];
+        uint32_t k = frames - done < 512 ? frames - done : 512, n = (uint32_t)eta_wma_read(d->wma, x, k);
+        for (uint32_t i = 0; i < 2 * n; i++) {
+            int32_t y = eta_round(NULL, x[d->mono ? i / 2 : i] * 8388608.0, 8388608);
+            *out++ = (uint8_t)y; *out++ = (uint8_t)((uint32_t)y >> 8); *out++ = (uint8_t)((uint32_t)y >> 16);
+        }
+        done += n;
+        if (n < k) break;
+    }
+    return done;
+}
+
 uint32_t dec_read(dec *d, uint8_t *out, uint32_t frames)
 {
     if (d->dsd) return eta_dec_read(d->dsd, out, frames);
+    if (d->wma) return wma_read(d, out, frames);
     if (d->live >= 0) return live_read(d, out, frames);
     uint32_t done = 0;
     while (done < frames) {
@@ -263,6 +298,7 @@ uint32_t dec_read(dec *d, uint8_t *out, uint32_t frames)
 int dec_seek(dec *d, uint64_t frame)
 {
     if (d->dsd) return eta_dec_seek(d->dsd, frame);
+    if (d->wma) return eta_wma_seek(d->wma, frame) ? 0 : -1;
     if (d->live >= 0) return -1;
     return ExtAudioFileSeek(d->ext, (SInt64)frame) ? -1 : 0;
 }
@@ -271,9 +307,12 @@ void dec_close(dec *d)
 {
     if (!d) return;
     eta_dec_close(d->dsd);
+    if (d->wma) eta_wma_close(d->wma);
     if (d->live >= 0) close(d->live);
     if (d->ext) ExtAudioFileDispose(d->ext);
     if (d->af) AudioFileClose(d->af);
     free(d->ram);
     free(d);
 }
+
+#include "wma/Wma.c"   /* here, so that whoever builds this file needs no other */

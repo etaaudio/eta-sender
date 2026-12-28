@@ -11,6 +11,9 @@ static int look_seek(dec *d, uint64_t f)
     return dec_seek(d, f);
 }
 #define dec_seek look_seek
+static bool as_lossy;   /* the WAV files here pass for lossy songs */
+static bool look_lossy(const dec *d) { return as_lossy || dec_lossy(d); }
+#define dec_lossy look_lossy
 #include "../mac/Daemon/source_test.c"
 #include <assert.h>
 #include <fcntl.h>
@@ -22,6 +25,8 @@ static _Atomic uint32_t n_heard;
 static uint32_t epoch;
 int control_dsd_way(uint32_t w, uint32_t *p, uint32_t *r, bool *d) { (void)w; (void)p; (void)r; (void)d; return DSD_NATIVE; }
 static int refuse;   /* so many times: another DAC now */
+static uint32_t up_times = 1;   /* what the DAC takes of a lossy song's rate */
+uint32_t control_up_rate(uint32_t r, bool *d) { *d = false; return r * up_times; }
 bool control_takes(uint32_t p, uint32_t r) { (void)p; (void)r; return !(refuse && refuse--); }
 void control_skips(uint32_t r, uint32_t d) { (void)r; (void)d; }
 void control_wake(void) {}
@@ -74,6 +79,60 @@ static void with_control(int ms)
 }
 
 static float value(uint32_t i) { return (float)((int16_t)(16000 * sin(2 * M_PI * 200 * i / RATE_)) / 32768.0); }
+
+/* Two lossy songs at four times their rate: one sound without a gap, also after a seek. No thread: fill() as the play thread calls it. */
+static void lossy(void)
+{
+    enum { N = 9000, CUT = 4000, BIG = 4 * N };
+    static uint8_t in[N * 6], want[BIG * 6 + 6], got[BIG * 6];
+    static play_req r = { .file = true, .n = 2, .name = { "1", "2" } };
+    for (uint32_t i = 0, x = 1; i < sizeof in; i++) { x = x * 1664525 + 1013904223; in[i] = i % 3 == 2 ? (uint8_t)((int8_t)(x >> 24) / 3) : (uint8_t)(x >> 24); }
+    FILE *f[2];
+    for (int k = 0; k < 2; k++) {
+        uint32_t n = k ? N - CUT : CUT, h[11] = { 0x46464952, 36 + n * 6, 0x45564157, 0x20746d66, 16, 2u << 16 | 1, RATE_, RATE_ * 6, 24u << 16 | 6, 0x61746164, n * 6 };
+        assert((f[k] = tmpfile()) && fwrite(h, 4, 11, f[k]) == 11 && fwrite(in + (k ? CUT * 6 : 0), 6, n, f[k]) == n && !fflush(f[k]));
+        rewind(f[k]);
+        r.fd[k] = fileno(f[k]);
+    }
+    as_lossy = true;
+    up_times = 4;
+    P.r = r;
+    P.limit = P.total = P.last_pos = 0;
+    P.idx = 0;
+    atomic_store(&P.stop, false);
+    dec *d;
+    uint32_t ph, rate, o = 0;
+    uint64_t n;
+    const char *e;
+    eta_up u = { 0 };
+    assert(eta_up_open(&u, 4, false));
+    for (int k = 0; k < 2; k++) {
+        assert((d = dec_open(dup(r.fd[k]), &ph, &rate, &n, &e, NULL)) && ph == ETA_SHM_PHYS_S24_3 && n == (k ? N - CUT : CUT));
+        o += eta_up_read(&u, up_more, d, want + 6 * (size_t)o, BIG - o + 1, k);
+        dec_close(d);
+    }
+    assert(o == BIG);
+    for (int turn = 0; turn < 2; turn++) {   /* from the start; from a place in the second song */
+        uint32_t at = turn ? 4 * CUT + 1234 : 0, begin = at;
+        assert(open_track(turn, turn ? 1234 : 0) && P.trate == 4 * RATE_ && P.tframes == 4 * (turn ? N - CUT : CUT));
+        P.phys = P.tphys;
+        P.rate = P.trate;
+        publish_format();
+        while (P.d) {
+            uint32_t k = fill(at - begin, 700);
+            for (uint32_t i = 0; i < k; i++) memcpy(got + 6 * (size_t)(at + i), W.shm->ring + (size_t)((at - begin + i) % W.shm->ring_frames) * 6, 6);
+            at += k;
+            if (!turn && P.d && P.idx == 1) assert(P.seg_pos0 == 4 * CUT && P.last_pos == 4 * CUT && P.tpos + 4 * CUT == at + P.lag);
+        }
+        assert(at == BIG && !memcmp(got + 6 * (size_t)begin, want + 6 * (size_t)begin, 6 * (size_t)(BIG - begin)));
+    }
+    eta_up_close(&u);
+    eta_up_close(&P.up);
+    for (int k = 0; k < 2; k++) fclose(f[k]);
+    as_lossy = false;
+    up_times = 1;
+    puts("ok   lossy songs at four times their rate, one after the other without a gap");
+}
 
 int main(void)
 {
@@ -215,6 +274,7 @@ int main(void)
     for (int i = 0; i < 500 && play_active(); i++) usleep(1000);
     assert(!play_active());
     puts("ok   the place shown stays when a song is opened again");
+    lossy();
     fclose(f);
     puts("ok   ETA Player's pause fades out, and the song goes on where it stopped");
     return 0;

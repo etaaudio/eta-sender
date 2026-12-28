@@ -57,6 +57,7 @@ void net_win_list_interfaces(void);
 #include "player.h"   /* the file player and the status socket: Linux and Windows */
 #include "status.h"
 #include "songs.h"
+#include "eta_up.h"
 #ifdef ETA_SEND_UPDATES
 #include "updates.h"
 #endif
@@ -2246,12 +2247,17 @@ static void rx_pair(const char *hex)
 
 #if HAVE_DRV
 /* The player's track that is due, in a format the DAC takes: cfg.fmt, cfg.rate and s.pfmt set.
- * DSD: as cfg.dsd says if the DAC takes that, else as PCM (eta_dsd_way); a track the DAC takes in no form is skipped. */
+ * DSD: as cfg.dsd says if the DAC takes that, else as PCM (eta_dsd_way); a track the DAC takes in no form is skipped.
+ * A lossy song: at four times its rate if the DAC takes that (eta_up.h). */
 static bool player_pick(uint64_t now)
 {
     eta_phys ph;
     uint32_t r;
     for (int tries = 0; tries < 400 && s.listed && player_want(&ph, &r); tries++) {
+#ifndef ETA_SEND_HOST
+        uint32_t lossy = player_lossy();
+        if (lossy) { player_up(lossy, eta_up_rate(lossy, &s.caps), cfg.dither != 2); continue; }
+#endif
         eta_format w = eta_choose_wire(ph, r, &s.caps);
         if (ph == ETA_PHYS_DSD32) {
             eta_phys p;

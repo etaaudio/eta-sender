@@ -42,6 +42,8 @@ static uint32_t song_rate = 48000, song_next;   /* song_next: the one after it, 
 bool player_want(eta_phys *p, uint32_t *r) { *p = ETA_PHYS_S16; *r = song_rate; return song; }
 void player_dop(void) {}
 bool player_pcm(eta_phys p, uint32_t r, bool d) { (void)p; (void)r; (void)d; return false; }
+uint32_t player_lossy(void) { return 0; }
+void player_up(uint32_t r, uint32_t t, bool d) { (void)r; (void)t; (void)d; }
 bool player_dsd_anew(void) { return false; }
 void player_dsd_changed(void) {}
 static int skipped;

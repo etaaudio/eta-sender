@@ -8,6 +8,7 @@
 #include "etad.h"
 #include "eta_decode.h"
 #include "../../linux/eta-send/switch.h"
+#include "../../linux/eta-send/eta_up.h"
 #include <SystemConfiguration/SystemConfiguration.h>
 #include "eta_ahead.h"
 #include "eta_clock.h"
@@ -3406,6 +3407,13 @@ int control_dsd_way(uint32_t word_rate, uint32_t *phys, uint32_t *rate, bool *di
     *phys = (uint32_t)p;   /* ETA_SHM_PHYS_* has the same numbers */
     *rate = r;
     return way;
+}
+
+uint32_t control_up_rate(uint32_t rate, bool *dither)
+{
+    __block uint32_t r;
+    dispatch_sync(q, ^{ eta_caps k = now_taken(); r = eta_up_rate(rate, &k); *dither = c.dither != 2; });
+    return r;
 }
 
 bool control_takes(uint32_t phys, uint32_t rate)
