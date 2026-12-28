@@ -1270,8 +1270,8 @@ static void on_error(member *m, const tlvs *t, uint64_t now)
         if (m->st == STREAMING) member_stop(m, now, READY);
         break;
     case ETA_ERR_NOT_PAIRED:
-        snprintf(m->last_error, sizeof m->last_error, "receiver is paired with another sender: pair this PC from the receiver");
-        if (ends()) quit(1, "receiver is paired with another sender (eta-rx --unpair clears it)");
+        snprintf(m->last_error, sizeof m->last_error, "the receiver doesn't know this PC: pair it from the receiver");
+        if (ends()) quit(1, "the receiver doesn't know this PC: pair it from the receiver, or run eta-rx --unpair there");
         if (m->st == STREAMING) member_stop(m, now, DISCOVERING);   /* run on, so pairing from the receiver just works */
         m->paired = false;
         m->have_peer_id = false;
