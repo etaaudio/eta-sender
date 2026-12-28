@@ -1350,10 +1350,10 @@ static bool let_go(int i, uint16_t code, uint64_t now)
     return true;
 }
 
-/* SPEC 1.7: another sender's new audio has the first receiver. It said so, or its reports are about another stream. */
 /* STATUS: the receiver plays nothing, so nobody else has it any more. Not in the first second, while it changes hands. */
 static void other_stopped(char *err, uint64_t busy_until, uint64_t now) { if (now >= busy_until && strstr(err, "another sender")) err[0] = 0; }
 
+/* SPEC 1.7: another sender's new audio has the first receiver. It said so, or its reports are about another stream. */
 static void taken_over(uint64_t now)
 {
     if (let_go(0, ETA_ERR_TAKEN_OVER, now)) return;
