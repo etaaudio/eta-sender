@@ -73,7 +73,7 @@ static struct {
     uint64_t dropped;
     bool mode_auto;                   /* auto: wired first, Wi-Fi if no wired path answers; else mode_name only */
     char mode_name[16];
-    char last_error[192];             /* shown in status until the next CAPS from the peer */
+    char last_error[192];             /* shown in status until the next CAPS from the peer; about another sender: until that stops */
     peer_list seen;                   /* receivers heard recently, any interface */
     bool failover;                    /* SPEC 11.2: off unless the user turns it on */
     int dsd_mode;                     /* DSD files: DSD_AUTO (native if the receiver lists it, else PCM), DSD_NATIVE, DSD_DOP, DSD_PCM */
@@ -1351,6 +1351,9 @@ static bool let_go(int i, uint16_t code, uint64_t now)
 }
 
 /* SPEC 1.7: another sender's new audio has the first receiver. It said so, or its reports are about another stream. */
+/* STATUS: the receiver plays nothing, so nobody else has it any more. Not in the first second, while it changes hands. */
+static void other_stopped(char *err, uint64_t busy_until, uint64_t now) { if (now >= busy_until && strstr(err, "another sender")) err[0] = 0; }
+
 static void taken_over(uint64_t now)
 {
     if (let_go(0, ETA_ERR_TAKEN_OVER, now)) return;
@@ -1392,6 +1395,7 @@ static void on_status(const eta_tlv_index *t, uint16_t epoch, uint64_t now)
         send_hello();
         return;
     }
+    if (!streaming) other_stopped(c.last_error, c.busy_until, now);
     if (c.songs && songs_status(t, state, now)) return;
     if (c.st == FAULT) { go(READY); return; }
     /* closed once it isn't playing our stream: another sender may have taken it at once (SPEC 12.1) */
@@ -1673,6 +1677,7 @@ static void mstatus(member *m, const eta_tlv_index *t, uint16_t epoch, uint64_t 
         send_mhello(m);
         return;
     }
+    if (!streaming) other_stopped(m->last_error, m->busy_until, now);
     if (m->st == FAULT) { mgo(m, READY); return; }
     uint16_t gen = streaming ? eta_get16(t->v[ETA_TAG_GENERATION]) : 0;
     if (m->st == CLOSING && (!streaming || gen != m->gen)) { mgo(m, READY); return; }

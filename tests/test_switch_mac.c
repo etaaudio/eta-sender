@@ -225,6 +225,14 @@ int main(void)
     assert(!control_rx_set(3000, NULL, &e)); run(10); assert(R[OLD].buffer == 3000 && cycle_now() == 500);
     { char p[512], v[16] = ""; path(p, sizeof p, "cycle_us"); assert(eta_state_load(p, v, sizeof v - 1) > 0 && !strcmp(v, "500\n")); }
 
+    begin("another sender took it, and nothing plays here: that is said until the other one stops", "");
+    music = true; run(5); takes_over(OLD); music = false; run(20); assert(says_error("another sender")); R[OLD].other = false; run(2); assert(!c.last_error[0]);
+    begin("the same, and this Mac's music waited for a while", "");
+    music = true; run(5); takes_over(OLD); run(5); assert(says_error("waiting")); music = false; run(20); assert(says_error("waiting")); R[OLD].other = false; run(2); assert(!c.last_error[0]);
+    begin("and in a group", "");
+    autoswitch(false); R[D].on = true; run(2); choose(BETA "," KITCHEN); music = true; run(5); takes_over(D); music = false; run(20);
+    assert(strstr(g[1].last_error, "another sender")); R[D].other = false; run(2); assert(!g[1].last_error[0]); autoswitch(true);
+
     begin("one from before revision 1.6: it gets the 500 us cycle; another in its place gets the user's", "");
     settings(2000); R[OLD].old = true; music = true; run(5); assert(R[OLD].playing && R[OLD].cycle == 500 && R[OLD].opens == 2);
     off(OLD); run(20); R[NEW].on = true; run(6); ON("Lyte-OS"); assert(R[NEW].playing && R[NEW].cycle == 2000 && R[NEW].opens == 1);
