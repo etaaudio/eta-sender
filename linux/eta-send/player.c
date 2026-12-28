@@ -492,6 +492,17 @@ void player_command(const char *cmd, const player_who *who, char *reply, size_t 
 
 /* ---- the loader thread ---- */
 
+static struct { unsigned gen; int idx; } load;   /* the track it loads */
+static bool unwanted(void)   /* another queue by now, stopped, or no longer near: a slow drive mustn't keep the track that is due waiting */
+{
+    eta_lock(&P.mu);
+    bool no = load.gen != P.gen || !P.on || load.idx < P.cur || load.idx > P.cur + 1;
+    eta_unlock(&P.mu);
+    return no;
+}
+static const char GIVEN_UP[] = "given up";
+#define READ_PIECE ((size_t)1 << 20)   /* between two looks at quit() */
+
 #ifdef _WIN32
 static const char NOT_FOUND[] = "file not found";
 
@@ -507,7 +518,7 @@ static int open_as(const char *path, const player_who *who, const char **err)
     return fd;
 }
 
-static uint8_t *read_fd(int fd, size_t most, size_t *size, const char **err)
+static uint8_t *read_fd(int fd, size_t most, size_t *size, const char **err, bool (*quit)(void))
 {
     FILE *f = _fdopen(fd, "rb");   /* closes fd too */
     if (!f) { _close(fd); *err = "can't open the file"; return NULL; }
@@ -516,9 +527,12 @@ static uint8_t *read_fd(int fd, size_t most, size_t *size, const char **err)
     rewind(f);
     if (most && n > (long long)most) { fclose(f); *err = "the file is too large"; return NULL; }
     uint8_t *b = n > 0 ? malloc((size_t)n) : NULL;
-    if (!b || fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); fclose(f); *err = n > 0 ? "can't read the file into memory" : "empty file"; return NULL; }
+    size_t got = 0, r = 1;
+    bool off = false;
+    while (b && got < (size_t)n && r && !(off = quit && quit())) got += r = fread(b + got, 1, (size_t)n - got < READ_PIECE ? (size_t)n - got : READ_PIECE, f);
     fclose(f);
-    *size = (size_t)n;
+    if (!b || got != (size_t)n) { free(b); *err = off ? GIVEN_UP : n > 0 ? "can't read the file into memory" : "empty file"; return NULL; }
+    *size = got;
     return b;
 }
 #else
@@ -562,7 +576,7 @@ static int open_as(const char *path, const player_who *who, const char **err)
     return fd;
 }
 
-static uint8_t *read_fd(int fd, size_t most, size_t *size, const char **err)   /* closes fd */
+static uint8_t *read_fd(int fd, size_t most, size_t *size, const char **err, bool (*quit)(void))   /* closes fd */
 {
     struct stat st;
     uint8_t *b = NULL;
@@ -571,10 +585,11 @@ static uint8_t *read_fd(int fd, size_t most, size_t *size, const char **err)   /
     else if (most && (uint64_t)st.st_size > most) *err = "the file is too large";
     else if (!(b = malloc((size_t)st.st_size))) *err = "can't read the file into memory";
     else {
-        size_t got = 0;
+        size_t got = 0, all = (size_t)st.st_size;
         ssize_t r = 1;
-        while (got < (size_t)st.st_size && (r = read(fd, b + got, (size_t)st.st_size - got)) > 0) got += (size_t)r;
-        if (got < (size_t)st.st_size) { free(b); b = NULL; *err = "can't read the file"; }
+        bool off = false;
+        while (got < all && !(off = quit && quit()) && (r = read(fd, b + got, all - got < READ_PIECE ? all - got : READ_PIECE)) > 0) got += (size_t)r;
+        if (got < all) { free(b); b = NULL; *err = off ? GIVEN_UP : "can't read the file"; }
         else *size = got;
     }
     close(fd);
@@ -585,7 +600,7 @@ static uint8_t *read_fd(int fd, size_t most, size_t *size, const char **err)   /
 uint8_t *player_read_file(const char *path, const player_who *who, size_t most, size_t *size, const char **err)
 {
     int fd = open_as(path, who, err);
-    return fd < 0 ? NULL : read_fd(fd, most, size, err);
+    return fd < 0 ? NULL : read_fd(fd, most, size, err, NULL);
 }
 
 static void *loader(void *arg)
@@ -606,7 +621,8 @@ static void *loader(void *arg)
         }
         char *path = NULL;
         player_who who = P.who;
-        unsigned gen = P.gen;
+        load.gen = P.gen;
+        load.idx = pick;
         if (pick >= 0 && (path = strdup(P.q[pick].path))) P.q[pick].state = T_LOADING;
         eta_unlock(&P.mu);
         for (int i = 0; i < nj; i++) eta_dec_close(junk[i]);
@@ -617,15 +633,15 @@ static void *loader(void *arg)
         uint32_t rate = 0;
         uint64_t frames = 0;
         int fd = open_as(path, &who, &err);
-        eta_dec *d = fd < 0 ? NULL : eta_dec_open_part(fd, &ph, &rate, &frames, &err, NULL);
+        eta_dec *d = fd < 0 ? NULL : eta_dec_open_part(fd, &ph, &rate, &frames, &err, unwanted);
         if (d) close(fd);
         else if (fd >= 0) {
-            uint8_t *ram = read_fd(fd, 0, &size, &err);
+            uint8_t *ram = read_fd(fd, 0, &size, &err, unwanted);
             if (ram) d = eta_dec_open(ram, size, &ph, &rate, &frames, &err);   /* takes ram */
         }
         free(path);
         eta_lock(&P.mu);
-        if (gen == P.gen && P.q[pick].state == T_LOADING) {
+        if (load.gen == P.gen && P.q[pick].state == T_LOADING) {
             track *t = &P.q[pick];
             t->dec = d;
             t->ph = ph;
@@ -635,7 +651,7 @@ static void *loader(void *arg)
             t->state = d ? T_READY : T_FAILED;
             /* the next track not there yet: tried again until it is due. ETA Player on Windows
              * queues MP3s by the WAV it is still decoding them to. */
-            if (!d && err == NOT_FOUND && (pick != P.cur || (P.songs && P.heard < P.put))) t->state = T_NONE;
+            if (!d && (err == GIVEN_UP || (err == NOT_FOUND && (pick != P.cur || (P.songs && P.heard < P.put))))) t->state = T_NONE;
             d = NULL;
         }
         eta_unlock(&P.mu);
