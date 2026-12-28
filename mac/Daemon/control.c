@@ -1147,7 +1147,7 @@ static void move_peer(int ifi, const uint8_t src[6], uint64_t now)
     c.pr.binding = is_udp(src) ? BIND_UDP : BIND_RAW;
     save_pair();
     atomic_store_explicit(&c.pinned, ifi, memory_order_release);
-    bpf_set_peer(&c.ifs[ifi], ng > 1 ? NULL : src);
+    bpf_set_peer(&c.ifs[ifi], hears());
     c.max_packet = 0;   /* a new link (or a new adapter at the receiver): PROBE again */
     c.status_armed = false;
     c.rx.have = false;

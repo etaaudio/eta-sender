@@ -11,7 +11,8 @@ static eta_shm *shm;
 static bpf_if ifs[2] = { { .fd = 1, .name = "en3", .mtu = 1500, .ufd = -1 }, { .fd = 2, .name = "en0", .wifi = true, .mtu = 1500, .ufd = -1 } };
 static disc_rec none[DISC_MAX];
 static char dir[] = "/tmp/switch-XXXXXX";
-int bpf_set_peer(bpf_if *t, const uint8_t m[6]) { (void)t; (void)m; return 0; }
+static bool only_ours[2];   /* what each interface's filter lets in */
+int bpf_set_peer(bpf_if *t, const uint8_t m[6]) { only_ours[t - ifs] = m; return 0; }
 int bpf_send(bpf_if *t, const uint8_t dst[6], const void *b, size_t n) { (void)n; rig_send((int)(t - ifs), dst, b); return 0; }
 int bpf_recv(bpf_if *t, uint8_t *b, size_t n, uint8_t s[6]) { (void)t; (void)b; (void)n; (void)s; return 0; }
 int iface_scan(iface_info *o, int max)
@@ -220,6 +221,10 @@ int main(void)
     TRYING("a buffer only the cycle being tried fits in: that cycle is kept");
     assert(!control_rx_set(3000, NULL, &e)); run(10); assert(R[OLD].buffer == 3000 && cycle_now() == 500);
     { char p[512], v[16] = ""; path(p, sizeof p, "cycle_us"); assert(eta_state_load(p, v, sizeof v - 1) > 0 && !strcmp(v, "500\n")); }
+
+    begin("it answers on another interface than last time: others are still heard there too", "");
+    R[OLD].ifi = 1; c.pinned = -1; go(DISCOVERING); run(12); ON("Beta-OS"); assert(c.pinned == 1 && !only_ours[1]);
+    autoswitch(false); assert(only_ours[1]); autoswitch(true); assert(!only_ours[1]);
 
     begin("the receiver chosen by name: the choice moves too, for the next start", "Beta-OS");
     off(OLD); R[NEW].on = true; run(3); ON("Lyte-OS");
