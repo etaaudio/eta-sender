@@ -24,6 +24,9 @@ typedef struct {
     uint64_t err_at;  /* its last ERROR: one a second at most */
     uint32_t room, size;   /* its largest packet, 0 = 1500; what the last OPEN said */
     int deaf;         /* so many PROBEs are lost */
+    uint32_t slow;    /* ms its DAC takes to open: it answers nothing and sends no STATUS until open_at, as eta-rx does */
+    uint64_t open_at;
+    uint16_t open_gen;   /* the OPEN it did that for: a repeat changes nothing */
     bool old;         /* from before revision 1.6: it takes the 500 us cycle only */
     int32_t off;      /* ns out of sync with the others */
     bool nosync;      /* it reports no lag (Lyte OS, beta-OS, receivers before revision 1.9) */
@@ -98,7 +101,10 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
             if (r->how == PLAYS_ANOTHER || r->other) back = ETA_T_ERROR;
             else if (r->size > (r->room ? r->room : 1500) || (r->old && r->cycle != 500)) { r->err = ETA_ERR_BAD_PACKET_SIZE; back = ETA_T_ERROR; }
             else if (r->wont && r->rate == r->wont && (r->fmt == ETA_FMT_S16_LE || r->wide == 2)) { r->err = r->lost_dac ? ETA_ERR_NO_DAC : ETA_ERR_UNSUPPORTED_FORMAT; back = ETA_T_ERROR; }
-            else if (r->how != NEVER && (r->how != ONLY_DEFAULTS || (r->cycle == 500 && r->buffer == 20000))) { r->playing = true; back = ETA_T_OPEN_OK; }
+            else if (r->how != NEVER && (r->how != ONLY_DEFAULTS || (r->cycle == 500 && r->buffer == 20000))) {
+                if (!r->playing || r->gen != r->open_gen) r->open_at = T + r->slow * 1000000ull;
+                r->open_gen = r->gen; r->playing = true; back = ETA_T_OPEN_OK;
+            }
         }
         if (back == ETA_T_ERROR) {
             if (r->err_at && T - r->err_at < 1000000000ull) continue;
@@ -164,8 +170,8 @@ static void run(double seconds)
         struct { int who, type; } now_[64];
         memcpy(now_, reply, sizeof now_);
         nreply = 0;
-        for (int i = 0; i < n; i++) if (R[now_[i].who].on) rx_says(now_[i].who, now_[i].type);
-        for (int i = 0; i < 4; i++) if (R[i].on && R[i].knows) rx_says(i, ETA_T_STATUS);   /* every peer gets it (SPEC 11) */
+        for (int i = 0; i < n; i++) if (T < R[now_[i].who].open_at) memcpy(&reply[nreply++], &now_[i], sizeof reply[0]); else if (R[now_[i].who].on) rx_says(now_[i].who, now_[i].type);
+        for (int i = 0; i < 4; i++) if (R[i].on && R[i].knows && T > R[i].open_at) rx_says(i, ETA_T_STATUS);   /* every peer gets it (SPEC 11) */
         tick_sender();
     }
 }
