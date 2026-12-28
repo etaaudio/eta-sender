@@ -24,7 +24,7 @@ static struct {
     _Atomic bool paused;           /* reached: the stream may close. Only the play thread sets it */
     _Atomic int hold;              /* 1: the user wants it paused; pause, resume and toggle set it, the play thread follows */
     _Atomic bool published;        /* the current segment's format is in the shm: control may open a stream for it */
-    _Atomic int skip;              /* +1 next, -1 previous; taken by the play thread */
+    _Atomic int skip;              /* tracks to go on (+) or back (-), summed up; taken by the play thread */
     _Atomic int64_t seek_ms;       /* -1, or where to go in the current track */
     play_req r;                    /* tracks (file) or the test signal */
     int idx;                       /* current track */
@@ -99,8 +99,8 @@ void play_stop(void) { atomic_store(&P.stop, true); }
 void play_pause(void) { if (atomic_load(&P.active)) atomic_store(&P.hold, 1); }
 void play_resume(void) { atomic_store(&P.hold, 0); control_play(); }
 void play_toggle(void) { if (atomic_load(&P.active) && atomic_fetch_xor(&P.hold, 1)) control_play(); }
-void play_skip(int dir) { if (atomic_load(&P.active)) { atomic_store(&P.skip, dir); control_play(); } }
-void play_seek(double s) { if (atomic_load(&P.active) && s >= 0) atomic_store(&P.seek_ms, (int64_t)(s * 1000)); }
+void play_skip(int dir) { if (atomic_load(&P.active)) { atomic_fetch_add(&P.skip, dir); control_play(); } }
+void play_seek(double s) { if (atomic_load(&P.active) && s >= 0) { atomic_store(&P.seek_ms, (int64_t)(s * 1000)); control_play(); } }
 
 bool play_whole(void) { return P.r.file && !atomic_load(&P.live) && atomic_load(&P.fresh); }
 void play_again(void) { if (atomic_load(&P.active)) atomic_store(&P.again, true); }
@@ -511,7 +511,7 @@ static void *thread_main(void *arg)
         if (why == SEG_SKIP && P.r.file) {
             int dir = atomic_exchange(&P.skip, 0);
             /* previous: restart this track if more than 3 s of it has played */
-            int to = dir > 0 ? P.idx + 1 : (P.tpos > 3ull * P.trate ? P.idx : P.idx - 1);
+            int to = P.idx + dir + (dir < 0 && P.tpos > 3ull * P.trate);
             if (to < 0) to = 0;
             if (!open_from(to, dir > 0 ? 1 : -1) && !(dir < 0 && open_from(to, 1))) break;
             continue;

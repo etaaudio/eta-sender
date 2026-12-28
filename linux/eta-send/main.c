@@ -2636,6 +2636,7 @@ static void member_timers(member *m, uint64_t now, bool want)
     default:
         break;
     }
+    if (m->st == OPENING) m->last_status = now;   /* a receiver may send none while its DAC opens: T_OPEN ends this state (SPEC 12.3) */
     bool live = m->st == READY || m->st == PROBING || m->st == OPENING || m->st == STREAMING || m->st == CLOSING;
 #if HAVE_DRV
     if (songs_streaming() && songs_pending() && m->st == STREAMING && now < songs_until(&s.songs)) {   /* SPEC 10.4: it plays what it has stored; ask once a second */
@@ -2648,7 +2649,6 @@ static void member_timers(member *m, uint64_t now, bool want)
 #endif
     if (live && m->status_armed && now - m->last_status > ETA_STATUS_TIMEOUT_NS) {
         fprintf(stderr, "%s: no STATUS for 500 ms; last packet %llu ms ago\n", who(m), (unsigned long long)((now - m->ew.heard) / 1000000));
-        if (ng == 1 && m->st == OPENING) try_failed(&s.trial);
         if (m->st == STREAMING) member_stop(m, now, FAULT);
         else go(m, FAULT);
         m->next_hello = now;
@@ -2693,7 +2693,8 @@ static void timers(uint64_t now)
 #if HAVE_DRV
         held |= songs_pending() && !waiting;   /* waiting: they have only just been agreed */
 #endif
-        if ((ready || waiting) && !s.finished && s.mode != MODE_STANDBY && !held) want = want_audio(now);
+        /* starting: a DAC can take a second to open, and the sound is followed meanwhile */
+        if ((ready || starting || waiting) && !s.finished && s.mode != MODE_STANDBY && !held) want = want_audio(now);
 #if HAVE_DRV
         eta_phys ph;
         uint32_t r;

@@ -12,8 +12,10 @@ bool host_heard(void) { return music_plays(); }
 #endif
 #undef main
 #include "switch_rig.h"
+static bool quiet;   /* what plays `music` goes on, and is silent */
+static uint64_t got;   /* frames read of it */
 #ifndef __linux__
-static bool music_plays(void) { return music; }
+static bool music_plays(void) { return music && !quiet; }
 #endif
 static char pending[600];   /* what an app asked with `group` */
 
@@ -30,7 +32,7 @@ int drv_open(void) { return 0; }
 static uint32_t device_rate = 48000;
 drv_format drv_get_format(void) { return (drv_format){ .rate = device_rate, .phys = ETA_PHYS_S16, .known = true, .running = music }; }
 eta_shape *drv_shape;
-void drv_read(eta_format w, uint8_t *o, uint32_t f, uint32_t owed) { (void)owed; memset(o, music, (size_t)f * eta_bytes_per_frame(w)); }
+void drv_read(eta_format w, uint8_t *o, uint32_t f, uint32_t owed) { (void)owed; got += f; memset(o, music && !quiet, (size_t)f * eta_bytes_per_frame(w)); }
 void drv_set_ppb(int64_t p) { (void)p; }
 drv_stats drv_get_stats(void) { return (drv_stats){ 0 }; }
 volatile bool eta_dec_queue = true;
@@ -89,7 +91,7 @@ static void deliver(int ifi, const uint8_t *b, int len, const uint8_t mac[6])
     memcpy(a.mac, mac, 6);
     on_packet(b, len, &a, T);
 }
-static void tick_sender(void) { if (s.streaming && music) heard(T); timers(T); lead_ns = s.lead * 1e9 / 48000; }   /* send_cycle hears the music */
+static void tick_sender(void) { if (s.streaming && music && !quiet) heard(T); timers(T); lead_ns = s.lead * 1e9 / 48000; }   /* send_cycle hears the music */
 static const char *playing_to(void) { for (int i = 0; i < ng; i++) if (answers(&g[i])) return g[i].rx_name; return ""; }
 static bool says_error(const char *part) { return strstr(g[0].last_error, part); }
 static void choose(const char *list) { snprintf(pending, sizeof pending, "%s", list); }
@@ -336,6 +338,35 @@ static void before_1_6(void)
     song = false; run(1); forget(); remove(state_path("cycle_us"));
 }
 
+/* ---- SPEC 8.1: OPEN_OK comes once the DAC is open ---- */
+static void slow_dac(void)
+{
+    static const struct { const char *what; uint32_t ms; bool song; int opens; } c[] = {
+        { "its DAC takes 0.3 s to open: the computer's sound plays, in one stream", 300, false, 2 },
+        { "0.9 s", 900, false, 5 },
+        { "0.9 s, and a song", 900, true, 5 } };
+    for (int k = 0; k < 3; k++) {
+        begin(c[k].what, "");
+        R[OLD].slow = c[k].ms; song = c[k].song; music = !song;
+        while (!R[OLD].opens) run(.1);
+        uint64_t from = got, t0 = T;
+        while (!s.streaming && T - t0 < 5 * SWITCH_SEC) run(.1);
+        assert(s.streaming && T - t0 <= c[k].ms * 1000000ull && R[OLD].opens == c[k].opens);
+        assert(song || got - from == (T - t0) * 48 / 1000000);   /* it starts with what plays now, not with what played meanwhile */
+        run(20); assert(s.streaming && R[OLD].playing && R[OLD].opens == c[k].opens);
+        song = false; run(1);
+    }
+    begin("the sound ends while it opens: closed again at once, and open for the next sound", "");
+    R[OLD].slow = 900; music = true;
+    while (!R[OLD].opens) run(.1);
+    run(.3); quiet = true; run(1); assert(!s.streaming && !R[OLD].playing && R[OLD].opens == 5);
+    run(20); assert(!R[OLD].playing && R[OLD].opens == 5); quiet = false; run(3); assert(s.streaming && R[OLD].playing && R[OLD].opens == 10);
+    begin("in a group: it joins the others once it is open", "");
+    R[D].on = true; R[D].slow = 900; run(2); choose(BETA "," KITCHEN); run(2); music = true; run(20);
+    assert(R[OLD].playing && R[D].playing && R[OLD].opens == 1 && R[D].opens == 5 && g[0].st == STREAMING && g[1].st == STREAMING);
+    forget();
+}
+
 /* ---- SPEC 11.6: chosen by name, and never heard of ---- */
 static void never_heard(void)
 {
@@ -412,6 +443,7 @@ int main(void)
     joined();
     trial();
     never_heard();
+    slow_dac();
     probes();
     before_1_6();
 
