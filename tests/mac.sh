@@ -3,6 +3,7 @@
 # It installs nothing.
 set -eux
 cd "$(dirname "$0")/.."
+sh tests/run.sh
 make -C mac
 make -C mac test-driver test-etad test-panel test-host
 make -C mac ARCH=x86_64 OUT=build/x86_64   # cross-compiled, not run
