@@ -225,6 +225,11 @@ int main(void)
     assert(!control_rx_set(3000, NULL, &e)); run(10); assert(R[OLD].buffer == 3000 && cycle_now() == 500);
     { char p[512], v[16] = ""; path(p, sizeof p, "cycle_us"); assert(eta_state_load(p, v, sizeof v - 1) > 0 && !strcmp(v, "500\n")); }
 
+    begin("another interface is chosen while an OPEN is out, and the answer to that comes after it: looked for as before", "");
+    R[OLD].how = NEVER; music = true; while (!R[OLD].opens) run(.1);
+    assert(!control_set_interface("en3", &e) && c.st == DISCOVERING); R[OLD].err = ETA_ERR_UNSUPPORTED_FORMAT; rx_says(OLD, ETA_T_ERROR); assert(c.st == DISCOVERING);
+    R[OLD].how = 0; run(3); assert(R[OLD].playing); assert(!control_set_interface("auto", &e)); run(3);
+
     autoswitch(false);
     begin("an old one is a group's second: it waits for the next stream, which has the 500 us cycle for all", "");
     settings(2000); R[D].on = true; run(2); choose(BETA "," KITCHEN); R[D].old = true; music = true; run(20);

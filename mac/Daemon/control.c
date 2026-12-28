@@ -1450,6 +1450,7 @@ static void on_error(const eta_tlv_index *t, const uint8_t src[6], uint64_t now)
     fprintf(stderr, "etad: receiver %02x:%02x:%02x:%02x:%02x:%02x ERROR 0x%04x %.*s\n", src[0], src[1], src[2], src[3], src[4], src[5],
             code, t->v[ETA_TAG_ERROR_TEXT] ? t->n[ETA_TAG_ERROR_TEXT] : 0, (const char *)t->v[ETA_TAG_ERROR_TEXT]);
     if (let_go(0, code, now)) return;
+    if (atomic_load(&c.pinned) < 0 && code != ETA_ERR_UNSUPPORTED_VERSION && code != ETA_ERR_NOT_PAIRED) return;   /* about an OPEN from before the interface was let go */
     switch (code) {
     case ETA_ERR_UNSUPPORTED_VERSION:   /* keep discovering: another receiver may answer; the log says why */
         set_error("receiver %s has no protocol version in common with this Mac", src);
