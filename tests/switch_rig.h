@@ -129,8 +129,8 @@ static void rx_says(int i, int type)
         st = R[i].playing || R[i].other ? ETA_ST_STREAMING : ETA_ST_IDLE;
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_STATE, &st, 1);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_OUTPUT_RUNNING, &run, 1);
-        if (R[i].playing) {
-            eta_put16(p, R[i].gen);
+        if (R[i].playing || R[i].other) {   /* the other sender's stream too: everyone hears of it */
+            eta_put16(p, R[i].playing ? R[i].gen : 0x5555);
             eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_GENERATION, p, 2);
             eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_PLAYED_POS, many, 8);
             eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_COUNTERS, many, 24);

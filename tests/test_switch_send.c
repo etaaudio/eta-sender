@@ -145,6 +145,8 @@ static void start(const char *chosen)
     set_group(chosen, T);
 }
 
+static void forget(void) { remove(state_path("known")); remove(state_path("taken_out")); remove(state_path("group")); }
+
 /* ---- SPEC 9.1: a format the CAPS list, and the DAC doesn't open with ---- */
 static void refusals(void)
 {
@@ -191,6 +193,39 @@ static void refusals(void)
     begin("it says NO_DAC to an OPEN: asked again once its CAPS list formats, not before", "");
     R[OLD].wont = 48000; R[OLD].lost_dac = true; song = true; run(20); assert(song && R[OLD].opens == 1); R[OLD].wont = 0; rx_says(OLD, ETA_T_CAPS); run(3); assert(R[OLD].playing);
     song = false; run(1);
+}
+
+/* ---- SPEC 11: who has the receiver ---- */
+static void taken(void)
+{
+    for (int k = 0; k < 3; k++) {
+        static const double away[] = { 0.4, 1, 3 };
+        begin(k == 0 ? "the network is out for 0.4 s, and another sender takes our receiver meanwhile: it keeps it" : k == 1 ? "for 1 s" : "for 3 s", "");
+        music = true; run(5); assert(R[OLD].playing); off(OLD); run(away[k]); R[OLD].on = R[OLD].other = true; run(20);
+        assert(R[OLD].other && !R[OLD].taken && !s.streaming && says_error("another sender"));
+        R[OLD].other = false; run(3); assert(R[OLD].playing);
+        music = false; run(12); R[OLD].other = true; run(3); music = true; run(5); assert(R[OLD].playing && R[OLD].taken == 1);   /* new music here takes it (SPEC 1.7) */
+    }
+    begin("the same outage, and nobody takes it: our music goes on by itself", "");
+    music = true; run(5); off(OLD); run(3); R[OLD].on = true; run(3); assert(R[OLD].playing && R[OLD].opens == 2);
+
+    begin("another sender takes it, and the message that says so is lost: its STATUS says it too", "");
+    music = true; run(5); R[OLD].playing = false; R[OLD].other = true; run(1);
+    assert(!s.streaming && g[0].st == READY && says_error("another sender took over")); run(20); assert(R[OLD].other && !R[OLD].taken);
+    puts("     it stops: ours plays");
+    R[OLD].other = false; run(3); assert(R[OLD].playing);
+
+    begin("the same with one that joined by itself: it is let go, and the first plays on", "");
+    music = true; run(5); R[D].on = true; run(10); assert(R[D].playing && ng == 2); R[D].playing = false; R[D].other = true; run(1); assert(ng == 1);
+    run(30); assert(R[D].other && !R[D].taken && R[OLD].playing && R[OLD].opens == 1);
+
+    begin("one that joined is the only one left, and another sender takes it: we wait for it", "");
+    music = true; run(5); R[D].on = true; run(10); choose(KITCHEN); run(5); assert(ng == 1 && R[D].playing);
+    R[D].playing = false; R[D].other = true; R[D].err = ETA_ERR_TAKEN_OVER; rx_says(D, ETA_T_ERROR); run(20); assert(ng == 1 && !strcmp(playing_to(), "Kitchen") && R[D].other && !R[D].taken);
+    R[D].other = false; run(3); assert(R[D].playing);
+    puts("     new music here takes it");
+    music = false; run(12); R[D].other = true; run(3); music = true; run(5); assert(R[D].playing && R[D].taken == 1);
+    forget();
 }
 
 int main(void)
@@ -242,6 +277,7 @@ int main(void)
     song = false; run(1); remove(state_path("sender_mode"));
 
     refusals();
+    taken();
 
     begin("--receivers: never", "");
     cfg.receivers = "Beta-OS"; set_group("Beta-OS", T); run(3);

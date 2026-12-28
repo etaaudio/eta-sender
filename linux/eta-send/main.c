@@ -119,7 +119,7 @@ typedef struct {
     int tries;
     uint64_t timer, next_hello, last_status, retry_at;
     bool status_armed, busy_said;
-    bool yielded;                /* TAKEN_OVER: no TAKEOVER until our audio starts anew */
+    bool yielded;                /* it has had our audio, or another sender's took it: no TAKEOVER until ours starts anew */
     /* its stream */
     uint32_t ppc, cap_frames, seq;
     uint32_t rate; eta_format fmt;   /* what its OPEN said */
@@ -336,6 +336,9 @@ static const char *who(const member *m)
     return b;
 }
 
+/* SPEC 11.8: it joined by itself, and isn't all that is left: it never takes its receiver from another sender. */
+static bool guest(const member *m) { return m->aut && ng > 1; }
+
 static void go(member *m, enum st n)
 {
     if (n != m->st) fprintf(stderr, "%s: %s -> %s\n", who(m), stname[m->st], stname[n]);
@@ -413,7 +416,7 @@ static void send_open(member *m, uint64_t now)
     ADD(ETA_TAG_MAX_PACKET, mp, 2);
     ADD(ETA_TAG_PACKETS_PER_CYCLE, &ppc, 1);
     ADD(ETA_TAG_CYCLE_US, cy, 2);
-    if (!m->yielded && !m->aut) ADD(ETA_TAG_TAKEOVER, NULL, 0);   /* new audio wins the receiver (SPEC 1.7) */
+    if (!m->yielded && !guest(m)) ADD(ETA_TAG_TAKEOVER, NULL, 0);   /* new audio wins the receiver (SPEC 1.7) */
 #if HAVE_DRV
     if (m->tries == 1) {   /* the same in every try of one OPEN */
         uint64_t most = s.ahead && s.playing && !songs_not() && songs_memory(&s.songs) ? m->ahead_bytes / s.bpf : 0;
@@ -680,10 +683,12 @@ static void stop_group(uint64_t now, bool close)
     }
 }
 
-/* One member leaves the stream (an error, a lost link, a restart); the others play on. */
+/* One member leaves the stream (an error, a lost link, a restart); the others play on. Its next OPEN goes on with the same
+ * audio, so without TAKEOVER: who has the receiver by then keeps it (SPEC 11). */
 static void member_stop(member *m, uint64_t now, enum st next)
 {
     (void)now;
+    m->yielded = true;
     go(m, next);
     if (!s.streaming) return;
     int l = pick_leader();
@@ -1083,6 +1088,33 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
 static bool count_failure(member *m, bool sync, uint64_t now);
 static void remove_member(int i, uint64_t now);
 
+/* Another sender wants or has this receiver. Nobody chose a guest here, so it leaves (SPEC 11.8): true, and m is void. */
+static bool let_go(member *m, uint64_t now)
+{
+    if (!guest(m)) return false;
+    int k = 0;
+    while (k < s.nseen && !(s.seen[k].has_id && !memcmp(s.seen[k].devid, m->peer_id, ETA_DEVID_LEN))) k++;
+    if (k < s.nseen) s.seen[k].busy_at = now;
+    if (m->st == STREAMING) member_stop(m, now, READY); else go(m, READY);   /* it isn't ours to CLOSE any more */
+    remove_member((int)(m - g), now);
+    return true;
+}
+
+/* SPEC 1.7, 10.4: another sender's audio has the receiver, as TAKEN_OVER says, or its STATUS should that be lost. We ask for
+ * it again each second, without TAKEOVER. */
+static void taken_over(member *m, uint64_t now)
+{
+    if (let_go(m, now)) return;
+    fprintf(stderr, "%s: another sender plays there; we resume when it stops\n", who(m));
+    snprintf(m->last_error, sizeof m->last_error, "another sender took over the receiver");
+    m->yielded = true;
+    m->retry_at = now + 1000 * MS;
+#if HAVE_DRV
+    if (m->st == STREAMING && ng == 1) songs_end(SONGS_LAST);
+#endif
+    if (m->st == STREAMING) member_stop(m, now, READY); else go(m, READY);
+}
+
 #if HAVE_DRV
 /* SPEC 10.4: a report while the last stream is one of songs sent ahead. True: nothing more to do. As etad's. */
 static bool songs_status(member *m, const tlvs *t, bool streaming, uint64_t now)
@@ -1108,11 +1140,7 @@ static bool songs_status(member *m, const tlvs *t, bool streaming, uint64_t now)
     if (ours) songs_end(eta_get64(at));   /* faded out, or played to the end */
     else if (gen && !early) songs_end(SONGS_LAST);   /* without a generation it is still fading out: the next report says where, or READY gives up after 2 s */
     if (m->st == STREAMING && streaming && !early) {   /* another sender took it while we didn't hear each other */
-        fprintf(stderr, "%s: another sender plays there; we resume when it stops\n", who(m));
-        snprintf(m->last_error, sizeof m->last_error, "another sender took over the receiver");
-        m->yielded = true;
-        m->retry_at = now + 1000 * MS;
-        member_stop(m, now, READY);
+        taken_over(m, now);
         return true;
     }
     return false;
@@ -1148,14 +1176,18 @@ static void on_status(member *m, const tlvs *t, uint16_t epoch, uint64_t now)
     if (m->st == CLOSING && (!streaming || eta_get16(t->v[ETA_TAG_GENERATION]) != m->gen)) { go(m, READY); return; }
     if (m->st == STREAMING && m->rstate == ETA_ST_IDLE && now - m->join_at > 300 * MS) {
         /* the receiver ended our stream (`output` switched its DACs, T_IDLE, a restart we missed): open a new one at
-         * once rather than at the next track, as the Mac's etad does (SPEC 12.1) */
+         * once rather than at the next track, as the Mac's etad does (SPEC 12.1). If another sender gets it first (its
+         * TAKEN_OVER to us late or lost), we get BUSY and wait */
         fprintf(stderr, "%s: receiver is IDLE but we are streaming; opening a new stream\n", who(m));
-        m->yielded = true;   /* no TAKEOVER: if another sender got it first (its TAKEN_OVER to us late or lost), we get BUSY and wait */
         member_stop(m, now, READY);
         count_failure(m, false, now);
         return;
     }
-    if (m->st != STREAMING || !streaming || eta_get16(t->v[ETA_TAG_GENERATION]) != m->gen) return;
+    if (m->st != STREAMING || !streaming) return;
+    if (m->rgen != m->gen) {   /* not a report from just before our OPEN_OK: another sender's stream */
+        if (now - m->join_at > 300 * MS) taken_over(m, now);
+        return;
+    }
 
     for (int i = 0; i < 6; i++) m->counters[i] = eta_get32(t->v[ETA_TAG_COUNTERS] + 4 * i);
     m->rx_running = t->v[ETA_TAG_OUTPUT_RUNNING][0];
@@ -1180,14 +1212,6 @@ static void on_error(member *m, const tlvs *t, uint64_t now)
     uint16_t code = eta_get16(t->v[ETA_TAG_ERROR_CODE]);
     fprintf(stderr, "%s: receiver ERROR 0x%04x %.*s\n", who(m), code,
             has(t, ETA_TAG_ERROR_TEXT, 0) ? t->n[ETA_TAG_ERROR_TEXT] : 0, (const char *)t->v[ETA_TAG_ERROR_TEXT]);
-    if (m->aut && ((code == ETA_ERR_BUSY && m->st == OPENING) || (code == ETA_ERR_TAKEN_OVER && (m->st == OPENING || m->st == STREAMING)))) {
-        int k = 0;
-        while (k < s.nseen && !(s.seen[k].has_id && !memcmp(s.seen[k].devid, m->peer_id, ETA_DEVID_LEN))) k++;
-        if (k < s.nseen) s.seen[k].busy_at = now;
-        if (m->st == STREAMING) member_stop(m, now, READY); else go(m, READY);   /* it isn't ours to CLOSE any more */
-        remove_member((int)(m - g), now);   /* SPEC 11.8: another sender wants it, and nobody chose it here */
-        return;
-    }
     switch (code) {
     case ETA_ERR_UNSUPPORTED_VERSION:
         if (ends()) quit(1, "no protocol version in common");
@@ -1221,6 +1245,7 @@ static void on_error(member *m, const tlvs *t, uint64_t now)
         break;
     case ETA_ERR_BUSY:   /* another paired sender is playing: wait, then try again */
         if (m->st != OPENING) break;   /* only ever a reply to OPEN */
+        if (let_go(m, now)) break;
         if (!m->busy_said) fprintf(stderr, "%s: the receiver is playing from another sender; waiting\n", who(m));
         m->busy_said = true;
         snprintf(m->last_error, sizeof m->last_error, "playing from another sender; waiting");
@@ -1228,15 +1253,7 @@ static void on_error(member *m, const tlvs *t, uint64_t now)
         go(m, READY);
         break;
     case ETA_ERR_TAKEN_OVER:   /* SPEC 1.7: another sender's new audio has the receiver */
-        if (m->st != STREAMING && m->st != OPENING) break;
-        fprintf(stderr, "%s: another sender started playing; we resume when it stops\n", who(m));
-        snprintf(m->last_error, sizeof m->last_error, "another sender took over the receiver");
-        m->yielded = true;
-        m->retry_at = now + 1000 * MS;
-#if HAVE_DRV
-        if (m->st == STREAMING && ng == 1) songs_end(SONGS_LAST);
-#endif
-        if (m->st == STREAMING) member_stop(m, now, READY); else go(m, READY);
+        if (m->st == STREAMING || m->st == OPENING) taken_over(m, now);
         break;
     case ETA_ERR_BAD_PACKET_SIZE:     /* SPEC 9.1: re-probe; a receiver before 1.6 only takes the 500 us cycle */
         if (cfg.cycle_us != ETA_CYCLE_US && s.streaming) {   /* the group's cycle is fixed while it plays */
