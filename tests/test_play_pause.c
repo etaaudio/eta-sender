@@ -134,6 +134,7 @@ int main(void)
     play_toggle(); assert(woken == w0 + 1);
     play_toggle(); assert(woken == w0 + 1);   /* pressed to pause */
     play_resume(); assert(woken == w0 + 2);
+    play_seek(3); assert(woken == w0 + 3);   /* a jump plays too */
     puts("ok   pause and play pressed quickly, or while it fades: the last press counts");
     play_stop();
     for (int i = 0; i < 500 && play_active(); i++) cycles(1);

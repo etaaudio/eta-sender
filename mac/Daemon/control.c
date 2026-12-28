@@ -610,13 +610,14 @@ int control_set_sender_mode(const char *name, const char **err)
     int m = -1;
     for (int i = 0; i < 3; i++) if (!strcmp(name, sender_modes[i])) m = i;
     if (m < 0) { *err = "sender takes priority, normal or standby"; return -1; }
-    int was = atomic_exchange(&smode, m);
-    if (was != m) fprintf(stderr, "etad: sender %s\n", name);
-    if ((was == SENDER_STANDBY) != (m == SENDER_STANDBY)) dispatch_async(q, ^{ if (c.caps.n || ng > 1) publish_caps(); });   /* "ETA (standby)" */
-    atomic_store(&sender_pace, m);
-    if (was == m) return 0;
-    __block int r;
-    dispatch_sync(q, ^{
+    __block int r = 0;
+    dispatch_sync(q, ^{   /* all of it: two may set it at once (`sender` and play) */
+        int was = atomic_exchange(&smode, m);
+        atomic_store(&sender_pace, m);
+        if (was == m) return;
+        fprintf(stderr, "etad: sender %s\n", name);
+        if (m == SENDER_STANDBY) play_pause();   /* nothing is sent any more: the player shows it, and the next press plays */
+        if ((was == SENDER_STANDBY || m == SENDER_STANDBY) && (c.caps.n || ng > 1)) publish_caps();   /* "ETA (standby)" */
         char p[512];
         path(p, sizeof p, "sender_mode");
         r = eta_state_save(p, name, strlen(name));

@@ -100,7 +100,7 @@ void play_pause(void) { if (atomic_load(&P.active)) atomic_store(&P.hold, 1); }
 void play_resume(void) { atomic_store(&P.hold, 0); control_play(); }
 void play_toggle(void) { if (atomic_load(&P.active) && atomic_fetch_xor(&P.hold, 1)) control_play(); }
 void play_skip(int dir) { if (atomic_load(&P.active)) { atomic_store(&P.skip, dir); control_play(); } }
-void play_seek(double s) { if (atomic_load(&P.active) && s >= 0) atomic_store(&P.seek_ms, (int64_t)(s * 1000)); }
+void play_seek(double s) { if (atomic_load(&P.active) && s >= 0) { atomic_store(&P.seek_ms, (int64_t)(s * 1000)); control_play(); } }
 
 bool play_whole(void) { return P.r.file && !atomic_load(&P.live) && atomic_load(&P.fresh); }
 void play_again(void) { if (atomic_load(&P.active)) atomic_store(&P.again, true); }

@@ -370,6 +370,19 @@ static void unpaired(void)   /* the receiver doesn't play on what it has stored;
     show();
     assert(opens == 2 && heard[nh - 1].to == (int)len[0] + 1 && (nh == 1 || (heard[1].from <= heard[0].to && heard[0].to - heard[1].from < (int)HZ / 5)));
 }
+static void standby(void)   /* while a song plays: it is paused, and the next press plays on from there */
+{
+    const char *err;
+    uint32_t len[1] = { HZ * 9 };
+    start(1, one, len);
+    UNTIL(begun(), 1000);
+    ms(1000); assert(!control_set_sender_mode("standby", &err)); ms(600);
+    assert(!r.open && play_active() && info().paused && opens == 1);
+    play_toggle(); UNTIL(begun(), 1500); ms(300);
+    show();
+    assert(control_sender_mode() == SENDER_NORMAL && !info().paused && (nh == 1 || heard[1].from == heard[0].to));
+    end();
+}
 static void formats(void)   /* another rate: another stream, once the first has been played */
 {
     uint32_t len[3] = { HZ * 3 / 2, 48000 * 2, HZ }, rate[3] = { HZ, 48000, HZ };
@@ -546,7 +559,7 @@ static void other_dac_live(void) { cannot = true; other_dac(); }
 static const struct { const char *name; void (*f)(void); } scene[] = {
     { "three songs, 5% lost", songs }, { "breaks shorter than what is stored", break_ }, { "a break that is longer", dry }, { "the end during a break", ended },
     { "pause, next, back, jump", buttons }, { "a pause during a break", away_pause }, { "the receiver restarts", restart }, { "another sender takes it", taken },
-    { "unpaired", unpaired },
+    { "unpaired", unpaired }, { "standby, and play pressed", standby },
     { "songs in other formats", formats }, { "a song larger than the memory", small }, { "switched off and on; an older receiver", setting }, { "28 skips, not sent ahead", skips },
     { "DSD to a DAC without it", no_dsd }, { "another DAC, without DSD", other_dac }, { "the same, not sent ahead", other_dac_live },
     { "crossfeed, set while a song plays", feed_ }, { "a radio station, which isn't", radio } };

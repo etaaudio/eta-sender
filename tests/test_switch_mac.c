@@ -33,6 +33,8 @@ bool play_paused(void) { return false; }
 bool play_whole(void) { return false; }
 void play_again(void) {}
 void play_stop(void) {}
+static int pauses;   /* times the player was told to pause */
+void play_pause(void) { pauses++; }
 void play_info(play_status *o) { memset(o, 0, sizeof *o); }
 
 static void deliver(int ifi, const uint8_t *b, int len, const uint8_t mac[6]) { on_packet(ifi, b, len, mac, T); }
@@ -269,6 +271,8 @@ int main(void)
     assert(!control_set_sender_mode("standby", &e)); music = true; run(3); assert(!R[OLD].opens);
     control_play(); assert(control_sender_mode() == SENDER_NORMAL); run(3); assert(R[OLD].playing);
     assert(!control_set_sender_mode("priority", &e)); control_play(); assert(control_sender_mode() == SENDER_PRIORITY);
+    puts("     a song that plays is paused by it, so that the next press plays it");
+    pauses = 0; assert(!control_set_sender_mode("normal", &e) && !pauses); assert(!control_set_sender_mode("standby", &e) && pauses == 1);
     assert(!control_set_sender_mode("normal", &e));
     { char p[512]; path(p, sizeof p, "sender_mode"); assert(!unlink(p)); }
 
