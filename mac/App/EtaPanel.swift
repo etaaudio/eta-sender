@@ -710,7 +710,7 @@ struct Glass<S: InsettableShape>: ViewModifier {
     }
 }
 
-/// The ways to play: a glass knob floats over their names. Click a name, or drag the knob. No knob: values of the user's own.
+/// The ways to play: a lens of glass over their names. Click a name, or drag the lens; the symbols are blurry until it is over them. No lens: values of the user's own.
 struct ModeSlider: View {
     let mode: PlayMode?, modes: [PlayMode], aheadWhy: String?, pick: (PlayMode) -> Void
     @GestureState private var moved: CGFloat?   // how far the knob is dragged; nil again by itself, also when the drag breaks off
@@ -722,10 +722,10 @@ struct ModeSlider: View {
     }
 
     var four: Bool { modes.count > 3 }   // too many for symbol and name side by side
-    func name(_ m: PlayMode, _ on: Bool) -> some View {
+    func name(_ m: PlayMode, clear: Bool) -> some View {
         (four ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 5))) {
-            Image(systemName: m.icon).symbolVariant(.fill).foregroundStyle(.tint).frame(height: 17)
-            Text(m.name).font(four ? .callout : .body).fontWeight(on ? .semibold : .regular)
+            Image(systemName: m.icon).symbolVariant(.fill).foregroundStyle(.tint).frame(height: 17).blur(radius: clear ? 0 : 1.8)
+            Text(m.name).font(four ? .callout : .body).fontWeight(clear ? .semibold : .regular)
         }.lineLimit(1).minimumScaleFactor(0.8)
     }
 
@@ -733,19 +733,22 @@ struct ModeSlider: View {
         GeometryReader { g in
             let w = g.size.width / CGFloat(modes.count), start = mode.flatMap(modes.firstIndex).map { CGFloat($0) * w }
             let place = { (from: CGFloat, by: CGFloat) in min(max(from + by, 0), g.size.width - w) }
+            let x = start.map { place($0, moved ?? 0) }
+            let names = { (clear: Bool) in HStack(spacing: 0) { ForEach(modes, id: \.self) { m in name(m, clear: clear).opacity(m == .ahead && aheadWhy != nil ? 0.4 : 1).frame(width: w, height: g.size.height) } }.allowsHitTesting(false).accessibilityHidden(true) }
+            let lens = Capsule().frame(width: w, height: g.size.height).scaleEffect(moved == nil ? 1 : 1.06).offset(x: x ?? 0)
             ZStack(alignment: .leading) {
                 HStack(spacing: 0) {
                     ForEach(modes, id: \.self) { m in
                         let why = m == .ahead ? aheadWhy : nil
-                        Button { pick(m) } label: { name(m, false).opacity(m == mode && moved == nil ? 0 : why == nil ? 1 : 0.4).frame(width: w, height: g.size.height).contentShape(Rectangle()) }
+                        Button { pick(m) } label: { Color.clear.frame(width: w, height: g.size.height).contentShape(Rectangle()) }
                             .buttonStyle(.plain).disabled(why != nil).help(why ?? m.about).accessibilityLabel(m.name).accessibilityAddTraits(m == mode ? .isSelected : [])
                     }
                 }
-                if let start {
-                    let x = place(start, moved ?? 0)
-                    let on = Self.at(x, w, modes)
-                    name(on, true).opacity(moved != nil ? 0 : on == .ahead && aheadWhy != nil ? 0.4 : 1).frame(width: w, height: g.size.height).modifier(Glass(shape: Capsule()))   // while it moves, the names show through
-                        .scaleEffect(moved == nil ? 1 : 1.08).offset(x: x).allowsHitTesting(false).accessibilityHidden(true)
+                names(false).mask { ZStack(alignment: .leading) { Rectangle(); if x != nil { lens.blendMode(.destinationOut) } }.compositingGroup() }
+                if let x {
+                    Color.clear.frame(width: w, height: g.size.height).modifier(Glass(shape: Capsule())).overlay { Capsule().strokeBorder(.white.opacity(0.55), lineWidth: 1) }
+                        .scaleEffect(moved == nil ? 1 : 1.06).offset(x: x).allowsHitTesting(false).accessibilityHidden(true)
+                    names(true).mask(alignment: .leading) { lens }
                 }
             }
             .contentShape(Rectangle())   // the track takes the drag, not the knob: that one moves away under it
