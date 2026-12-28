@@ -1216,6 +1216,8 @@ static void on_status(member *m, const tlvs *t, uint16_t epoch, uint64_t now)
         send_hello(&m->peer);   /* its DAC, its version and what it can store may be new: its CAPS says */
         return;
     }
+    /* it plays nothing, so nobody else has it any more. Not in the first second, while it changes hands */
+    if (!streaming && now >= m->retry_at && strstr(m->last_error, "another sender")) m->last_error[0] = 0;
 #if HAVE_DRV
     if (s.songs.on && m == &g[0] && ng == 1 && songs_status(m, t, streaming, now)) return;
 #endif
