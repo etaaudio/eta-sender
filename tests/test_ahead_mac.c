@@ -6,6 +6,7 @@
 #include "etad.h"
 #include "eta_ahead.h"
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -475,6 +476,60 @@ static void feed_(void)   /* crossfeed while a song is stored in the receiver: s
     int32_t was = heard[0].to, first = 2 * heard[1].from - 0x030201, last = 2 * heard[nh - 1].to - 0x030201;
     assert(opens == 2 && heard[0].from == 1 && nh > 1000 && abs(first - was) < (int)HZ / 5 && abs(last - (int32_t)len[0]) < 9);
 }
+/* A radio station: frames as they come, numbered as a song's; hush: nothing comes */
+static int air = -1;
+static volatile bool hush, cut;   /* cut: etad has closed its end */
+static volatile int sent;
+static void *station(void *x)
+{
+    (void)x;
+    signal(SIGPIPE, SIG_IGN);
+    uint8_t h[16] = "ETALIVE1\x00\x77\x01\0\x18\1";   /* 96 kHz, 24 bits, exact */
+    if (write(air, h, 16) != 16) return NULL;
+    static uint8_t p[HZ * 6];
+    for (int n = (int)HZ;; n = (int)HZ / 50) {   /* a second at once, then as it plays */
+        for (int i = 0; i < n; i++) { uint32_t v = (uint32_t)++sent; uint8_t *k = p + i * 6; k[0] = 1; k[1] = 2; k[2] = 3; k[3] = (uint8_t)v; k[4] = (uint8_t)(v >> 8); k[5] = (uint8_t)(v >> 16); }
+        for (int at = 0; at < n * 6;) { ssize_t k = write(air, p + at, (size_t)(n * 6 - at)); if (k <= 0) { cut = true; return NULL; } at += (int)k; }
+        usleep(20000);
+        while (hush) usleep(1000);
+    }
+}
+static void radio(void)   /* never sent ahead; every frame once; silence in a gap; Stop closes the pipe; then a song as always */
+{
+    int e[2], done = 0;
+    pthread_t t;
+    assert(!pipe(e));
+    air = e[1];
+    pthread_create(&t, NULL, station, NULL);
+    files(1, e);
+    UNTIL(begun(), 1500);
+    assert(info().active && info().exact && info().duration_s == 0 && strstr(json(), "\"live\":true"));
+    ms(2000);
+    hush = true; ms(2500); assert(play_active() && r.open); hush = false;   /* longer than what is stored */
+    ms(2000);
+    pthread_mutex_lock(&mu);
+    int at = 0, gaps = 0, bad = 0;
+    for (int i = 0; i < nh; i++) {
+        if (heard[i].to == 1) { gaps += at > 0 && heard[i - 1].to != 1; continue; }
+        if (heard[i].from != at + 1 && (at || heard[i].from)) fprintf(stderr, "at %.3f s: %d came after %d\n", (heard[i].t0 - heard[0].t0) / 1e9, heard[i].from, at), bad++;
+        at = heard[i].to - 1;   /* the first run may begin with the silence, a 0 */
+    }
+    done = sent;
+    pthread_mutex_unlock(&mu);
+    fprintf(stderr, "heard %d of %d frames, %d gaps, %d streams\n", at, done, gaps, opens);
+    assert(!bad && gaps == 1 && aheads == 0 && opens == 1 && at > 3 * (int)HZ && done - at < 2 * (int)HZ);
+    play_pause(); ms(500); play_resume(); ms(1000);   /* the app stops it instead; another one's Pause mustn't hurt */
+    assert(play_active() && heard[nh - 1].to > at);
+    end();
+    UNTIL(cut, 1000);
+    ms(300); nh = 0;
+    uint32_t len[1] = { HZ };
+    start(1, one, len);
+    UNTIL(begun(), 1500);
+    UNTIL(!play_active(), 4000);
+    assert(aheads == 1);
+    whole(1, len);
+}
 static void other_dac_live(void) { cannot = true; other_dac(); }
 
 static const struct { const char *name; void (*f)(void); } scene[] = {
@@ -482,7 +537,7 @@ static const struct { const char *name; void (*f)(void); } scene[] = {
     { "pause, next, back, jump", buttons }, { "a pause during a break", away_pause }, { "the receiver restarts", restart }, { "another sender takes it", taken },
     { "songs in other formats", formats }, { "a song larger than the memory", small }, { "switched off and on; an older receiver", setting }, { "28 skips, not sent ahead", skips },
     { "DSD to a DAC without it", no_dsd }, { "another DAC, without DSD", other_dac }, { "the same, not sent ahead", other_dac_live },
-    { "crossfeed, set while a song plays", feed_ } };
+    { "crossfeed, set while a song plays", feed_ }, { "a radio station, which isn't", radio } };
 #define N (int)(sizeof scene / sizeof *scene)
 
 static pid_t run(const char *me, int i)

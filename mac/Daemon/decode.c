@@ -11,10 +11,15 @@
  * etad runs as _eta and can't open the user's files by path. The whole file is read
  * into RAM first (ram_load), so playback never waits on the disk.
  * ponytail: the file's own bytes in RAM, not decoded PCM: a third of the memory, and
- * decoding from RAM costs ~1% of a core. */
+ * decoding from RAM costs ~1% of a core.
+ *
+ * A pipe in place of a file is live sound, such as a radio station that ETA Player decodes: LIVE_HEAD bytes, then
+ * PCM until it is closed. It has no length and can't seek, and where nothing comes there is silence. */
 #include "etad.h"
 #include "eta_decode.h"
 #include <AudioToolbox/AudioToolbox.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +34,10 @@ struct dec {
     uint32_t bpf;
     bool inexact;            /* lossy or float: made into 24-bit PCM */
     eta_dec *dsd;            /* DSF and DFF: common/eta_decode.c */
+    int live;                /* the pipe, or -1; ram: a ring for LIVE_S seconds */
+    size_t in, out;          /* bytes put into the ring and taken from it, in all */
+    size_t least;            /* so much has to be there before it goes on after a gap */
+    bool gap, over;
 };
 
 static OSStatus cb_read(void *ctx, SInt64 pos, UInt32 n, void *buf, UInt32 *got)
@@ -76,9 +85,68 @@ static uint32_t source_bits(const AudioStreamBasicDescription *f)
     }
 }
 
+enum { LIVE_HEAD = 16, LIVE_S = 4 };   /* "ETALIVE1", the rate (little-endian), the bits (16 or 24), 1 for the source's own bits, 2 zeros */
+
+static dec *live_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err)
+{
+    uint8_t h[LIVE_HEAD];
+    size_t got = 0;
+    dec *d = NULL;
+    fcntl(fd, F_SETFL, O_NONBLOCK);
+    for (int i = 0; got < sizeof h && i < 500; i++) {   /* 5 s at most: the sender may have to open its end first */
+        ssize_t k = read(fd, h + got, sizeof h - got);
+        if (k > 0) got += (size_t)k; else usleep(10000);
+    }
+    uint32_t r = got < sizeof h ? 0 : (uint32_t)h[8] | (uint32_t)h[9] << 8 | (uint32_t)h[10] << 16 | (uint32_t)h[11] << 24;
+    if (memcmp(h, "ETALIVE1", 8) || got < sizeof h || (h[12] != 16 && h[12] != 24) || r < 8000 || r > 384000) { *err = "not live sound"; goto fail; }
+    if (!(d = calloc(1, sizeof *d))) { *err = "out of memory"; goto fail; }
+    d->bpf = 2u * h[12] / 8;
+    d->size = (size_t)r * d->bpf * LIVE_S;
+    d->least = (size_t)r * d->bpf / 2;
+    d->inexact = !h[13];
+    d->gap = true;   /* until the first half second is there */
+    d->live = fd;
+    if (!(d->ram = malloc(d->size))) { *err = "out of memory"; free(d); goto fail; }
+    *phys = h[12] == 16 ? ETA_SHM_PHYS_S16 : ETA_SHM_PHYS_S24_3;
+    *rate = r;
+    *frames = 0;
+    *err = NULL;
+    return d;
+fail:
+    close(fd);
+    return NULL;
+}
+
+/* Never waits: this thread also keeps the output fed. */
+static uint32_t live_read(dec *d, uint8_t *out, uint32_t frames)
+{
+    size_t want = (size_t)frames * d->bpf, have, done = 0;
+    while (!d->over && (have = d->in - d->out) < d->size) {
+        size_t at = d->in % d->size, k = d->size - have < d->size - at ? d->size - have : d->size - at;
+        ssize_t n = read(d->live, d->ram + at, k);
+        if (n > 0) d->in += (size_t)n;
+        else if (!n) d->over = true;
+        else if (errno != EINTR) break;
+    }
+    have = d->in - d->out;
+    if (d->gap && (have >= d->least || d->over)) d->gap = false;
+    if (!d->gap) {
+        size_t n = (have < want ? have : want) / d->bpf * d->bpf;
+        for (size_t k; done < n; done += k, d->out += k) {
+            size_t at = d->out % d->size;
+            k = n - done < d->size - at ? n - done : d->size - at;
+            memcpy(out + done, d->ram + at, k);
+        }
+    }
+    if (done < want && !d->over) { memset(out + done, 0, want - done); done = want; d->gap = true; }
+    return (uint32_t)(done / d->bpf);
+}
+
 dec *dec_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err)
 {
     size_t size = 0;
+    struct stat st;
+    if (fd >= 0 && !fstat(fd, &st) && S_ISFIFO(st.st_mode)) return live_open(fd, phys, rate, frames, err);
     uint8_t *ram = ram_load(fd, &size);
     if (fd >= 0) close(fd);
     return dec_open_mem(ram, size, phys, rate, frames, err);
@@ -89,6 +157,7 @@ dec *dec_open_mem(uint8_t *ram, size_t size, uint32_t *phys, uint32_t *rate, uin
     if (!ram) { *err = "can't read the file into memory"; return NULL; }
     dec *d = calloc(1, sizeof *d);
     if (!d) { free(ram); *err = "out of memory"; return NULL; }
+    d->live = -1;
     d->ram = ram;
     d->size = size;
     eta_dec_kind k = eta_dec_sniff(ram, size);
@@ -141,6 +210,7 @@ fail:
 }
 
 bool dec_exact(const dec *d) { return !d->inexact; }
+bool dec_live(const dec *d) { return d->live >= 0; }
 
 void dec_set_dop(dec *d)
 {
@@ -152,6 +222,7 @@ bool dec_set_pcm(dec *d, uint32_t phys, uint32_t rate, bool dither) { return d->
 uint32_t dec_read(dec *d, uint8_t *out, uint32_t frames)
 {
     if (d->dsd) return eta_dec_read(d->dsd, out, frames);
+    if (d->live >= 0) return live_read(d, out, frames);
     uint32_t done = 0;
     while (done < frames) {
         AudioBufferList bl = { 1, { { 2, (frames - done) * d->bpf, out + (size_t)done * d->bpf } } };
@@ -165,6 +236,7 @@ uint32_t dec_read(dec *d, uint8_t *out, uint32_t frames)
 int dec_seek(dec *d, uint64_t frame)
 {
     if (d->dsd) return eta_dec_seek(d->dsd, frame);
+    if (d->live >= 0) return -1;
     return ExtAudioFileSeek(d->ext, (SInt64)frame) ? -1 : 0;
 }
 
@@ -172,6 +244,7 @@ void dec_close(dec *d)
 {
     if (!d) return;
     eta_dec_close(d->dsd);
+    if (d->live >= 0) close(d->live);
     if (d->ext) ExtAudioFileDispose(d->ext);
     if (d->af) AudioFileClose(d->af);
     free(d->ram);

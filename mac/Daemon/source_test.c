@@ -32,6 +32,7 @@ static struct {
     uint32_t tdsd;                 /* a DSD track: its DSD rate; 0 for PCM */
     bool tdop;                     /* that DSD track goes as DoP */
     bool texact;                   /* bit-perfect: not lossy or float */
+    _Atomic bool live;             /* it comes through a pipe as it plays */
     uint64_t tframes, tpos;        /* its length; frames read from it so far */
     int last;                      /* the track read before it, to its end: last_pos frames */
     uint64_t last_pos;
@@ -92,7 +93,7 @@ void play_toggle(void) { if (atomic_load(&P.active) && atomic_fetch_xor(&P.hold,
 void play_skip(int dir) { if (atomic_load(&P.active)) { atomic_store(&P.skip, dir); control_play(); } }
 void play_seek(double s) { if (atomic_load(&P.active) && s >= 0) atomic_store(&P.seek_ms, (int64_t)(s * 1000)); }
 
-bool play_whole(void) { return P.r.file && atomic_load(&P.fresh); }
+bool play_whole(void) { return P.r.file && !atomic_load(&P.live) && atomic_load(&P.fresh); }
 void play_again(void) { if (atomic_load(&P.active)) atomic_store(&P.again, true); }
 
 /* The song at this place of the stream (P.mu held, or the play thread) */
@@ -183,6 +184,7 @@ static bool open_track(int i)
     P.tdsd = dsd;
     P.tdop = dop;
     P.texact = dec_exact(d) && way != DSD_PCM;
+    atomic_store(&P.live, dec_live(d));
     P.tframes = frames;
     P.tpos = 0;
     P.pos_base = 0;
