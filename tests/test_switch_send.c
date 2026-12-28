@@ -21,7 +21,7 @@ int net_raw_open(net_tx *n, const char *i) { (void)n; (void)i; return -1; }
 int net_raw_send(net_tx *n, const uint8_t d[6], const void *b, size_t len) { (void)n; (void)len; rig_send(0, d, b); return 0; }
 int net_raw_recv(net_tx *n, uint8_t *b, size_t c, uint8_t m[6]) { (void)n; (void)b; (void)c; (void)m; return 0; }
 int net_udp_open(net_tx *n, const char *i) { (void)n; (void)i; return -1; }
-int net_udp_send(net_tx *n, const net_addr *d, const void *b, size_t len) { (void)n; (void)d; (void)b; (void)len; return 0; }
+int net_udp_send(net_tx *n, const net_addr *d, const void *b, size_t len) { static const uint8_t all[6] = { 0xff }; return net_raw_send(n, d->ip6[0] ? all : d->mac, b, len); }
 int net_udp_recv(net_tx *n, uint8_t *b, size_t c, net_addr *a) { (void)n; (void)b; (void)c; (void)a; return 0; }
 bool net_wifi(const char *i) { return i && !strncmp(i, "wlan", 4); }
 void net_udp_close(net_tx *n) { n->fd = -1; }
@@ -280,6 +280,23 @@ static void trial(void)
     }
 }
 
+/* ---- SPEC 8.3: the packet size, when no PROBE gets through ---- */
+static void probes(void)
+{
+    static const struct { const char *what; int kind; uint32_t ours, theirs, most, size; } c[] = {
+        { "three PROBEs are lost on UDP: what fits there, and the user's cycle", NET_UDP, 1452, 1452, 0, 1452 },
+        { "larger packets on both sides, and not on the way: UDP's own headers count", NET_UDP, 8952, 8952, 0, 1452 },
+        { "the same on raw Ethernet", NET_RAW, 8960, 8960, 0, 1500 },
+        { "--max-packet is less", NET_RAW, 1500, 1500, 1300, 1300 } };
+    for (int k = 0; k < 4; k++) {
+        begin(c[k].what, "");
+        s.net.kind = (uint8_t)c[k].kind; s.net.max_packet = c[k].ours; R[OLD].room = c[k].theirs; cfg.max_packet = c[k].most; rx_says(OLD, ETA_T_CAPS);
+        settings(4000); R[OLD].deaf = 3; song = true; run(5); cfg.max_packet = 0;
+        assert(R[OLD].playing && R[OLD].opens == 1 && R[OLD].size == c[k].size && R[OLD].cycle == 4000 && cycle_now() == 4000);
+        song = false; run(1);
+    }
+}
+
 /* ---- SPEC 11.6: chosen by name, and never heard of ---- */
 static void never_heard(void)
 {
@@ -346,6 +363,7 @@ int main(void)
     joined();
     trial();
     never_heard();
+    probes();
 
     begin("--receivers: never", "");
     cfg.receivers = "Beta-OS"; set_group("Beta-OS", T); run(3);

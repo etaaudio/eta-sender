@@ -22,6 +22,8 @@ typedef struct {
     int wide;         /* 1: it takes S32 at 48000 too; 2: it lists that, and its DAC doesn't open with it either */
     bool lost_dac;    /* it says NO_DAC then, not UNSUPPORTED_FORMAT */
     uint64_t err_at;  /* its last ERROR: one a second at most */
+    uint32_t room, size;   /* its largest packet, 0 = 1500; what the last OPEN said */
+    int deaf;         /* so many PROBEs are lost */
     int32_t off;      /* ns out of sync with the others */
     bool nosync;      /* it reports no lag (Lyte OS, beta-OS, receivers before revision 1.9) */
     int32_t target;   /* the lag asked for in the last SYNC */
@@ -77,6 +79,7 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
             if (tag == ETA_TAG_GENERATION) r->gen = eta_get16(v);
             if (tag == ETA_TAG_RATE) r->rate = eta_get32(v);
             if (tag == ETA_TAG_FORMAT) r->fmt = v[0];
+            if (tag == ETA_TAG_MAX_PACKET) r->size = eta_get16(v);
             if (type == ETA_T_OPEN) r->target = 0;
             if (tag == ETA_TAG_BUFFER_US) level = eta_get32(v);
             if (tag == ETA_TAG_BUFFER_MS) level = eta_get16(v) * 1000u;
@@ -84,7 +87,7 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
             if (tag == ETA_TAG_PROBE_SIZE) r->gen = eta_get16(v);
         }
         if (type == ETA_T_HELLO) back = r->refuses ? ETA_T_ERROR : ETA_T_CAPS;
-        else if (type == ETA_T_PROBE) back = ETA_T_PROBE_OK;
+        else if (type == ETA_T_PROBE) back = r->deaf && r->deaf-- ? 0 : ETA_T_PROBE_OK;
         else if (type == ETA_T_SET && level) { r->buffer = level; r->sets++; back = ETA_T_CAPS; }
         else if (type == ETA_T_CLOSE) r->playing = false;
         else if (type == ETA_T_OPEN) {
@@ -92,6 +95,7 @@ static void rig_send(int ifi, const uint8_t dst[6], const uint8_t *b)
             r->err = ETA_ERR_BUSY;
             if (r->other && takeover) { r->other = false; r->taken++; }
             if (r->how == PLAYS_ANOTHER || r->other) back = ETA_T_ERROR;
+            else if (r->size > (r->room ? r->room : 1500)) { r->err = ETA_ERR_BAD_PACKET_SIZE; back = ETA_T_ERROR; }
             else if (r->wont && r->rate == r->wont && (r->fmt == ETA_FMT_S16_LE || r->wide == 2)) { r->err = r->lost_dac ? ETA_ERR_NO_DAC : ETA_ERR_UNSUPPORTED_FORMAT; back = ETA_T_ERROR; }
             else if (r->how != NEVER && (r->how != ONLY_DEFAULTS || (r->cycle == 500 && r->buffer == 20000))) { r->playing = true; back = ETA_T_OPEN_OK; }
         }
@@ -112,7 +116,7 @@ static void rx_says(int i, int type)
     eta_put32(f + 11, 48000);
     eta_ctrl_begin(b, sizeof b, (uint8_t)type, R[i].epoch ? R[i].epoch : R[i].id);
     if (type == ETA_T_CAPS) {
-        eta_put16(p, 1500);
+        eta_put16(p, (uint16_t)(R[i].room ? R[i].room : 1500));
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_VERSIONS, &v, 1);
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_NAME, R[i].name, (uint8_t)strlen(R[i].name));
         eta_ctrl_add_tlv(b, sizeof b, ETA_TAG_FORMATS, f, R[i].how == NO_DAC ? 0 : R[i].wide ? 15 : 10);

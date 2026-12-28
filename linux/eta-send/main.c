@@ -2586,8 +2586,9 @@ static void member_timers(member *m, uint64_t now, bool want)
     case PROBING:
         if (now < m->timer) break;
         if (m->tries < 3) { m->tries++; send_probe(m, now); break; }
-        fprintf(stderr, "%s: no PROBE_OK at %u bytes; using 1500\n", who(m), m->probe_size);
-        m->max_packet = 1500;
+        m->max_packet = s.net.kind == NET_UDP ? 1500 - NET_UDP_HEADERS : 1500;   /* SPEC 8.3: what a usual link carries, */
+        if (m->probe_size < m->max_packet) m->max_packet = m->probe_size;           /* and never more than was proposed */
+        fprintf(stderr, "%s: no PROBE_OK at %u bytes; using %u\n", who(m), m->probe_size, m->max_packet);
         start_open(m, now);
         break;
     case OPENING:
