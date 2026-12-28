@@ -335,6 +335,7 @@ dec     *dec_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, cons
 dec     *dec_open_mem(uint8_t *ram, size_t size, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err);   /* owns ram */
 uint32_t dec_read(dec *d, uint8_t *out, uint32_t frames);   /* frames read; fewer at the end */
 bool     dec_exact(const dec *d);           /* false: lossy or float, so not bit-perfect */
+bool     dec_live(const dec *d);            /* a pipe: no length, no seeking, and nothing to send ahead */
 void     dec_set_dop(dec *d);   /* a DSD file as DoP from now: ETA_SHM_PHYS_S24_3 at 2x the rate, 2x the frames */
 bool     dec_set_pcm(dec *d, uint32_t phys, uint32_t rate, bool dither);   /* a DSD file as PCM from now, in this format */
 int      dec_seek(dec *d, uint64_t frame);

@@ -54,6 +54,43 @@ static void check(const char *path, const uint8_t *want, uint32_t bits, uint32_t
 
 static void run(const char *cmd) { if (system(cmd)) { printf("FAIL: %s\n", cmd); exit(1); } }
 
+/* Live sound through a pipe: every sample in turn, silence where nothing comes, and an end. */
+static void live(void)
+{
+    enum { N = 60000 };   /* frames of 4 bytes: more than the 4-second ring at this rate */
+    static uint8_t pcm[N * 4], got[N * 4];
+    uint8_t head[16] = "ETALIVE1\x40\x1f\0\0\x10\1";   /* 8000 Hz, 16 bits, exact */
+    int p[2];
+    uint32_t ph, rate;
+    uint64_t frames;
+    const char *e;
+    uint32_t x = 1;
+    for (int i = 0; i < N * 4; i++) { x = x * 1664525 + 1013904223; pcm[i] = (uint8_t)(x >> 24) | 1; }
+    assert(!pipe(p) && write(p[1], head, 16) == 16);
+    dec *d = dec_open(p[0], &ph, &rate, &frames, &e);
+    assert(d && ph == ETA_SHM_PHYS_S16 && rate == 8000 && !frames && dec_exact(d) && dec_live(d) && dec_seek(d, 10) == -1);
+    size_t at = 0;
+    for (size_t in = 0; in < sizeof pcm;) {   /* odd pieces, and read in others */
+        size_t k = sizeof pcm - in < 30001 ? sizeof pcm - in : 30001;
+        assert(write(p[1], pcm + in, k) == (ssize_t)k);
+        in += k;
+        while (at + 1001 * 4 <= in) { assert(dec_read(d, got + at, 1001) == 1001); at += 1001 * 4; }
+    }
+    assert(!memcmp(got, pcm, at));
+    uint32_t rest = (uint32_t)(sizeof pcm - at) / 4;
+    static uint8_t b[5000 * 4], none[5000 * 4];
+    assert(dec_read(d, b, 5000) == 5000 && !memcmp(b, pcm + at, rest * 4) && !memcmp(b + rest * 4, none, (5000 - rest) * 4));
+    assert(write(p[1], pcm, 3999 * 4) == 3999 * 4 && dec_read(d, b, 100) == 100 && !memcmp(b, none, 400));   /* not in crumbs: half a second first */
+    assert(write(p[1], pcm + 3999 * 4, 4) == 4 && dec_read(d, b, 4000) == 4000 && !memcmp(b, pcm, 4000 * 4));
+    assert(write(p[1], pcm, 40) == 40);
+    close(p[1]);
+    assert(dec_read(d, b, 100) == 10 && !memcmp(b, pcm, 40) && dec_read(d, b, 100) == 0);
+    dec_close(d);
+    assert(!pipe(p) && write(p[1], pcm, 16) == 16 && !dec_open(p[0], &ph, &rate, &frames, &e) && e);
+    close(p[1]);
+    printf("ok   live sound through a pipe: every sample, silence in a gap, and its end\n");
+}
+
 int main(void)
 {
     const char *t = getenv("TMPDIR");
@@ -158,6 +195,7 @@ int main(void)
         printf("ok   %s plays, %s\n", more[k].what, more[k].exact ? "exactly" : "and says that it isn't bit-perfect");
     }
     free(tone);
+    live();
     printf("all passed\n");
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
     run(cmd);
