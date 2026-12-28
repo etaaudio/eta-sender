@@ -81,37 +81,61 @@ struct Eta {
     HANDLE thread;
     volatile LONG running;
     volatile LONG64 pos, stamp;   /* sample position and its QPC time in ns, for getSamplePosition */
+    unsigned gen;                 /* our stream's: we are heard while it is the ring's */
+    uint64_t seen;                /* else the gen and write_pos there, */
+    long still;                   /* and how many frames we played since they changed */
 };
 
 static volatile LONG objects, locks;
 
-/* A new stream (or none): eta-send resyncs when gen changes. Bit 31 keeps ours apart from the speaker driver's. */
-static void new_gen(Eta *e, bool running)
+/* A new stream (or none): eta-send resyncs when gen changes. Bit 31 keeps ours apart from the speaker driver's.
+ * False: another program made one after `was`, and the ring is its. */
+static bool new_gen(Eta *e, unsigned was, bool running)
 {
     eta_drv_read *h = &e->shm->hdr;
+    unsigned gen = 0x80000000u | ((was + 1) & 0x7fffffffu);
+    if (InterlockedCompareExchange((volatile LONG *)&h->gen, (LONG)gen, (LONG)was) != (LONG)was) return false;
+    e->gen = gen;
+    e->still = 0;
     h->running = 0;
     MemoryBarrier();
     h->rate = (unsigned)e->rate;
     h->channels = 2; h->bits = h->valid_bits = 32; h->block_align = 8; h->is_float = 0;
     h->block = (unsigned short)e->frames;   /* at most MAX_FRAMES */
     h->write_pos = 0;
-    h->gen = 0x80000000u | ((h->gen + 1) & 0x7fffffffu);
     MemoryBarrier();
     h->running = running;
+    return true;
+}
+
+/* Every program that has ETA Direct open shares the ring. The last one to start is heard. The others play on unheard, and
+ * one of them takes its place half a second after it stopped (a program that changes its rate stops and starts), or 5 s
+ * after its last sound if it died: one that was only held up keeps it.
+ * ponytail: ETA Direct 2.3.0 and before writes whether it is heard or not, until the program that has it loaded restarts. */
+static bool heard(Eta *e)
+{
+    eta_drv_read *h = &e->shm->hdr;
+    unsigned gen = h->gen;
+    if (gen == e->gen) { h->running = 1; return true; }   /* again: 2.3.0 clears it when a program loads it */
+    uint64_t now = (uint64_t)gen << 32 | (unsigned)h->write_pos;
+    e->still = now == e->seen ? e->still + e->frames : 0;
+    e->seen = now;
+    return e->still >= e->rate * (h->running ? 5 : 0.5) && new_gen(e, gen, true);
 }
 
 /* Half `half` of the host's buffers, interleaved, onto the ring. */
 static void publish(Eta *e, int half)
 {
     eta_drv_read *h = &e->shm->hdr;
+    if (!heard(e)) return;
     uint64_t wp = h->write_pos;
     for (long i = 0; i < e->frames; i++)
         for (int c = 0; c < 2; c++) {
             int32_t v = e->bufs[c][half] ? e->bufs[c][half][i] : 0;
             memcpy(e->shm->ring + ((wp + (uint64_t)(i * 2 + c) * 4) & (ETA_DRV_RING_BYTES - 1)), &v, 4);
         }
-    MemoryBarrier();   /* data before position: eta-send never reads past write_pos */
-    h->write_pos = wp + (uint64_t)e->frames * 8;
+    /* data before position: eta-send never reads past write_pos. Not if another program has just started: it is 0 again */
+    InterlockedCompareExchange64((volatile LONG64 *)&h->write_pos, (LONG64)(wp + (uint64_t)e->frames * 8), (LONG64)wp);
 }
 
 static DWORD WINAPI clock_thread(void *arg)
@@ -181,7 +205,6 @@ static ASIOBool a_init(Eta *e, void *sys)
     CloseHandle(f);
     e->shm = e->map ? MapViewOfFile(e->map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(eta_direct_shm)) : NULL;
     if (!e->shm) { snprintf(e->err, sizeof e->err, "can't map %%LOCALAPPDATA%%" ETA_DIRECT_FILE " (%lu)", GetLastError()); return 0; }
-    e->shm->hdr.running = 0;   /* a DAW that crashed while playing left it set */
     return 1;
 }
 
@@ -195,10 +218,10 @@ static ASIOError a_start(Eta *e)
     if (e->running) return ASE_OK;
     e->pos = 0;
     e->stamp = (LONG64)plat_mono_ns();
-    new_gen(e, true);
+    while (!new_gen(e, e->shm->hdr.gen, true)) {}
     e->running = 1;
     e->thread = CreateThread(NULL, 0, clock_thread, e, 0, NULL);
-    if (!e->thread) { e->running = 0; new_gen(e, false); return ASE_HWMalfunction; }
+    if (!e->thread) { e->running = 0; new_gen(e, e->gen, false); return ASE_HWMalfunction; }
     return ASE_OK;
 }
 
@@ -209,7 +232,7 @@ static ASIOError a_stop(Eta *e)
     WaitForSingleObject(e->thread, INFINITE);
     CloseHandle(e->thread);
     e->thread = NULL;
-    new_gen(e, false);
+    new_gen(e, e->gen, false);   /* not when another program is heard */
     return ASE_OK;
 }
 
