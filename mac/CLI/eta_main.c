@@ -23,6 +23,7 @@ static void usage(void)
         "       eta dsd auto|native|dop|pcm       (DSD files, beta: native DSD, DoP, PCM, or auto: native if the DAC takes it, else DoP, else PCM)\n"
         "       eta dither auto|on|off            (auto: only where ETA changes the sound; on: also when other apps' sound is rounded; off: never)\n"
         "       eta crossfeed off|light|medium|strong|mono|<dB> <Hz> <us>   (for headphones; not for DSD)\n"
+        "       eta album-queue on|off            (load long DSD songs that don't fit in memory while they play; default on)\n"
         "       eta ahead <on|off>                (send whole songs ahead; the receiver stores them)\n"
         "       eta cycle <us>                    (send cycle 125..4000 us, default 500: longer = fewer, bigger packets)\n"
         "       eta autoswitch on|off             (play to another receiver when yours is gone; default on)\n"
@@ -414,6 +415,15 @@ int main(int argc, char **argv)
         if (print_reply_error(j)) return 1;
         free(j);
         printf("crossfeed %s\n", c + 10);
+        return 0;
+    }
+    if (!strcmp(cmd, "album-queue") && argc == 3) {
+        char c[40];
+        snprintf(c, sizeof c, "play album-queue %s", argv[2]);
+        char *j = sock_cmd(c);
+        if (print_reply_error(j)) return 1;
+        free(j);
+        printf("%s\n", !strcmp(argv[2], "on") ? "long DSD songs that don't fit in memory load while they play" : "every song is loaded whole");
         return 0;
     }
     if (!strcmp(cmd, "autoswitch") && argc == 3) {   /* SPEC 11.5 */

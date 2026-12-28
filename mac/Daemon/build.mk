@@ -63,7 +63,7 @@ test-etad:
 	    $(addprefix $(COMMON)/,eta_proto.c eta_timeline.c eta_clock.c eta_format.c eta_histo.c eta_conf.c eta_testsignal.c eta_decode.c eta_flac.c) \
 	    -framework AudioToolbox -framework CoreFoundation -framework SystemConfiguration -o $(OUT)/test_notes_mac
 	$(OUT)/test_notes_mac || $(OUT)/test_notes_mac   # twice: real time, and a very busy Mac can spoil a fade
-	$(CC) -std=c11 -Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon -I../linux/eta-send ../tests/test_ahead_mac.c \
+	$(CC) -std=c11 -Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon -I../linux/eta-send "-DPIECE=((size_t)16384)" "-DROOM=(mem_room()*0)" -DGIVE_UP=300 ../tests/test_ahead_mac.c \
 	    $(addprefix Daemon/,control.c sender.c ahead.c source_test.c decode.c caps.c json.c pairing.c peers.c update.c) $(UPDATE_SRC) $(UPDATE_INC) \
 	    $(addprefix $(COMMON)/,eta_proto.c eta_timeline.c eta_clock.c eta_format.c eta_histo.c eta_conf.c eta_testsignal.c eta_decode.c eta_flac.c) \
 	    -framework AudioToolbox -framework CoreFoundation -framework SystemConfiguration -o $(OUT)/test_ahead_mac

@@ -15,6 +15,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -51,9 +52,12 @@ static struct {
     struct { uint64_t pos, from, frames; int idx; uint32_t dsd; bool dop, exact; } song[PLAY_MAX_TRACKS];   /* where each begins: in the stream, in the file */
 } P = { .mu = PTHREAD_MUTEX_INITIALIZER, .seek_ms = -1 };
 
-/* The next track's file, read into RAM in the background while this one plays, so a gapless
+/* A song and its format. */
+typedef struct { dec *d; uint32_t phys, rate; uint64_t frames; const char *err; } song;
+
+/* The next track, opened in the background while this one plays, so a gapless
  * change never waits on the disk. */
-static struct { pthread_t t; bool running; _Atomic bool quit; int i; uint8_t *ram; size_t size; } pre;
+static struct { pthread_t t; bool running; _Atomic bool quit; int i; song s; } pre;
 
 static bool stopping(void) { return atomic_load(&P.stop); }
 static bool pre_quit(void) { return atomic_load(&pre.quit) || stopping(); }
@@ -61,29 +65,29 @@ static bool pre_quit(void) { return atomic_load(&pre.quit) || stopping(); }
 static void *pre_main(void *arg)
 {
     (void)arg;
-    int fd = dup(P.r.fd[pre.i]);
-    pre.ram = ram_load(fd, &pre.size, pre_quit);
-    if (fd >= 0) close(fd);
+    struct stat st;
+    if (!fstat(P.r.fd[pre.i], &st) && !S_ISFIFO(st.st_mode))   /* live sound is opened when it is its turn */
+        pre.s.d = dec_open(dup(P.r.fd[pre.i]), &pre.s.phys, &pre.s.rate, &pre.s.frames, &pre.s.err, pre_quit);
     return NULL;
 }
 
-/* Track i's preloaded bytes (yours to free), or NULL; any other preload is thrown away. */
-static uint8_t *pre_take(int i, size_t *size)
+/* Track i as preloaded (yours to close), or none; any other preload is thrown away. */
+static song pre_take(int i)
 {
-    if (!pre.running) return NULL;
+    if (!pre.running) return (song){ 0 };
     if (pre.i != i) atomic_store(&pre.quit, true);
     pthread_join(pre.t, NULL);
     pre.running = false;
-    if (pre.i == i && pre.ram) { *size = pre.size; return pre.ram; }
-    free(pre.ram);
-    return NULL;
+    if (pre.i == i) return pre.s;
+    if (pre.s.d) dec_close(pre.s.d);
+    return (song){ 0 };
 }
 
 static void pre_start(int i)
 {
     if (i < 0 || i >= P.r.n) return;
     pre.i = i;
-    pre.ram = NULL;
+    pre.s = (song){ 0 };
     atomic_store(&pre.quit, false);
     pre.running = !pthread_create(&pre.t, NULL, pre_main, NULL);
 }
@@ -151,17 +155,14 @@ static bool open_track(int i)
 {
     if (P.d) dec_close(P.d);
     P.d = NULL;
-    const char *err;
-    size_t size = 0;
-    uint8_t *ram = pre_take(i, &size);
-    if (!ram) ram = ram_load(P.r.fd[i], &size, stopping);
-    if (stopping()) { free(ram); return false; }
-    uint32_t phys, rate;
-    uint64_t frames;
-    /* dup: keep the original, so `previous` can reopen it */
-    dec *d = ram ? dec_open_mem(ram, size, &phys, &rate, &frames, &err) : dec_open(dup(P.r.fd[i]), &phys, &rate, &frames, &err);
+    song s = pre_take(i);
+    if (!s.d && !stopping()) s.d = dec_open(dup(P.r.fd[i]), &s.phys, &s.rate, &s.frames, &s.err, stopping);   /* dup: keep the original, so `previous` can reopen it */
+    dec *d = s.d;
+    if (stopping()) { if (d) dec_close(d); return false; }
+    uint32_t phys = s.phys, rate = s.rate;
+    uint64_t frames = s.frames;
     if (!d) {
-        fprintf(stderr, "etad: play: skipping %s: %s\n", P.r.name[i], err);
+        fprintf(stderr, "etad: play: skipping %s: %s\n", P.r.name[i], s.err);
         return false;
     }
     uint32_t dsd = phys == ETA_SHM_PHYS_DSD32 ? rate * 32 : 0;
@@ -339,6 +340,9 @@ static int segment_ahead(void)
         for (uint32_t room = more ? ahead_room() : 0; more && room;) {
             uint32_t k = room < sizeof buf / bpf ? room : (uint32_t)(sizeof buf / bpf);
             if (P.limit && P.total + k > P.limit) k = P.total < P.limit ? (uint32_t)(P.limit - P.total) : 0;
+            uint32_t there = k ? dec_ready(P.d) : UINT32_MAX;
+            if (!there) break;   /* not loaded yet: the receiver has minutes of it, or waits */
+            if (k > there) k = there;
             uint32_t got = k ? dec_read(P.d, buf, k) : 0;
             if (got && !ahead_put(buf, got)) return SEG_STOP;
             P.tpos += got;
@@ -522,8 +526,7 @@ done:
     ahead_free();
     if (P.d) dec_close(P.d);
     P.d = NULL;
-    size_t unused;
-    free(pre_take(-1, &unused));
+    pre_take(-1);
     for (int i = 0; P.r.file && i < P.r.n; i++) close(P.r.fd[i]);
     atomic_store(&P.paused, false);
     atomic_store(&P.active, false);

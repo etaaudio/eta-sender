@@ -9,7 +9,7 @@
  * PCM at their own rate: they play, but dec_exact() says that it isn't bit-perfect. Mono
  * plays the same samples on both sides. The file is read through the descriptor `eta` handed over:
  * etad runs as _eta and can't open the user's files by path. The whole file is read
- * into RAM first (ram_load), so playback never waits on the disk.
+ * into RAM first (ram_load), so playback never waits on the disk; a DSD file that doesn't fit there comes piece by piece (eta_dec_open_part).
  * ponytail: the file's own bytes in RAM, not decoded PCM: a third of the memory, and
  * decoding from RAM costs ~1% of a core.
  *
@@ -146,14 +146,29 @@ static uint32_t live_read(dec *d, uint8_t *out, uint32_t frames)
     return (uint32_t)(done / d->bpf);
 }
 
-dec *dec_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err)
+dec *dec_open_part(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, bool (*quit)(void))
+{
+    eta_phys p;
+    const char *err;
+    eta_dec *e = eta_dec_open_part(fd, &p, rate, frames, &err, quit);
+    dec *d = e ? calloc(1, sizeof *d) : NULL;
+    if (!d) { eta_dec_close(e); return NULL; }
+    d->live = -1;
+    d->dsd = e;
+    *phys = ETA_SHM_PHYS_DSD32;
+    return d;
+}
+
+dec *dec_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err, bool (*quit)(void))
 {
     size_t size = 0;
     struct stat st;
     if (fd >= 0 && !fstat(fd, &st) && S_ISFIFO(st.st_mode)) return live_open(fd, phys, rate, frames, err);
-    uint8_t *ram = ram_load(fd, &size, NULL);
+    *err = NULL;
+    dec *d = dec_open_part(fd, phys, rate, frames, quit);
+    uint8_t *ram = d ? NULL : ram_load(fd, &size, quit);
     if (fd >= 0) close(fd);
-    return dec_open_mem(ram, size, phys, rate, frames, err);
+    return d ? d : dec_open_mem(ram, size, phys, rate, frames, err);
 }
 
 dec *dec_open_mem(uint8_t *ram, size_t size, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err)
@@ -222,6 +237,8 @@ void dec_set_dop(dec *d)
 }
 
 bool dec_set_pcm(dec *d, uint32_t phys, uint32_t rate, bool dither) { return d->dsd && eta_dec_set_pcm(d->dsd, (eta_phys)phys, rate, dither); }
+
+uint32_t dec_ready(dec *d) { return d->dsd ? eta_dec_ready(d->dsd) : UINT32_MAX; }
 
 uint32_t dec_read(dec *d, uint8_t *out, uint32_t frames)
 {

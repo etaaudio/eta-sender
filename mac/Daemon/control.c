@@ -6,6 +6,7 @@
  * changes), and XPC requests hop onto the same queue. Based on the tested
  * state machine in linux/eta-send/main.c. */
 #include "etad.h"
+#include "eta_decode.h"
 #include "../../linux/eta-send/switch.h"
 #include <SystemConfiguration/SystemConfiguration.h>
 #include "eta_ahead.h"
@@ -2615,6 +2616,9 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
     c.failover = eta_state_load(p, fo, sizeof fo - 1) > 0 && !strncmp(fo, "on", 2);
     fprintf(stderr, "etad: failover %s\n", c.failover ? "on" : "off");
     char ah[8] = { 0 };
+    path(p, sizeof p, "album_queue");
+    eta_dec_queue = !(eta_state_load(p, ah, sizeof ah - 1) > 0 && !strncmp(ah, "off", 3));
+    memset(ah, 0, sizeof ah);
     path(p, sizeof p, "ahead");
     c.ahead = eta_state_load(p, ah, sizeof ah - 1) > 0 && !strncmp(ah, "on", 2);
     char dm[16] = { 0 };
@@ -3143,6 +3147,15 @@ int control_set_cycle(uint32_t us, const char **err)
     return small ? -1 : r;
 }
 
+int control_set_album_queue(bool on)
+{
+    char p[512];
+    eta_dec_queue = on;
+    path(p, sizeof p, "album_queue");
+    fprintf(stderr, "etad: album queue %s\n", on ? "on" : "off");
+    return eta_state_save(p, on ? "on\n" : "off\n", on ? 3 : 4);
+}
+
 int control_set_ahead(bool on)
 {
     __block int r = 0;
@@ -3486,13 +3499,13 @@ char *control_status_json(void)
         char *grs = group_json(etad_now_ns());
         if (!grs) { free(o); return; }
         int n = snprintf(o, cap,
-            "{\"ok\":true,\"version\":1,\"live\":true,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"switched_from\":%s,\"notice\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"dsd\":\"%s\",\"dither\":\"%s\",\"crossfeed\":\"%s\",\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
+            "{\"ok\":true,\"version\":1,\"live\":true,\"role\":\"sender\",\"state\":\"%s\",\"interface\":\"%s\",\"interface_mode\":\"%s\",\"last_error\":%s,\"switched_from\":%s,\"notice\":%s,\"paired\":%s,\"peer\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"peer_id\":%s,\"device_id\":\"%s\",\"failover\":%s,\"dsd\":\"%s\",\"dither\":\"%s\",\"crossfeed\":\"%s\",\"album_queue\":%s,\"paths\":%s,\"receiver\":%s,\"dac\":%s,"
             "\"device_format\":\"%s\",\"rate\":%u,\"sender_mode\":\"%s\",\"auto_switch\":%s,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
             "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"usb_block_ms\":%g,\"usb_block_auto\":%s,\"usb_block_max_ms\":%g,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"ahead\":%s,\"ahead_can\":%s,\"ahead_why\":%s%s%s,\"stored_s\":%.1f,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
             "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx_waiting\":%s,\"rx_system\":\"%s\",\"rx_version\":\"%s\",\"update\":%s,\"group\":%s,\"rx\":",
             stname[sm ? sm->st : c.st], sm && sm->ifi >= 0 ? c.ifs[sm->ifi].name : pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, sf, nt, c.pr.paired ? "true" : "false", pmac[0], pmac[1], pmac[2], pmac[3],
-            pmac[4], pmac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], dither_names[c.dither], c.feed[0] ? c.feed : "off", paths, b, a, phys_name(phys), rate, sender_modes[atomic_load(&smode)], no_switch ? "false" : "true",
+            pmac[4], pmac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], dither_names[c.dither], c.feed[0] ? c.feed : "off", eta_dec_queue ? "true" : "false", paths, b, a, phys_name(phys), rate, sender_modes[atomic_load(&smode)], no_switch ? "false" : "true",
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
             atomic_load(&s->bit_perfect) && phys != ETA_SHM_PHYS_F32 && (!ps.active || ps.exact) && !fed ? "true" : "false",
             live ? wire_name(c.sp.wire) : "", live ? (sm ? sm->max_packet : c.max_packet) : 0, live ? (sm ? sm->ppc : c.sp.ppc) : 0, live ? (sm ? sm->gen : c.sp.gen) : 0,
