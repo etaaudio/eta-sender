@@ -330,7 +330,7 @@ void play_info(play_status *o);
 /* ---- decode.c: lossless files (WAV, AIFF, CAF, FLAC, ALAC) as integer PCM, DSD files (DSF, DFF) as native DSD, exactly; lossy and float ones as 24-bit PCM ---- */
 typedef struct dec dec;
 /* Takes ownership of fd. Sets ETA_SHM_PHYS_S16/S24_3/S32, the rate and the length; NULL with *err. */
-uint8_t *ram_load(int fd, size_t *size);   /* the whole file in memory (malloc'd), or NULL */
+uint8_t *ram_load(int fd, size_t *size, bool (*quit)(void));   /* the whole file in memory (malloc'd), or NULL; also once quit() says so */
 dec     *dec_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err);   /* closes fd */
 dec     *dec_open_mem(uint8_t *ram, size_t size, uint32_t *phys, uint32_t *rate, uint64_t *frames, const char **err);   /* owns ram */
 uint32_t dec_read(dec *d, uint8_t *out, uint32_t frames);   /* frames read; fewer at the end */

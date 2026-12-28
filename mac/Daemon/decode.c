@@ -51,14 +51,18 @@ static OSStatus cb_read(void *ctx, SInt64 pos, UInt32 n, void *buf, UInt32 *got)
 
 static SInt64 cb_size(void *ctx) { return (SInt64)((dec *)ctx)->size; }
 
-uint8_t *ram_load(int fd, size_t *size)
+uint8_t *ram_load(int fd, size_t *size, bool (*quit)(void))
 {
     struct stat st;
     if (fd < 0 || fstat(fd, &st) || st.st_size <= 0) return NULL;
     uint8_t *b = malloc((size_t)st.st_size);
     size_t got = 0;
-    ssize_t r = 1;
-    while (b && got < (size_t)st.st_size && (r = pread(fd, b + got, (size_t)st.st_size - got, (off_t)got)) > 0) got += (size_t)r;
+    ssize_t r;
+    while (b && got < (size_t)st.st_size && !(quit && quit())) {   /* in pieces: a DSD song on a NAS takes seconds, and a stop doesn't wait for it */
+        size_t k = (size_t)st.st_size - got;
+        if ((r = pread(fd, b + got, quit && k > 1 << 20 ? 1 << 20 : k, (off_t)got)) <= 0) break;
+        got += (size_t)r;
+    }
     if (!b || got < (size_t)st.st_size) { free(b); return NULL; }
     *size = got;
     return b;
@@ -147,7 +151,7 @@ dec *dec_open(int fd, uint32_t *phys, uint32_t *rate, uint64_t *frames, const ch
     size_t size = 0;
     struct stat st;
     if (fd >= 0 && !fstat(fd, &st) && S_ISFIFO(st.st_mode)) return live_open(fd, phys, rate, frames, err);
-    uint8_t *ram = ram_load(fd, &size);
+    uint8_t *ram = ram_load(fd, &size, NULL);
     if (fd >= 0) close(fd);
     return dec_open_mem(ram, size, phys, rate, frames, err);
 }
