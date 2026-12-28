@@ -253,6 +253,7 @@ int  dsd_parse(const char *s);                  /* DSD_* or -1 */
 int  control_set_dsd(int mode);                 /* DSD files: native, DoP, PCM or auto; persisted; 0 or -errno */
 /* The play thread (not on control's queue). A DSD file at this word rate: DSD_NATIVE, DSD_DOP or DSD_PCM, and what is then sent; *dither: for DSD_PCM */
 int  control_dsd_way(uint32_t word_rate, uint32_t *phys, uint32_t *rate, bool *dither);
+uint32_t control_up_rate(uint32_t rate, bool *dither);   /* a lossy song of this rate goes at this one: up to four times (eta_up.h) */
 bool control_takes(uint32_t phys, uint32_t rate);   /* true also while no receiver answers: it may */
 void control_skips(uint32_t rate, uint32_t dsd_rate);   /* tells the user that a song at this rate can't be played (dsd_rate: a DSD file's, or 0) */
 extern const char *const dither_names[3];       /* "auto", "on", "off" */
@@ -338,6 +339,7 @@ dec     *dec_open_mem(uint8_t *ram, size_t size, uint32_t *phys, uint32_t *rate,
 uint32_t dec_ready(dec *d);   /* eta_dec_ready */
 uint32_t dec_read(dec *d, uint8_t *out, uint32_t frames);   /* frames read; fewer at the end */
 bool     dec_exact(const dec *d);           /* false: lossy or float, so not bit-perfect */
+bool     dec_lossy(const dec *d);           /* MP3, AAC, WMA: 24-bit PCM, for control_up_rate */
 bool     dec_live(const dec *d);            /* a pipe: no length, no seeking, and nothing to send ahead */
 void     dec_set_dop(dec *d);   /* a DSD file as DoP from now: ETA_SHM_PHYS_S24_3 at 2x the rate, 2x the frames */
 bool     dec_set_pcm(dec *d, uint32_t phys, uint32_t rate, bool dither);   /* a DSD file as PCM from now, in this format */

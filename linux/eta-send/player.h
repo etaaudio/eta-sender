@@ -35,9 +35,13 @@ bool player_want(eta_phys *phys, uint32_t *rate);
 void player_dop(void);
 /* The same with PCM in this format (eta_dsd_way chose it). false: it can't be made into that. */
 bool player_pcm(eta_phys phys, uint32_t rate, bool dither);
-/* The track due is DSD that goes as DoP or PCM, for a DAC that is gone: load it anew, at the same place. false: it isn't. */
+/* The track due is a lossy song, and nobody has said yet at which rate those go: its rate, else 0. */
+uint32_t player_lossy(void);
+/* The answer (eta_up_rate chose it): this track, and following lossy ones at `rate`, go at `to`, a multiple of it or the same. */
+void player_up(uint32_t rate, uint32_t to, bool dither);
+/* The track due is DSD that goes as DoP or PCM, or a lossy song at a multiple of its rate, for a DAC that is gone: load it anew, at the same place. false: it isn't. */
 bool player_dsd_anew(void);
-/* The DSD setting or the DAC changed: forget how the following tracks were to go. */
+/* The DSD setting or the DAC changed: forget how the following tracks were to go, lossy ones too. */
 void player_dsd_changed(void);
 
 /* Main loop: the DAC takes no form of this track: skip it, saying why. */

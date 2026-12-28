@@ -66,7 +66,7 @@ static xpc_object_t request(xpc_object_t msg)
 /* ---- eta play: gather the queue ---- */
 static bool audio_ext(const char *name)
 {
-    static const char *const ok[] = { ".flac", ".m4a", ".alac", ".wav", ".wave", ".aif", ".aiff", ".aifc", ".caf", ".dsf", ".dff", ".mp3", ".aac" };
+    static const char *const ok[] = { ".flac", ".m4a", ".alac", ".wav", ".wave", ".aif", ".aiff", ".aifc", ".caf", ".dsf", ".dff", ".mp3", ".aac", ".wma" };
     const char *dot = strrchr(name, '.');
     for (size_t i = 0; dot && i < sizeof ok / sizeof ok[0]; i++)
         if (!strcasecmp(dot, ok[i])) return true;

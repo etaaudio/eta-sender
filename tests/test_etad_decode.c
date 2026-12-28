@@ -91,8 +91,24 @@ static void live(void)
     printf("ok   live sound through a pipe: every sample, silence in a gap, and its end\n");
 }
 
+/* A WMA file, which macOS itself doesn't know. The decoder's sound: test_wma.c */
+static void wma(void)
+{
+    static uint8_t all[90000 * 6], some[1000 * 6];
+    uint32_t ph, r;
+    uint64_t n;
+    const char *e;
+    dec *d = dec_open(open("../tests/wma/v2-stereo.wma", O_RDONLY), &ph, &r, &n, &e, NULL);
+    assert(d && ph == ETA_SHM_PHYS_S24_3 && r >= 8000 && n > 5000 && n < 90000 && !dec_exact(d) && dec_lossy(d) && !dec_live(d));
+    assert(dec_read(d, all, 90000) == n && !dec_read(d, all, 1));
+    assert(!dec_seek(d, 3333) && dec_read(d, some, 1000) == 1000 && !memcmp(some, all + 3333 * 6, sizeof some));
+    dec_close(d);
+    puts("ok   WMA");
+}
+
 int main(void)
 {
+    wma();
     const char *t = getenv("TMPDIR");
     snprintf(dir, sizeof dir, "%s/eta-decode-XXXXXX", t ? t : "/tmp");
     assert(mkdtemp(dir));

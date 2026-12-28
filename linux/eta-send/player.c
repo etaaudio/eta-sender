@@ -9,6 +9,7 @@
 #include "player.h"
 #include "eta_decode.h"
 #include "eta_thread.h"
+#include "eta_up.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +39,7 @@ typedef struct {
     eta_phys ph;
     uint32_t rate;
     uint64_t frames;
+    bool lossy;
     const char *err;         /* T_FAILED */
 } track;
 
@@ -48,6 +50,7 @@ typedef struct {             /* a track in a stream sent ahead: where it begins 
     uint32_t rate;
     bool dop;
     uint32_t dsd;            /* a DSD file: its DSD rate, else 0 */
+    bool up;                 /* a lossy song at a multiple of its rate */
 } mark;
 
 static struct {
@@ -69,6 +72,12 @@ static struct {
     uint64_t d_frames, d_pos;
     bool d_dop;
     uint32_t d_dsd;          /* a DSD file: its DSD rate, else 0 */
+    bool d_lossy;
+    uint32_t d_times;        /* d_rate is this many times the file's (eta_up.h); 1: its own */
+    struct { uint32_t from, to; bool dither; } up_as;   /* lossy songs of this rate (0: not asked yet) go at that one */
+    eta_up up;               /* what does it: from one such song into the next without a gap */
+    bool up_on, up_last;     /* the song due goes on where the one before ended; or it has nothing to go on with, and the filter's rest is due */
+    uint32_t d_lag;          /* so many frames of the one before come first */
     struct { unsigned gen; eta_phys ph; uint32_t rate; } said;   /* player_want's last answer: player_read goes on with that alone */
     struct { uint32_t word_rate, rate; eta_phys ph; bool dither; } as;   /* DSD at this word rate (0: none) goes as PCM in this format, or as DoP (ph DSD32) */
     char err[192];           /* the last track skipped, and why */
@@ -111,6 +120,29 @@ static bool dsd_as(void)
     return true;
 }
 
+static uint32_t up_more(void *with, uint8_t *out, uint32_t frames) { (void)with; return eta_dec_read(P.d, out, frames); }
+
+/* Locked. The lossy track being read goes as P.up_as says from here on. */
+static void up_as(void)
+{
+    uint32_t times = P.up_as.to / P.d_rate;
+    bool on = P.up_on && P.up.times == times;
+    P.up_on = P.up_last = false;
+    P.d_lag = on ? eta_up_rest(&P.up) : 0;
+    if (times < 2 || (!on && !eta_up_open(&P.up, times, P.up_as.dither))) return;
+    P.d_times = times;
+    P.d_rate *= times;
+    P.d_frames *= times;
+    P.d_pos *= times;
+}
+
+/* Locked. The track being read has ended: does the next one go on through the same filter? */
+static bool up_goes_on(void)
+{
+    const track *t = &P.q[P.cur + 1];
+    return P.cur + 1 < P.n && t->state == T_READY && t->lossy && t->rate * P.d_times == P.d_rate && P.up_as.from == t->rate && P.up_as.to == P.d_rate;
+}
+
 /* Locked. Make the main loop's track the one due, applying a seek. false: nothing to send. */
 static bool settle(void)
 {
@@ -143,7 +175,12 @@ static bool settle(void)
             P.d_pos = 0;
             P.d_dop = false;
             P.d_dsd = P.d_ph == ETA_PHYS_DSD32 ? P.d_rate * 32 : 0;
+            P.d_lossy = t->lossy;
+            P.d_times = 1;
+            P.d_lag = 0;
             if (P.d_dsd && P.as.word_rate == P.d_rate) dsd_as();
+            if (P.d_lossy && P.up_as.from == P.d_rate) up_as();
+            P.up_on = false;
         }
         bool seek = P.seek_idx == P.cur;
         P.seek_idx = -1;   /* one for a track that isn't due any more goes with it */
@@ -151,7 +188,9 @@ static bool settle(void)
             uint64_t f = P.seek_s <= 0 ? 0 : (uint64_t)(P.seek_s * P.d_rate);
             if (P.d_dop) f &= ~(uint64_t)1;   /* DoP: start on a 0x05 marker frame */
             if (P.d_frames && f > P.d_frames) f = P.d_frames;
-            if (!eta_dec_seek(P.d, f)) P.d_pos = f;
+            if (P.d_times > 1) {
+                if (!eta_dec_seek(P.d, eta_up_from(&P.up, f))) { eta_up_at(&P.up, f, up_more, NULL); P.d_pos = f; P.up_last = false; P.d_lag = 0; }
+            } else if (!eta_dec_seek(P.d, f)) P.d_pos = f;
         }
         P.held = false;
         return true;
@@ -171,6 +210,7 @@ void player_dsd_changed(void)
 {
     eta_lock(&P.mu);
     P.as.word_rate = 0;   /* the next DSD track asks again */
+    P.up_as.from = 0;     /* and the next lossy one */
     eta_unlock(&P.mu);
 }
 
@@ -202,13 +242,35 @@ bool player_pcm(eta_phys phys, uint32_t rate, bool dither)
     return ok;
 }
 
+uint32_t player_lossy(void)
+{
+    eta_lock(&P.mu);
+    uint32_t r = P.d && P.d_lossy && P.d_times < 2 && P.up_as.from != P.d_rate ? P.d_rate : 0;
+    eta_unlock(&P.mu);
+    return r;
+}
+
+void player_up(uint32_t rate, uint32_t to, bool dither)
+{
+    eta_lock(&P.mu);
+    P.up_as.from = rate; P.up_as.to = to; P.up_as.dither = dither;
+    if (P.d && P.d_lossy && P.d_times < 2 && P.d_rate == rate) {   /* another track meanwhile: it is asked for again */
+        up_as();
+        if (P.d_times > 1) {
+            fprintf(stderr, "eta-send: player: a lossy song at %u Hz made into %u Hz%s\n", rate, to, dither ? ", with dither" : "");
+            if (P.d_pos && P.seek_idx != P.cur) { P.seek_idx = P.cur; P.seek_s = ((double)P.d_pos + 0.25) / P.d_rate; }
+        }
+    }
+    eta_unlock(&P.mu);
+}
+
 bool player_dsd_anew(void)
 {
     eta_lock(&P.mu);
-    bool r = P.d && P.d_dsd && P.d_ph != ETA_PHYS_DSD32;
+    bool r = P.d && ((P.d_dsd && P.d_ph != ETA_PHYS_DSD32) || P.d_times > 1);
     if (r) {
-        P.as.word_rate = 0;
-        if (P.d_idx == P.cur && P.seek_idx != P.cur) { P.seek_idx = P.cur; P.seek_s = (double)P.d_pos / P.d_rate; }
+        P.as.word_rate = P.up_as.from = 0;
+        if (P.d_idx == P.cur && P.seek_idx != P.cur) { P.seek_idx = P.cur; P.seek_s = ((double)P.d_pos + 0.25) / P.d_rate; }
         toss(P.d);
         P.d = NULL;
         P.d_idx = -1;
@@ -238,14 +300,18 @@ uint32_t player_read(uint8_t *out, uint32_t frames)
     while (done < frames && settle()) {
         if (P.d_ph != P.said.ph || P.d_rate != P.said.rate || P.gen != P.said.gen) break;   /* a command came since: this is for the next stream */
         if (P.songs && (!P.nm || P.m[P.nm - 1].idx != P.d_idx) && P.nm < MAXQ)
-            P.m[P.nm++] = (mark){ P.put, P.d_pos, P.d_frames, P.d_idx, P.d_ph, P.d_rate, P.d_dop, P.d_dsd };
+            P.m[P.nm++] = (mark){ P.put + P.d_lag, P.d_pos, P.d_frames, P.d_idx, P.d_ph, P.d_rate, P.d_dop, P.d_dsd, P.d_times > 1 };
         uint32_t want = frames - done, there = P.songs ? eta_dec_ready(P.d) : want;   /* sent ahead: what isn't loaded yet comes later. Live: it is silent */
         if (want > there) want = there;
-        uint32_t k = want ? eta_dec_read(P.d, out + (size_t)done * phys_bpf(P.d_ph), want) : 0;
-        P.d_pos += k;
+        uint8_t *to = out + (size_t)done * phys_bpf(P.d_ph);
+        uint32_t k = !want ? 0 : P.d_times > 1 ? eta_up_read(&P.up, up_more, NULL, to, want, P.up_last) : eta_dec_read(P.d, to, want);
+        uint32_t lag = k < P.d_lag ? k : P.d_lag;
+        P.d_lag -= lag;
+        P.d_pos += k - lag;
         P.put += k;
         done += k;
         if (done == frames || (k == want && there != UINT32_MAX)) break;
+        if (P.d_times > 1 && !P.up_last && !(P.up_on = up_goes_on())) { P.up_last = true; continue; }
         /* the end of this track: the next one carries on gaplessly if it is loaded and the same format */
         eta_phys ph = P.d_ph;
         uint32_t rate = P.d_rate;
@@ -367,7 +433,7 @@ void player_json(char *out, size_t cap)
     mark m = { .idx = P.cur };
     if (ahead) m = playing_now();
     else if (P.held && P.h.idx == P.cur) m = P.h;
-    else if (loaded) m = (mark){ 0, P.d_pos, P.d_frames, P.cur, P.d_ph, P.d_rate, P.d_dop, P.d_dsd };
+    else if (loaded) m = (mark){ 0, P.d_pos, P.d_frames, P.cur, P.d_ph, P.d_rate, P.d_dop, P.d_dsd, P.d_times > 1 };
     if (!P.on || m.idx >= P.n) {
         snprintf(out, cap, "null");
         eta_unlock(&P.mu);
@@ -382,7 +448,7 @@ void player_json(char *out, size_t cap)
         "\"position_s\":%.1f,\"duration_s\":%.1f,\"bit_perfect\":%s",
         P.paused ? ahead && P.unsure ? "pausing" : "paused" : ahead || loaded ? "playing" : "loading", name, m.idx, P.n, have ? names[m.ph] : "?", m.rate,
         m.dsd, m.dop ? "true" : "false",
-        (double)m.from / rate, (double)m.frames / rate, m.dsd && !m.dop && m.ph != ETA_PHYS_DSD32 ? "false" : "true");
+        (double)m.from / rate, (double)m.frames / rate, m.up || (m.dsd && !m.dop && m.ph != ETA_PHYS_DSD32) ? "false" : "true");
     if (P.err[0] && n > 0 && (size_t)n < cap) {
         n += snprintf(out + n, cap - (size_t)n, ",\"error\":");
         if ((size_t)n < cap) n += (int)jstr(out + n, cap - (size_t)n, P.err);
@@ -632,11 +698,13 @@ static void *loader(void *arg)
         eta_phys ph = ETA_PHYS_S16;
         uint32_t rate = 0;
         uint64_t frames = 0;
+        bool lossy = false;
         int fd = open_as(path, &who, &err);
         eta_dec *d = fd < 0 ? NULL : eta_dec_open_part(fd, &ph, &rate, &frames, &err, unwanted);
         if (d) close(fd);
         else if (fd >= 0) {
             uint8_t *ram = read_fd(fd, 0, &size, &err, unwanted);
+            lossy = ram && eta_up_marked(ram, size);
             if (ram) d = eta_dec_open(ram, size, &ph, &rate, &frames, &err);   /* takes ram */
         }
         free(path);
@@ -647,6 +715,7 @@ static void *loader(void *arg)
             t->ph = ph;
             t->rate = rate;
             t->frames = frames;
+            t->lossy = d && lossy && ph == ETA_PHYS_S24_3;
             t->err = err;
             t->state = d ? T_READY : T_FAILED;
             /* the next track not there yet: tried again until it is due. ETA Player on Windows
