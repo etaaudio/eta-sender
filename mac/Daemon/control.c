@@ -2388,6 +2388,7 @@ static void member_tick(member *m, uint64_t now, bool open)
     default:
         break;
     }
+    if (m->st == OPENING) m->last_status = now;   /* as in tick() */
     bool live = m->st == READY || m->st == PROBING || m->st == OPENING || m->st == STREAMING || m->st == CLOSING;
     if (live && m->status_armed && now - m->last_status > ETA_STATUS_TIMEOUT_NS) {
         fprintf(stderr, "etad [%s]: no STATUS for 500 ms; last packet %llu ms ago\n", mname(m), (now - m->ew.heard) / MS);
@@ -2553,6 +2554,7 @@ static void tick(void)
         fprintf(stderr, "etad: no OPEN_OK after 5 tries\n");
         if (ng == 1) try_failed(&c.trial);
         go(FAULT);
+        count_failure(0, false, now);
         break;
     case STREAMING: {
         uint32_t phys, rate, bpf;
@@ -2591,6 +2593,7 @@ static void tick(void)
         send_close(now);
         break;
     }
+    if (c.st == OPENING) c.last_status = now;   /* a receiver may send none while its DAC opens: T_OPEN ends this state (SPEC 12.3) */
     bool live = c.st == READY || c.st == PROBING || c.st == OPENING || c.st == STREAMING || c.st == CLOSING;
     if (c.songs && c.st == STREAMING && now < ahead_until()) {   /* SPEC 10.4: it plays what it has stored; ask once a second */
         if (now - c.last_status > ETA_STATUS_TIMEOUT_NS && now >= c.next_hello) {
@@ -2599,7 +2602,6 @@ static void tick(void)
         }
     } else if (live && c.status_armed && now - c.last_status > ETA_STATUS_TIMEOUT_NS) {
         fprintf(stderr, "etad: no STATUS for 500 ms; last packet %llu ms ago\n", (now - c.ew.heard) / MS);
-        if (ng == 1 && c.st == OPENING) try_failed(&c.trial);
         if (c.st == STREAMING) leave(now);
         go(FAULT);
         count_failure(0, false, now);

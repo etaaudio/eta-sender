@@ -223,6 +223,24 @@ int main(void)
     assert(!control_rx_set(3000, NULL, &e)); run(10); assert(R[OLD].buffer == 3000 && cycle_now() == 500);
     { char p[512], v[16] = ""; path(p, sizeof p, "cycle_us"); assert(eta_state_load(p, v, sizeof v - 1) > 0 && !strcmp(v, "500\n")); }
 
+    static const uint32_t slow[] = { 300, 900 };
+    for (int k = 0; k < 2; k++) {
+        begin(k ? "0.9 s" : "its DAC takes 0.3 s to open, and it says nothing meanwhile: the music plays, in one stream", "");
+        R[OLD].slow = slow[k]; music = true; while (!R[OLD].opens) run(.1);
+        uint64_t t0 = T;
+        while (c.st != STREAMING && T - t0 < 5 * SWITCH_SEC) run(.1);
+        assert(c.st == STREAMING && T - t0 <= slow[k] * 1000000ull && R[OLD].opens == (k ? 5 : 2)); run(20); assert(R[OLD].playing && c.st == STREAMING && R[OLD].opens == (k ? 5 : 2));
+    }
+    begin("the music ends while it opens: closed again, and open for the next", "");
+    R[OLD].slow = 900; music = true; while (!R[OLD].opens) run(.1);
+    run(.3); music = false; run(5); assert(!R[OLD].playing && c.st == READY); music = true; run(3); assert(R[OLD].playing && c.st == STREAMING);
+    begin("in a group: it joins the others once it is open", "");
+    R[D].on = true; R[D].slow = 900; run(2); choose(BETA "," KITCHEN); run(2); music = true; run(20);
+    assert(R[OLD].playing && R[D].playing && R[OLD].opens == 1 && R[D].opens == 5 && c.st == STREAMING && g[1].st == STREAMING);
+    begin("it is gone while it opens: found again when it is back", "");
+    R[OLD].slow = 900; music = true; while (!R[OLD].opens) run(.1);
+    off(OLD); run(3); assert(c.st == FAULT || c.st == DISCOVERING); R[OLD].slow = 0; R[OLD].on = true; run(5); assert(R[OLD].playing && c.st == STREAMING);
+
     autoswitch(false);
     begin("a group, and `pair` with one of it: all play on", "");
     R[D].on = R[C].on = true; run(2); choose(BETA "," KITCHEN); music = true; run(5); assert(!control_pair(KITCHEN, &e)); run(60);
