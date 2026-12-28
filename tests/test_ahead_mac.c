@@ -5,12 +5,14 @@
  * by hand: test_ahead_mac <scene> (its log on stderr). SPDX-License-Identifier: MIT */
 #include "etad.h"
 #include "eta_ahead.h"
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #define MS 1000000ull
@@ -571,6 +573,23 @@ static void radio(void)   /* never sent ahead; every frame once; silence in a ga
     assert(aheads == 1);
     whole(1, len);
 }
+static void no_radio(void)   /* one that isn't there yet, one that went, and one that comes late */
+{
+    char f[] = "/tmp/ahead-pipe-XXXXXX", p[40];
+    assert(mkdtemp(f)); snprintf(p, sizeof p, "%s/p", f);
+    int e[2], in;
+    pthread_t t;
+    assert(!pipe(e)); files(1, e); ms(300); assert(play_active());
+    play_stop(); UNTIL(!play_active(), 300); close(e[1]);   /* Stop is at once */
+    assert(!pipe(e)); files(1, e); ms(300); assert(play_active());
+    close(e[1]); UNTIL(!play_active(), 300);   /* it goes without a sound */
+    assert(!mkfifo(p, 0600)); in = open(p, O_RDONLY | O_NONBLOCK); close(open(p, O_WRONLY)); unlink(p);
+    files(1, &in); UNTIL(!play_active(), 300);   /* it went before we looked */
+    assert(!mkfifo(p, 0600)); in = open(p, O_RDONLY | O_NONBLOCK);
+    files(1, &in); ms(1000); assert(play_active());
+    air = open(p, O_WRONLY); unlink(p); rmdir(f); pthread_create(&t, NULL, station, NULL);
+    UNTIL(begun(), 1500); end();
+}
 static void other_dac_live(void) { cannot = true; other_dac(); }
 
 static const struct { const char *name; void (*f)(void); } scene[] = {
@@ -579,7 +598,7 @@ static const struct { const char *name; void (*f)(void); } scene[] = {
     { "unpaired", unpaired }, { "standby, and play pressed", standby },
     { "songs in other formats", formats }, { "a song larger than the memory", small }, { "switched off and on; an older receiver", setting }, { "28 skips, not sent ahead", skips },
     { "DSD to a DAC without it", no_dsd }, { "another DAC, without DSD", other_dac }, { "the same, not sent ahead", other_dac_live },
-    { "crossfeed, set while a song plays", feed_ }, { "a radio station, which isn't", radio } };
+    { "crossfeed, set while a song plays", feed_ }, { "a radio station, which isn't", radio }, { "a station that doesn't come, or late", no_radio } };
 #define N (int)(sizeof scene / sizeof *scene)
 
 static pid_t run(const char *me, int i)
