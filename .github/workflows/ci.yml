@@ -74,6 +74,8 @@ jobs:
       - run: make -C windows
       - name: Smoke test
         run: windows/eta-send.exe --list-interfaces
+      - run: sh tests/windows.sh
+        timeout-minutes: 10
 
   driver:
     needs: tested
