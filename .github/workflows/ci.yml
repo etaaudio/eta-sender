@@ -79,8 +79,13 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           ID: ${{ steps.record.outputs.id }}
         run: |
-          ids=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses" --paginate -q ".[] | select(.context == \"Mac\") | .id")
-          grep -qx "${ID:-none}" <<< "$ids" || { echo "::error::the Mac status this run posted (id ${ID:-none}) is not on the pull request's commit $HEAD_SHA"; exit 1; }
+          for _ in 1 2 3 4 5 6 7 8; do
+            ids=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses" --paginate -q ".[] | select(.context == \"Mac\") | .id")
+            grep -qx "${ID:-none}" <<< "$ids" && exit 0
+            sleep 2
+          done
+          echo "::error::the Mac status this run posted (id ${ID:-none}) is not on the pull request's commit $HEAD_SHA"
+          exit 1
 
   windows:
     needs: tested
