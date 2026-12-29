@@ -727,9 +727,9 @@ private struct IconGlass: View {
         let dark = scheme == .dark
         ZStack {
             if #available(macOS 26, *) { Color.clear.glassEffect(.clear, in: Circle()) }
-            Circle().fill(RadialGradient(colors: [.white.opacity(dark ? 0.05 : 0.28), .white.opacity(dark ? 0.12 : 0.42)], center: .center, startRadius: 0, endRadius: 11))
+            Circle().fill(RadialGradient(colors: [.white.opacity(dark ? 0.05 : 0.28), .white.opacity(dark ? 0.12 : 0.42)], center: .center, startRadius: 0, endRadius: 8))
             Circle().strokeBorder(LinearGradient(colors: [.white.opacity(dark ? 0.45 : 0.85), .white.opacity(0.08), .white.opacity(dark ? 0.22 : 0.45)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8)
-        }.frame(width: 22, height: 22).allowsHitTesting(false)
+        }.frame(width: 16, height: 16).allowsHitTesting(false)
     }
 }
 
@@ -742,7 +742,8 @@ struct ModeSlider: View {
 
     /// The mode under the knob's middle.
     nonisolated static func at(_ x: CGFloat, _ width: CGFloat, _ all: [PlayMode]) -> PlayMode {
-        all[min(max(Int((x + width / 2) / width), 0), all.count - 1)]
+        let i = width > 0 && width.isFinite && x.isFinite ? Int((x + width / 2) / width) : 0
+        return all[min(max(i, 0), all.count - 1)]
     }
 
     var four: Bool { modes.count > 3 }   // too many for symbol and name side by side
