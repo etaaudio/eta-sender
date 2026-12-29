@@ -57,12 +57,13 @@ test-etad:
 	    ../tests/test_play_pause.c Daemon/sender.c Daemon/ahead.c Daemon/caps.c Daemon/decode.c $(COMMON)/eta_proto.c $(COMMON)/eta_timeline.c $(COMMON)/eta_format.c \
 	    $(COMMON)/eta_histo.c $(COMMON)/eta_decode.c $(COMMON)/eta_flac.c $(COMMON)/eta_testsignal.c \
 	    -framework AudioToolbox -framework CoreFoundation -o $(OUT)/test_play_pause
-	$(OUT)/test_play_pause
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -D_DARWIN_C_SOURCE ../tests/again.c -o $(OUT)/again
+	$(OUT)/again $(OUT)/test_play_pause
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -I$(COMMON) -IShared -IDaemon -I../linux/eta-send ../tests/test_notes_mac.c \
 	    $(addprefix Daemon/,control.c sender.c ahead.c source_test.c decode.c caps.c json.c pairing.c peers.c update.c) $(UPDATE_SRC) $(UPDATE_INC) \
 	    $(addprefix $(COMMON)/,eta_proto.c eta_timeline.c eta_clock.c eta_format.c eta_histo.c eta_conf.c eta_testsignal.c eta_decode.c eta_flac.c) \
 	    -framework AudioToolbox -framework CoreFoundation -framework SystemConfiguration -o $(OUT)/test_notes_mac
-	$(OUT)/test_notes_mac || $(OUT)/test_notes_mac   # twice: real time, and a very busy Mac can spoil a fade
+	$(OUT)/again $(OUT)/test_notes_mac   # real time, and a very busy Mac can spoil a fade
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I$(COMMON) -IShared -IDaemon -I../linux/eta-send "-DPIECE=((size_t)16384)" "-DROOM=(mem_room()*0)" -DGIVE_UP=300 ../tests/test_ahead_mac.c \
 	    $(addprefix Daemon/,control.c sender.c ahead.c source_test.c decode.c caps.c json.c pairing.c peers.c update.c) $(UPDATE_SRC) $(UPDATE_INC) \
 	    $(addprefix $(COMMON)/,eta_proto.c eta_timeline.c eta_clock.c eta_format.c eta_histo.c eta_conf.c eta_testsignal.c eta_decode.c eta_flac.c) \

@@ -40,7 +40,7 @@ jobs:
       - run: sh tests/run.sh
 
   scope:
-    uses: etaaudio/eta-protocol/.github/workflows/mac-scope.yml@6fdc4ab3161a7bb0052effe31c7b622aceda0b59
+    uses: etaaudio/eta-protocol/.github/workflows/mac-scope.yml@6e7d8d8dd23cd499dea41ae8fe89b2657f9fe3fb
     with: { ignore: '*.md windows/driver/Package/* windows/driver/Source/Main/* windows/driver/Source/Filters/* windows/driver/Source/Utilities/* .github/workflows/[!c]*' }
   macos:
     needs: [tested, scope]
@@ -55,6 +55,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive, ref: '${{ inputs.ref }}' }
+      - name: Timers on time   # macOS lets short sleeps end up to 100 ms late to save power, and a new machine is busy with Spotlight
+        run: sudo sysctl -w kern.timer.coalescing_enabled=0 && sudo mdutil -a -i off
       - name: tests/mac.sh
         run: |
           sh tests/mac.sh
@@ -90,6 +92,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive, ref: '${{ inputs.ref }}' }
+      - name: Timers on time   # macOS lets short sleeps end up to 100 ms late to save power, and a new machine is busy with Spotlight
+        run: sudo sysctl -w kern.timer.coalescing_enabled=0 && sudo mdutil -a -i off
       - name: tests/mac.sh
         run: |
           sh tests/mac.sh
