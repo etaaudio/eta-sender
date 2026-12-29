@@ -269,6 +269,8 @@ static bool songs_streaming(void) { return false; }
 #ifdef ETA_SEND_UPDATES
 static update_run upd;   /* an update file on its way to the receiver (SPEC 7.5) */
 static char rx_system[ETA_UPD_NAME], rx_version[ETA_UPD_VER];   /* from its CAPS, checked; empty: it can't be updated */
+#define ETA_TAG_NO_WAY_BACK 0x32   /* in CAPS, beside SYSTEM, 1 byte: 1 = the other system on this card had its one start and didn't stay. Until eta_proto.h has it */
+static bool rx_no_way_back;                                    /* its latest CAPS said so */
 static bool updating(void) { return update_active(&upd); }
 #else
 static bool updating(void) { return false; }
@@ -1116,6 +1118,7 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
 #ifdef ETA_SEND_UPDATES
     if (m == &g[0]) {
         if (!has(t, ETA_TAG_SYSTEM, 0) || eta_system_parse(t->v[ETA_TAG_SYSTEM], t->n[ETA_TAG_SYSTEM], rx_system, rx_version)) rx_system[0] = rx_version[0] = 0;
+        rx_no_way_back = has(t, ETA_TAG_NO_WAY_BACK, 1) && t->v[ETA_TAG_NO_WAY_BACK][0] == 1;
         update_caps(&upd, rx_system, rx_version, m->caps.n > 0, epoch);
     }
 #endif
@@ -1839,7 +1842,7 @@ static void publish_status(uint64_t now)
                   s.ahead ? "true" : "false", why ? "false" : "true", why ? jstr(why, a, sizeof a) : "null", songs_pending() ? songs_stored_s(&s.songs, now) : 0.0);
 #ifdef ETA_SEND_UPDATES   /* SPEC 7.5 */
     static const char *const upn[] = { "", "asking", "sending", "writing", "restarting", "keeping", "done", "failed" };
-    n += snprintf(st + n, sizeof st - (size_t)n, "\"rx_system\":\"%s\",\"rx_version\":\"%s\",", rx_system, rx_version);
+    n += snprintf(st + n, sizeof st - (size_t)n, "\"rx_system\":\"%s\",\"rx_version\":\"%s\",\"rx_no_way_back\":%s,", rx_system, rx_version, rx_no_way_back ? "true" : "false");
     if (upd.st) n += snprintf(st + n, sizeof st - (size_t)n, "\"update\":{\"state\":\"%s\",\"system\":\"%s\",\"version\":\"%s\",\"percent\":%d,\"error\":%s},",
                               upn[upd.st], upd.u.system, upd.u.version, update_percent(&upd), upd.st == UPD_FAILED ? jstr(upd.error, d, sizeof d) : "null");
     else n += snprintf(st + n, sizeof st - (size_t)n, "\"update\":null,");
