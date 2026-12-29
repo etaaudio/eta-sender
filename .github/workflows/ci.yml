@@ -55,7 +55,7 @@ jobs:
           lockf -k "$HOME/Library/Caches/eta-mac-updates/lock" nice -n 15 sh tests/mac.sh
       - id: report-sha   # a pull request's own commit, not GitHub's merge of it: packaging/mac-updates.sh looks there
         if: success() || failure()
-        uses: etaaudio/eta-protocol/.github/actions/report-sha@PIN
+        uses: etaaudio/eta-protocol/.github/actions/report-sha@841d5eb60d0fc4cb78f3d627754d752510b7bdb1
       - name: Record it on the commit
         id: record
         if: success() || failure()
@@ -175,7 +175,7 @@ jobs:
         timeout-minutes: 10
       - id: report-sha   # a pull request's own commit, not GitHub's merge of it, as the Mac job records it
         if: success() || failure()
-        uses: etaaudio/eta-protocol/.github/actions/report-sha@PIN
+        uses: etaaudio/eta-protocol/.github/actions/report-sha@841d5eb60d0fc4cb78f3d627754d752510b7bdb1
       - name: Record it on the commit
         if: success() || failure()
         shell: powershell
