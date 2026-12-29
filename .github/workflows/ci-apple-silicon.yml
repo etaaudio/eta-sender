@@ -1,0 +1,33 @@
+name: CI, Apple Silicon
+
+# The Mac tests as Apple Silicon programs, which ci.yml's Intel Mac can't run. GitHub often has no such Mac: if none comes within
+# 10 minutes, the run is cancelled, and that says nothing about the change. Nothing requires it.
+on:
+  push: { branches: [main, 'release/*'], paths: &paths ['**', '!**.md', '!windows/driver/**', '!.github/**', .github/workflows/ci-apple-silicon.yml] }
+  pull_request: { paths: *paths }
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time, in turn: a job that waits for a Mac takes one of the organization's 5 places for them, which the Intel ones need.
+concurrency: { group: apple-silicon, queue: max }
+
+jobs:
+  test:
+    name: macOS (Apple Silicon)
+    runs-on: macos-26
+    timeout-minutes: 60
+    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app }
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive }
+      - name: Timers on time   # macOS lets short sleeps end up to 100 ms late to save power, and a new machine is busy with Spotlight
+        run: sudo sysctl -w kern.timer.coalescing_enabled=0 && sudo mdutil -a -i off
+      - name: tests/mac.sh
+        run: |
+          sh tests/mac.sh
+
+  wait:
+    permissions: { actions: write, contents: read, pull-requests: read }
+    uses: etaaudio/eta-protocol/.github/workflows/mac-wait.yml@1f06f412737d87e0d76a5b7bf5c0ddad85b7d281
