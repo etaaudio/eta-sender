@@ -1,12 +1,11 @@
 name: CI
 
-# Docs-only changes do not run it.
+# A push of only docs does not run it. Pull requests always run it: a required check that never starts can't be merged past, least of all into release/*.
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/*']
     paths-ignore: ["**.md"]
   pull_request:
-    paths-ignore: ["**.md"]
   workflow_dispatch:
   workflow_call:   # update-parts.yml tests a newer part with it
     inputs:
@@ -21,7 +20,7 @@ concurrency:
 
 jobs:
   tested:   # the pull request had exactly these files and passed: not tested again
-    if: github.event_name == 'push' && github.ref_name == 'main' && !inputs.ref   # inputs.ref: a newer part, always tested
+    if: github.event_name == 'push' && (github.ref_name == 'main' || startsWith(github.ref_name, 'release/')) && !inputs.ref   # inputs.ref: a newer part, always tested
     uses: etaaudio/ETA/.github/workflows/tested.yml@main
   linux:
     needs: tested
