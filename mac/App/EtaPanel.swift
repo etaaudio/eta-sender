@@ -720,19 +720,6 @@ struct Glass<S: InsettableShape>: ViewModifier {
     }
 }
 
-/// A small glass disc behind a play-mode symbol: a highlight and a rim, not a blur over the glyph.
-private struct IconGlass: View {
-    @Environment(\.colorScheme) private var scheme
-    var body: some View {
-        let dark = scheme == .dark
-        ZStack {
-            if #available(macOS 26, *) { Color.clear.glassEffect(.clear, in: Circle()) }
-            Circle().fill(RadialGradient(colors: [.white.opacity(dark ? 0.05 : 0.28), .white.opacity(dark ? 0.12 : 0.42)], center: .center, startRadius: 0, endRadius: 8))
-            Circle().strokeBorder(LinearGradient(colors: [.white.opacity(dark ? 0.45 : 0.85), .white.opacity(0.08), .white.opacity(dark ? 0.22 : 0.45)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8)
-        }.frame(width: 16, height: 16).allowsHitTesting(false)
-    }
-}
-
 /// The ways to play: a lens of glass over the chosen name. Click a name, or drag the lens. Every symbol stays sharp. No lens: values of the user's own.
 struct ModeSlider: View {
     let mode: PlayMode?, modes: [PlayMode], aheadWhy: String?, pick: (PlayMode) -> Void
@@ -749,7 +736,7 @@ struct ModeSlider: View {
     var four: Bool { modes.count > 3 }   // too many for symbol and name side by side
     func name(_ m: PlayMode, on: Bool) -> some View {
         (four ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 5))) {
-            Image(systemName: m.icon).symbolVariant(.fill).foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(scheme == .dark ? Color.white : Color.primary)).frame(width: 22, height: 17).background { IconGlass() }
+            Image(systemName: m.icon).symbolVariant(.fill).foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(scheme == .dark ? Color.white : Color.primary)).frame(height: 17)
             Text(m.name).font(four ? .callout : .body).fontWeight(on ? .semibold : .regular)
         }.lineLimit(1).minimumScaleFactor(0.8)
     }
