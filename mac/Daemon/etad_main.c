@@ -102,6 +102,9 @@ static void on_cli(xpc_connection_t p, xpc_object_t msg)
         if (file && !control_update(file, size, ask ? &what : NULL, &err)) err = NULL;
         if (!err && ask) xpc_dictionary_set_string(r, ETA_XPC_VERSION, what.version);
         if (err) xpc_dictionary_set_string(r, ETA_XPC_ERROR, err);
+    } else if (!strcmp(type, ETA_XPC_SWITCH)) {
+        const char *system = xpc_dictionary_get_string(msg, ETA_XPC_P_SYSTEM), *err;
+        if (control_switch(system ? system : "", &err)) xpc_dictionary_set_string(r, ETA_XPC_ERROR, err);
     } else if (!strcmp(type, ETA_XPC_PAIR_RESET)) {
         if (control_pair_reset()) xpc_dictionary_set_string(r, ETA_XPC_ERROR, "could not remove the pairing file");
     } else if (!strcmp(type, ETA_XPC_PLAY_STOP)) {

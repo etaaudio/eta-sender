@@ -140,7 +140,7 @@ static char *reply_for(char *cmd, const player_who *who)
         return o;
     }
 #ifdef ETA_SEND_UPDATES
-    if (!strncmp(cmd, "rx update ", 10) || !strncmp(cmd, "rx update-check ", 16)) {
+    if (!strncmp(cmd, "rx update ", 10) || !strncmp(cmd, "rx update-check ", 16) || !strncmp(cmd, "rx switch ", 10)) {
         char *o = malloc(512);
         if (o) updates_command(cmd, who, o, 512);
         return o;

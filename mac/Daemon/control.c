@@ -155,11 +155,14 @@ static struct {
 #define GROW_HOLD (5000 * MS)
 
 static bool no_switch;   /* `autoswitch off` (SPEC 11.5, 11.8); q */
+static update_run upd;   /* q: an update file to the receiver (SPEC 7.5) */
+static other_run osw;    /* q: the receiver starts the other system on its card */
+static bool rx_taken(void) { return update_active(&upd) || other_active(&osw); }   /* no music, and nobody else takes its place */
 
-/* The interface in use hears only the paired receiver, unless others matter: ones that may join, a group, or one listed as not answering. */
+/* The interface in use hears only the paired receiver, unless others matter: ones that may join, a group, one listed as not answering, or the other system on its card. */
 static const uint8_t *hears(void)
 {
-    if (!no_switch) return NULL;
+    if (!no_switch || other_active(&osw)) return NULL;
     for (int i = 0; i < GONE_MAX; i++) if (c.gone[i].at) return NULL;
     return ng > 1 ? NULL : c.pr.mac;
 }
@@ -649,11 +652,11 @@ int control_set_autoswitch(const char *how, const char **err)
     return r;
 }
 
-static update_run upd;   /* q: an update file to the receiver (SPEC 7.5) */
 static _Atomic bool updating;
 static char rx_system[ETA_UPD_NAME], rx_version[ETA_UPD_VER];   /* q: from its CAPS, checked; empty: it can't be updated */
 #define ETA_TAG_NO_WAY_BACK 0x32   /* in CAPS, beside SYSTEM, 1 byte: 1 = the other system on this card had its one start and didn't stay. Until eta_proto.h has it */
 static bool rx_no_way_back;   /* q: its latest CAPS said so */
+static char rx_other[ETA_UPD_NAME];   /* q: the other system it could start, by its latest CAPS; "": none */
 bool control_updating(void) { return atomic_load(&updating); }
 
 static void update_pump(uint64_t now)
@@ -669,12 +672,27 @@ static void update_pump(uint64_t now)
         fprintf(stderr, "etad: update to %s %s: %s%s%s\n", upd.u.system, upd.u.version, say[upd.st], upd.st == UPD_FAILED ? ": " : "", upd.st == UPD_FAILED ? upd.error : "");
         was = upd.st;
     }
-    atomic_store(&updating, update_active(&upd));
+    atomic_store(&updating, rx_taken());
+}
+
+static void switch_pump(uint64_t now)
+{
+    if (osw.st == OTHER_NONE) return;
+    int pin = atomic_load(&c.pinned);
+    size_t n = other_next(&osw, c.st == PROBING || c.st == OPENING || c.st == STREAMING || c.st == CLOSING, now, c.epoch, cbuf, sizeof cbuf);
+    if (n && pin >= 0) send_pinned(c.pr.mac, cbuf, n);
+    static int was;
+    if (osw.st != was) {
+        was = osw.st;
+        fprintf(stderr, "etad: switch to %s: %s%s%s\n", osw.to, other_states[osw.st], osw.error[0] ? ": " : "", osw.error);
+        if (pin >= 0 && c.pr.paired && c.st != FAULT) bpf_set_peer(&c.ifs[pin], hears());
+    }
+    atomic_store(&updating, rx_taken());
 }
 
 static bool wants_stream(void)
 {
-    if (update_active(&upd)) return false;
+    if (rx_taken()) return false;
     if (atomic_load(&smode) == SENDER_STANDBY) return false;
     /* eta play paused: close the stream, reopen on resume. Before its first format is published (the file
      * still loading into RAM) nothing opens: the device's old format would open a stream for nothing. */
@@ -1291,6 +1309,7 @@ static void on_caps(const uint8_t *b, size_t len, const eta_tlv_index *t, int if
                                                            : !eta_choose_wire(phys_of(c.sp.phys), c.sp.rate, &c.caps)));
     if (!t->v[ETA_TAG_SYSTEM] || eta_system_parse(t->v[ETA_TAG_SYSTEM], t->n[ETA_TAG_SYSTEM], rx_system, rx_version)) rx_system[0] = rx_version[0] = 0;
     rx_no_way_back = t->v[ETA_TAG_NO_WAY_BACK] && t->n[ETA_TAG_NO_WAY_BACK] == 1 && t->v[ETA_TAG_NO_WAY_BACK][0] == 1;
+    other_name(t->v[ETA_TAG_OTHER_SYSTEM], t->n[ETA_TAG_OTHER_SYSTEM], rx_other);
     update_caps(&upd, rx_system, rx_version, c.caps.n > 0, eta_get16(b + 4));
     if (restarted) send_hello();   /* a restarted receiver relearns our name and HOST_ID (revision 1.8) only from HELLO */
     if (restarted || lost || moved) {
@@ -1856,6 +1875,26 @@ static void member_packet(member *m, const uint8_t *b, int len, const eta_ctrl_h
 }
 
 static void maybe_join(int ifi, const uint8_t *b, size_t len, const uint8_t src[6], uint64_t now);
+static void pair_with(const peer_seen *d, const char *id, uint64_t now);
+
+/* A CAPS during a switch, from anyone; note_seen() has it. */
+static void switch_caps(int ifi, const uint8_t *b, size_t len, const uint8_t src[6], uint64_t now)
+{
+    eta_ctrl_hdr h;
+    eta_tlv_index t;
+    char system[ETA_UPD_NAME], version[ETA_UPD_VER], id[2 * ETA_DEVID_LEN + 1];
+    if (eta_ctrl_hdr_read(b, len, &h) || eta_tlv_index_build(b, len, &t) < 0 || !t.v[ETA_TAG_SYSTEM]) return;
+    const uint8_t *devid = caps_devid(&t);
+    if (!devid || eta_system_parse(t.v[ETA_TAG_SYSTEM], t.n[ETA_TAG_SYSTEM], system, version)) return;
+    if (!c.mode_auto && strcmp(c.ifs[ifi].name, c.mode_name)) return;   /* only on the interface the user chose */
+    bool ours = c.pr.has_id ? same_id(devid) : !memcmp(src, c.pr.mac, 6);
+    if (!other_caps(&osw, devid, ours, system, h.epoch, now)) return;
+    eta_devid_hex(devid, id);
+    const peer_seen *e = peers_find(&c.seen, id);
+    if (!e) return;
+    pair_with(e, id, now);
+    c.yielded = true;   /* not new audio: another sender that got there first keeps it (SPEC 1.7) */
+}
 
 static void on_packet(int ifi, const uint8_t *b, int len, const uint8_t src[6], uint64_t now)
 {
@@ -1863,6 +1902,7 @@ static void on_packet(int ifi, const uint8_t *b, int len, const uint8_t src[6], 
     eta_tlv_index t;
     if (len < 4 || b[0] != ETA_MAGIC0 || b[1] != ETA_MAGIC1) return;
     note_seen(ifi, b, len, src, now);   /* every interface, before the path filter */
+    if (b[3] == ETA_T_CAPS && other_active(&osw)) switch_caps(ifi, b, (size_t)len, src, now);
     if (b[3] == ETA_T_CAPS) maybe_join(ifi, b, (size_t)len, src, now);
     if (ng > 1 && !eta_ctrl_hdr_read(b, (size_t)len, &h) && eta_tlv_index_build(b, (size_t)len, &t) >= 0) {
         int k = member_of(ifi, &h, &t, src, now);   /* revision 1.9: another group member's */
@@ -1923,7 +1963,9 @@ static void on_packet(int ifi, const uint8_t *b, int len, const uint8_t src[6], 
     }
     case ETA_T_UPDATE_STATE:
         update_answer(&upd, &t, now);
+        other_answer(&osw, &t, now);
         update_pump(now);
+        switch_pump(now);
         break;
     case ETA_T_ERROR:
         on_error(&t, src, now);
@@ -1933,7 +1975,6 @@ static void on_packet(int ifi, const uint8_t *b, int len, const uint8_t src[6], 
     }
 }
 
-static void pair_with(const peer_seen *d, const char *id, uint64_t now);
 static void apply_group(char sel[][65], int k, uint64_t now);
 static int save_group(const char *list);
 
@@ -2345,7 +2386,7 @@ static void adapters_changed(uint64_t now)
     static bool gone[ETAD_MAX_IF];
     static char pending[96];
     static bool wired_new;
-    if (update_active(&upd)) shown = now + 5000 * MS;   /* the apps read in the status how it ended */
+    if (rx_taken()) shown = now + 5000 * MS;   /* the apps read in the status how it ended */
     if (now < next) return;
     next = now + 2000 * MS;
     iface_info f[ETAD_MAX_IF];
@@ -2523,16 +2564,29 @@ static void group_tick(uint64_t now, bool want, bool held, bool sound)
     if (c.sp.live && now >= grp.next_sync) group_sync(now);
 }
 
+static uint64_t next_look;
+static void switch_tick(uint64_t now)
+{
+    if (other_active(&osw) && now >= next_look) {   /* who runs that system before the restart, and who does after it? */
+        int len = hello_msg();
+        for (int i = 0; i < c.nifs; i++)
+            if (open_to(i)) bpf_send(&c.ifs[i], etad_broadcast, cbuf, (size_t)len);
+        next_look = now + 1000 * MS;
+    }
+    switch_pump(now);
+}
+
 static void tick(void)
 {
     uint64_t now = etad_now_ns();
     update_pump(now);
+    switch_tick(now);
     adapters_changed(now);
     gone_tick(now);
     bool want = wants_stream();
     /* The plug-in's IO stopped a moment ago (Chrome between videos): the receivers keep their
      * stream, silent, for hold_ns(). Closing and reopening restarts the receiver's DAC: a glitch. */
-    bool held = !want && (ng == 1 ? c.st == STREAMING : c.sp.live) && (update_active(&upd) ? now < upd.rest :   /* what plays fades out before an update */
+    bool held = !want && (ng == 1 ? c.st == STREAMING : c.sp.live) && (update_active(&upd) ? now < upd.rest : other_active(&osw) ? now < osw.rest :   /* what plays fades out before an update */
                 atomic_load(&smode) != SENDER_STANDBY && !play_active() && now - c.want_at < hold_ns());
     if (want) { c.want_at = now; listen_ring(now); }
     else if (!held) { c.last_sound = 0; c.yielded = false; }   /* IO stopped: the next start is new audio */
@@ -2554,7 +2608,7 @@ static void tick(void)
                 c.next_hello = 0;
             }
         }
-        if (now >= c.next_hello && (update_active(&upd) || (c.songs && now < ahead_until()) || !switch_receiver(now))) {   /* it restarts for its update: not gone */
+        if (now >= c.next_hello && (rx_taken() || (c.songs && now < ahead_until()) || !switch_receiver(now))) {   /* it restarts for its update: not gone */
             c.lost_rounds++;
             send_hello();
             c.next_hello = now + 1000 * MS;
@@ -2773,7 +2827,7 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
             int r;
             if (c.ifs[ifi].fd < 0) { dispatch_source_cancel(s); return; }
             while ((r = bpf_recv(&c.ifs[ifi], buf, sizeof buf, src)) > 0) on_packet(ifi, buf, r, src, etad_now_ns());
-            if (r < 0 && ((c.songs && c.st == STREAMING) || update_active(&upd))) { dead_if = c.ifs[ifi].name; dispatch_source_cancel(s); return; }
+            if (r < 0 && ((c.songs && c.st == STREAMING) || rx_taken())) { dead_if = c.ifs[ifi].name; dispatch_source_cancel(s); return; }
             if (r < 0) {   /* design: exit on interface loss; launchd restarts etad */
                 fprintf(stderr, "etad: %s: %s; exiting so launchd restarts us\n", c.ifs[ifi].name, strerror(-r));
                 exit(1);
@@ -2786,7 +2840,7 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
     set_tick(2);
     dispatch_source_set_event_handler(ticker, ^{
         tick();
-        bool busy = c.sp.live || grp.first_ok || update_active(&upd);   /* a stream or a group starting */
+        bool busy = c.sp.live || grp.first_ok || rx_taken();   /* a stream or a group starting */
         for (int i = 0; i < ng; i++) {
             enum st st = mstate(i);
             busy |= st == PROBING || st == OPENING || st == STREAMING || st == CLOSING;
@@ -3166,6 +3220,20 @@ int control_set_group(const char *list, const char **err)
 
 /* ---- path selection (docs/status-socket.md: interfaces, interface, failover) ---- */
 
+/* Why the receiver can't be updated or switched now, or NULL */
+static const char *no_receiver(void)
+{
+    if (!c.pr.paired || atomic_load(&c.pinned) < 0 || c.st == DISCOVERING || c.st == FAULT) return "No receiver is connected.";
+    return ng > 1 ? "Choose one receiver first: a group can't be updated at once." : NULL;
+}
+
+/* Before an update or a switch. Returns when the stream may close: the fade, and the receiver's buffer, play out. */
+static uint64_t music_ends(uint64_t now)
+{
+    play_stop();   /* its music would start again by itself afterwards */
+    return c.st == STREAMING ? now + 200 * MS + (c.buffer_us ? c.buffer_us : ETA_TARGET_MS * 1000) * 1000ull : 0;
+}
+
 /* SPEC 11.2: failover works within `interface auto`; a pinned interface is the only path. */
 int control_update(uint8_t *file, size_t size, eta_update *what, const char **err)
 {
@@ -3173,18 +3241,35 @@ int control_update(uint8_t *file, size_t size, eta_update *what, const char **er
     dispatch_sync(q, ^{
         uint64_t now = etad_now_ns();
         int pin = atomic_load(&c.pinned);
-        if (!c.pr.paired || pin < 0 || c.st == DISCOVERING || c.st == FAULT) e = "No receiver is connected.";
-        else if (ng > 1) e = "Choose one receiver first: a group can't be updated at once.";
+        e = other_active(&osw) ? OTHER_BUSY : no_receiver();
         if (!e && what) e = update_check(file, size, rx_system, rx_version, what);
         if (e || what) { free(file); return; }
         uint32_t room = c.caps_max_packet < c.ifs[pin].mtu ? c.caps_max_packet : c.ifs[pin].mtu;
         if (is_udp(c.pr.mac)) room -= 48;   /* IPv6 and UDP headers */
         e = update_start(&upd, file, size, rx_system, rx_version, c.caps.n > 0, c.peer_epoch, room, now);
         if (e) return;
-        play_stop();   /* its music would start again by itself after the update */
-        if (c.st == STREAMING) upd.rest = now + 200 * MS + (c.buffer_us ? c.buffer_us : ETA_TARGET_MS * 1000) * 1000ull;   /* held: the fade, and the receiver's buffer, play out */
+        osw.st = OTHER_NONE;   /* how the last one ended is old news */
+        upd.rest = music_ends(now);
         update_pump(now);
         atomic_store(&updating, true);
+    });
+    *err = e;
+    return e ? -1 : 0;
+}
+
+/* `rx switch <system>`: the receiver starts the other system on its card */
+int control_switch(const char *system, const char **err)
+{
+    __block const char *e = NULL;
+    dispatch_sync(q, ^{
+        uint64_t now = etad_now_ns();
+        e = update_active(&upd) ? "An update is already running." : no_receiver();
+        if (!e) e = other_start(&osw, system, rx_other, c.peer_epoch, now);
+        if (e) return;
+        upd.st = UPD_NONE;   /* how the last one ended is old news */
+        osw.rest = music_ends(now);
+        next_look = now;
+        switch_tick(now);
     });
     *err = e;
     return e ? -1 : 0;
@@ -3657,6 +3742,9 @@ char *control_status_json(void)
         if (upd.st == UPD_FAILED && json_str(ue, sizeof ue, upd.error, false) < 0) strcpy(ue, "\"failed\"");
         if (upd.st) snprintf(up, sizeof up, "{\"state\":\"%s\",\"system\":\"%s\",\"version\":\"%s\",\"percent\":%d,\"error\":%s}",
                              upn[upd.st], upd.u.system, upd.u.version, update_percent(&upd), ue);
+        char sw[300] = "null", se[200] = "null";
+        if (osw.st == OTHER_FAILED && json_str(se, sizeof se, osw.error, true) < 0) strcpy(se, "\"failed\"");
+        if (osw.st) snprintf(sw, sizeof sw, "{\"state\":\"%s\",\"system\":\"%s\",\"error\":%s}", other_states[osw.st], osw.to, se);
         const char *why = songs_not();
         char *grs = group_json(etad_now_ns());
         if (!grs) { free(o); return; }
@@ -3665,7 +3753,7 @@ char *control_status_json(void)
             "\"device_format\":\"%s\",\"rate\":%u,\"sender_mode\":\"%s\",\"auto_switch\":%s,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,"
             "\"wire_format\":\"%s\",\"max_packet\":%u,\"packets_per_cycle\":%u,\"generation\":%u,"
             "\"ppm\":%.2f,\"level_ms\":%.2f,\"buffer_ms\":%g,\"buffer_min_ms\":%g,\"usb_block_ms\":%g,\"usb_block_auto\":%s,\"usb_block_max_ms\":%g,\"cycle_us\":%u,\"cycle_setting_us\":%u,\"ahead\":%s,\"ahead_can\":%s,\"ahead_why\":%s%s%s,\"stored_s\":%.1f,\"gaps\":%llu,\"late_cycles\":%llu,\"underruns\":%llu,\"packets\":%llu,"
-            "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx_waiting\":%s,\"rx_system\":\"%s\",\"rx_version\":\"%s\",\"rx_no_way_back\":%s,\"update\":%s,\"group\":%s,\"rx\":",
+            "\"overwrites\":%llu,\"late_io\":%llu,\"dropped\":%llu,\"player\":%s,\"rx_outputs\":%s,\"rx_waiting\":%s,\"rx_system\":\"%s\",\"rx_version\":\"%s\",\"rx_no_way_back\":%s,\"update\":%s,\"rx_other\":\"%s\",\"switch\":%s,\"group\":%s,\"rx\":",
             stname[sm ? sm->st : c.st], sm && sm->ifi >= 0 ? c.ifs[sm->ifi].name : pin >= 0 ? c.ifs[pin].name : "", c.mode_auto ? "auto" : c.mode_name, le, sf, nt, c.pr.paired ? "true" : "false", pmac[0], pmac[1], pmac[2], pmac[3],
             pmac[4], pmac[5], pid, mine, c.failover ? "true" : "false", dsd_names[c.dsd_mode], dither_names[c.dither], c.feed[0] ? c.feed : "off", eta_dec_queue ? "true" : "false", paths, b, a, phys_name(phys), rate, sender_modes[atomic_load(&smode)], no_switch ? "false" : "true",
             plugin_io_running() ? "true" : "false", play_active() ? "true" : "false",
@@ -3676,7 +3764,7 @@ char *control_status_json(void)
             c.ahead ? "true" : "false", why ? "false" : "true", why ? "\"" : "", why ? why : "null", why ? "\"" : "", c.songs ? ahead_stored_s(etad_now_ns()) : 0, (unsigned long long)atomic_load(&W.gaps),
             (unsigned long long)atomic_load(&W.late_cycles), (unsigned long long)atomic_load(&W.underruns),
             (unsigned long long)atomic_load(&W.packets), (unsigned long long)atomic_load(&s->overwrites),
-            (unsigned long long)atomic_load(&s->late_io), (unsigned long long)c.dropped, player, rxo, rxw, rx_system, rx_version, rx_no_way_back ? "true" : "false", up, grs);
+            (unsigned long long)atomic_load(&s->late_io), (unsigned long long)c.dropped, player, rxo, rxw, rx_system, rx_version, rx_no_way_back ? "true" : "false", up, rx_other, sw, grs);
         free(grs);
         if (n < 0 || (size_t)n >= cap) { free(o); return; }
         if (sm)
