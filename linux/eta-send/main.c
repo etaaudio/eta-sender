@@ -271,9 +271,12 @@ static update_run upd;   /* an update file on its way to the receiver (SPEC 7.5)
 static char rx_system[ETA_UPD_NAME], rx_version[ETA_UPD_VER];   /* from its CAPS, checked; empty: it can't be updated */
 #define ETA_TAG_NO_WAY_BACK 0x32   /* in CAPS, beside SYSTEM, 1 byte: 1 = the other system on this card had its one start and didn't stay. Until eta_proto.h has it */
 static bool rx_no_way_back;                                    /* its latest CAPS said so */
-static bool updating(void) { return update_active(&upd); }
+static char rx_other[ETA_UPD_NAME];                            /* they name another system on its card, "ode-os": `rx switch` can start it */
+static bool updating(void) { return update_active(&upd); }     /* or it is asked for that other system */
+static bool switching(void) { return switch_active(&upd); }
 #else
 static bool updating(void) { return false; }
+static bool switching(void) { return false; }
 #endif
 
 static volatile sig_atomic_t stop;
@@ -1119,6 +1122,7 @@ static void on_caps(member *m, const tlvs *t, const net_addr *src, uint16_t epoc
     if (m == &g[0]) {
         if (!has(t, ETA_TAG_SYSTEM, 0) || eta_system_parse(t->v[ETA_TAG_SYSTEM], t->n[ETA_TAG_SYSTEM], rx_system, rx_version)) rx_system[0] = rx_version[0] = 0;
         rx_no_way_back = has(t, ETA_TAG_NO_WAY_BACK, 1) && t->v[ETA_TAG_NO_WAY_BACK][0] == 1;
+        switch_offer(t->v[ETA_TAG_OTHER_SYSTEM], t->n[ETA_TAG_OTHER_SYSTEM], rx_other);
         update_caps(&upd, rx_system, rx_version, m->caps.n > 0, epoch);
     }
 #endif
@@ -1516,15 +1520,15 @@ static member *maybe_join(const tlvs *t, const net_addr *src, uint64_t now)
 /* SPEC 11.6: once a second, who answers? A member that doesn't while another does is switched off; the others play on. */
 static void gone_tick(uint64_t now)
 {
-    if (cfg.receivers) return;   /* the command line's choice */
-    bool ask = gone_any(s.gone, now);
+    if (cfg.receivers && !switching()) return;   /* the command line's choice */
+    bool ask = gone_any(s.gone, now) || switching();   /* the other system is another receiver */
 #if HAVE_DRV
     ask |= s.streaming && joins();   /* is there another (SPEC 11.8)? */
 #endif
     if (ask && now >= s.next_ask) {   /* is one back? */
         net_addr all = net_tx_broadcast(&s.net);
         send_hello(&all);
-        s.next_ask = now + GONE_ASK;
+        s.next_ask = now + (switching() ? 1000 * MS : GONE_ASK);
     }
     if (now < s.next_gone) return;
     s.next_gone = now + 1000 * MS;
@@ -1548,6 +1552,29 @@ static void gone_tick(uint64_t now)
     save_group();
 }
 
+/* Play to s.seen[k] from now on, in place of every member. */
+static void play_to(int k, uint64_t now)
+{
+    member *m = &g[0];
+#if HAVE_DRV
+    songs_end(SONGS_LAST);
+#endif
+    try_anew(&s.trial, true, &cfg.cycle_us);
+    if (s.on_wifi == 1) s.on_wifi = -1;
+    ng = 1;
+    memset(m, 0, sizeof *m);
+    m->paired = m->have_peer_id = true;
+    m->yielded = true;   /* not new audio: another sender that got there first keeps it (SPEC 1.7) */
+    m->peer = s.seen[k].addr;
+    memcpy(m->peer_id, s.seen[k].devid, ETA_DEVID_LEN);
+    m->st = DISCOVERING;   /* HELLO at once; only its CAPS makes it READY (a STATUS has no name or formats) */
+    s.next_hello = now;
+    if (s.chosen) snprintf(m->sel, sizeof m->sel, "%.64s", s.seen[k].id);
+    if (s.chosen && !cfg.receivers) save_group();   /* else a restart goes back to the old one */
+    s.seen[k].at = 0;   /* a member from here on */
+    s.lost_rounds = 0, s.lost_at = 0;
+}
+
 /* SPEC 11.5: our one receiver doesn't answer; does another take its place? Asked at every HELLO. */
 static bool switch_receiver(uint64_t now)
 {
@@ -1569,28 +1596,12 @@ static bool switch_receiver(uint64_t now)
     }
     int k = ng == 1 && m->paired && !m->have_peer_id ? -1 : switch_pick(o, n, s.lost_at, now);
     if (k < 0) return false;
-    const char *id = s.seen[who_[k]].id, *name = s.seen[who_[k]].name;
+    const char *name = s.seen[who_[k]].name;
     fprintf(stderr, "eta-send: %s is gone; switched to %s\n", m->rx_name[0] ? m->rx_name : m->sel, name);
     snprintf(s.switched_from, sizeof s.switched_from, "%s", m->rx_name[0] ? m->rx_name : "another receiver");
     s.switched_at = now;
     for (int i = 0; i < ng; i++) list_gone(&g[i], now);
-#if HAVE_DRV
-    songs_end(SONGS_LAST);
-#endif
-    try_anew(&s.trial, true, &cfg.cycle_us);
-    if (s.on_wifi == 1) s.on_wifi = -1;
-    ng = 1;
-    memset(m, 0, sizeof *m);
-    m->paired = m->have_peer_id = true;
-    m->yielded = true;   /* not new audio: another sender that got there first keeps it (SPEC 1.7) */
-    m->peer = s.seen[who_[k]].addr;
-    memcpy(m->peer_id, s.seen[who_[k]].devid, ETA_DEVID_LEN);
-    m->st = DISCOVERING;   /* HELLO at once; only its CAPS makes it READY (a STATUS has no name or formats) */
-    s.next_hello = now;
-    if (s.chosen) snprintf(m->sel, sizeof m->sel, "%.64s", id);
-    if (s.chosen) save_group();   /* else a restart goes back to the old one */
-    s.seen[who_[k]].at = 0;   /* a member from here on */
-    s.lost_rounds = 0, s.lost_at = 0;
+    play_to(who_[k], now);
     return true;
 }
 
@@ -1615,11 +1626,27 @@ static void update_pump(uint64_t now)
     size_t n = update_next(&upd, now, s.epoch, cbuf, sizeof cbuf);
     if (n) net_tx_send(&s.net, &g[0].peer, cbuf, n);   /* while the receiver restarts its cable may be dead: it is sent again */
     static int was;
-    if (upd.st != was) {
+    if (upd.st == was) return;
+    was = upd.st;
+    if (upd.to[0]) {
+        fprintf(stderr, "eta-send: switch to %s: %s\n", upd.to, upd.st == UPD_BEGIN ? "asking the receiver" : upd.st == UPD_RESTARTING ? "the receiver restarts" : upd.st == UPD_DONE ? "done" : upd.error);
+    } else {
         static const char *const what[] = { "", "asking the receiver", "sending", "the receiver writes its card", "waiting for the new version", "keeping the new version", "done", "failed" };
         fprintf(stderr, "eta-send: update to %s %s: %s%s%s\n", upd.u.system, upd.u.version, what[upd.st], upd.st == UPD_FAILED ? ": " : "", upd.st == UPD_FAILED ? upd.error : "");
-        was = upd.st;
     }
+}
+
+/* A CAPS while the receiver is asked for its other system, or restarts into it: that is another receiver to us. */
+static void switch_follow(const tlvs *t, const net_addr *src, uint16_t epoch, uint64_t now)
+{
+    const uint8_t *id = t->v[ETA_TAG_DEVICE_ID];
+    char sys[ETA_UPD_NAME], ver[ETA_UPD_VER];
+    bool ours = g[0].have_peer_id ? !memcmp(id, g[0].peer_id, ETA_DEVID_LEN) : net_addr_same(src, &g[0].peer);
+    if (!has(t, ETA_TAG_NAME, 0) || !has(t, ETA_TAG_SYSTEM, 0) || eta_system_parse(t->v[ETA_TAG_SYSTEM], t->n[ETA_TAG_SYSTEM], sys, ver)) return;
+    if (!switch_caps(&upd, id, ours, sys, epoch, now)) return;
+    note_seen(t, src, now);
+    for (int k = 0; k < s.nseen; k++)
+        if (s.seen[k].has_id && !memcmp(s.seen[k].devid, id, ETA_DEVID_LEN)) { play_to(k, now); return; }
 }
 
 /* Every tick: one that was asked for over the status socket starts, or goes on. */
@@ -1629,13 +1656,15 @@ static void update_tick(uint64_t now)
         member *m = &g[0];
         player_who me = { 0 };
         char o[256];
-        if (ng > 1 || !m->paired || m->st == DISCOVERING || m->st == FAULT) {   /* since it was asked for */
+        bool gone = ng > 1 || !m->paired || m->st == DISCOVERING || m->st == FAULT;
+        if (gone || (upd.to[0] && strcmp(upd.to, rx_other))) {   /* since it was asked for */
             upd.st = UPD_FAILED;
-            snprintf(upd.error, sizeof upd.error, "The receiver stopped answering. Nothing was changed.");
+            snprintf(upd.error, sizeof upd.error, "%s", gone ? "The receiver stopped answering. Nothing was changed." : "The receiver doesn't have that system on its card.");
             free(upd.file);
             upd.file = NULL;
         } else {
             upd.epoch = m->peer_epoch;
+            if (upd.to[0]) s.next_ask = now;   /* who runs that system already? */
             player_command("play stop", &me, o, sizeof o);   /* its music would start again by itself after the update */
             if (s.streaming || m->st == OPENING || m->st == CLOSING) upd.rest = now + 500 * MS;   /* it lets go of the DAC first */
             stop_group(now, true);
@@ -1655,6 +1684,7 @@ static void update_tell(void)
     if (r.room < ETA_MIN_PACKET) r.room = ETA_MIN_PACKET;
     strcpy(r.system, rx_system);
     strcpy(r.version, rx_version);
+    strcpy(r.other, rx_other);
     updates_receiver(&r, updating());
 }
 #endif
@@ -1667,6 +1697,9 @@ static void on_packet(const uint8_t *b, int len, const net_addr *src, uint64_t n
     if (eta_ctrl_hdr_read(b, (size_t)len, &h) || parse(b, (size_t)len, &t) < 0) { s.dropped++; return; }
     /* SPEC 11.1: recognise each receiver by DEVICE_ID when it sent one, else by address */
     bool caps_id = h.type == ETA_T_CAPS && has(&t, ETA_TAG_DEVICE_ID, ETA_DEVID_LEN);
+#ifdef ETA_SEND_UPDATES
+    if (caps_id && switching()) switch_follow(&t, src, h.epoch, now);
+#endif
     member *m = NULL;
     for (int i = 0; i < ng && !m; i++)
         if (g[i].paired && caps_id && g[i].have_peer_id && !memcmp(t.v[ETA_TAG_DEVICE_ID], g[i].peer_id, ETA_DEVID_LEN)) m = &g[i];
@@ -1843,9 +1876,13 @@ static void publish_status(uint64_t now)
 #ifdef ETA_SEND_UPDATES   /* SPEC 7.5 */
     static const char *const upn[] = { "", "asking", "sending", "writing", "restarting", "keeping", "done", "failed" };
     n += snprintf(st + n, sizeof st - (size_t)n, "\"rx_system\":\"%s\",\"rx_version\":\"%s\",\"rx_no_way_back\":%s,", rx_system, rx_version, rx_no_way_back ? "true" : "false");
-    if (upd.st) n += snprintf(st + n, sizeof st - (size_t)n, "\"update\":{\"state\":\"%s\",\"system\":\"%s\",\"version\":\"%s\",\"percent\":%d,\"error\":%s},",
+    if (upd.st && !upd.to[0]) n += snprintf(st + n, sizeof st - (size_t)n, "\"update\":{\"state\":\"%s\",\"system\":\"%s\",\"version\":\"%s\",\"percent\":%d,\"error\":%s},",
                               upn[upd.st], upd.u.system, upd.u.version, update_percent(&upd), upd.st == UPD_FAILED ? jstr(upd.error, d, sizeof d) : "null");
     else n += snprintf(st + n, sizeof st - (size_t)n, "\"update\":null,");
+    n += snprintf(st + n, sizeof st - (size_t)n, "\"rx_other\":\"%s\",", rx_other);
+    if (upd.st && upd.to[0]) n += snprintf(st + n, sizeof st - (size_t)n, "\"switch\":{\"state\":\"%s\",\"system\":\"%s\",\"error\":%s},",
+                                           upn[upd.st], upd.to, upd.st == UPD_FAILED ? jstr(upd.error, d, sizeof d) : "null");
+    else n += snprintf(st + n, sizeof st - (size_t)n, "\"switch\":null,");
     update_tell();
 #endif
     static char rx_said[sizeof m->last_error];

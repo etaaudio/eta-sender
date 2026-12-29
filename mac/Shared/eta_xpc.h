@@ -27,6 +27,8 @@
 #define ETA_XPC_UPDATE         "update"       /* "fd": an update file for the receiver; reply: empty once it starts. Then watch "update" in status */
 #define ETA_XPC_P_ASK          "ask"          /* bool, update: start nothing; reply: "version", what the file would install, or the error */
 #define ETA_XPC_VERSION        "version"
+#define ETA_XPC_SWITCH         "switch"       /* "system": the receiver starts this other system on its card, "rx_other" in status; reply: empty once it is asked. Then watch "switch" in status */
+#define ETA_XPC_P_SYSTEM       "system"
 
 /* play_start keys */
 #define ETA_XPC_P_SOURCE       "source"       /* "testsignal" or "file" */

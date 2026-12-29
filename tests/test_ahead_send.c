@@ -13,7 +13,7 @@
 
 #define RATE 44100u
 static uint64_t T = 1000000000000ull;
-static const uint8_t RX[6] = { 2, 0, 0, 0, 0, 9 };
+static const uint8_t RX[6] = { 2, 0, 0, 0, 0, 9 }, RX2[6] = { 2, 0, 0, 0, 0, 7 };   /* RX2: another computer that runs ODE */
 static char dir[] = "/tmp/eta-ahead-XXXXXX";
 
 /* ---- the receiver ---- */
@@ -35,10 +35,17 @@ static struct {
     uint64_t wrote;
     const char *there, *too;   /* the interface it is on; another one it is on as well */
     int nwb;   /* CAPS NO_WAY_BACK (0x32) */
-} R = { .on = true, .link = true, .epoch = 9, .store = 1ull << 30, .ver = "1.2.4", .there = "eth0" };
+    const char *name, *sys, *other;   /* other: CAPS OTHER_SYSTEM (0x33) */
+    uint8_t id;
+    enum { STARTS, STAYS, WRITTEN_LOST, SILENT } how;   /* asked to start it: does; comes back itself; the same, and "restarts" is lost; no answer */
+    uint64_t off_at;
+    int refuse, asks, busy;
+    bool rx2;
+} R = { .on = true, .link = true, .epoch = 9, .store = 1ull << 30, .ver = "1.2.4", .there = "eth0", .name = "Shelf", .sys = "beta-os", .id = 0xb1 };
 static int loss;
 static bool mute;   /* no OPEN is answered */
-static struct { uint8_t b[2000]; int n, via; uint64_t at; } net[256];
+static struct { uint8_t b[2000]; int n, via; uint64_t at; const uint8_t *from; } net[256];
+static const uint8_t *from = RX;
 static int nnet, via;   /* via: the socket it heard last, which it answers */
 enum { LEN = 60000, RING = 60 * 48000 };
 static uint8_t file[ETA_UPD_HDR + LEN], got[LEN];
@@ -52,13 +59,14 @@ static void out(uint8_t *b)
     memcpy(net[nnet].b, b, (size_t)n);
     net[nnet].n = n;
     net[nnet].via = via;
+    net[nnet].from = from;
     net[nnet++].at = T + MS;
 }
 static void tell(bool caps)
 {
     uint8_t b[1500], v = ETA_VERSION, id[ETA_DEVID_LEN], f[10] = { ETA_FMT_S16_LE }, x[24] = { 0 }, st = R.streaming ? ETA_ST_STREAMING : ETA_ST_IDLE, run = R.running;
     char sys[64];
-    memset(id, 0xb1, sizeof id);
+    memset(id, R.id, sizeof id);
     eta_put32(f + 1, RATE);
     f[5] = ETA_FMT_S16_LE;
     eta_put32(f + 6, 48000);
@@ -67,8 +75,9 @@ static void tell(bool caps)
     TLV(ETA_TAG_STATE, &st, 1);
     if (caps) {
         eta_put16(x, 1500);
-        TLV(ETA_TAG_VERSIONS, &v, 1); TLV(ETA_TAG_NAME, "Shelf", 5); TLV(ETA_TAG_FORMATS, f, 10); TLV(ETA_TAG_MAX_PACKET, x, 2); TLV(ETA_TAG_DEVICE_ID, id, sizeof id);
-        TLV(ETA_TAG_SYSTEM, sys, (uint8_t)snprintf(sys, sizeof sys, "beta-os %s", R.ver));
+        TLV(ETA_TAG_VERSIONS, &v, 1); TLV(ETA_TAG_NAME, R.name, (uint8_t)strlen(R.name)); TLV(ETA_TAG_FORMATS, f, 10); TLV(ETA_TAG_MAX_PACKET, x, 2); TLV(ETA_TAG_DEVICE_ID, id, sizeof id);
+        TLV(ETA_TAG_SYSTEM, sys, (uint8_t)snprintf(sys, sizeof sys, "%s %s", R.sys, R.ver));
+        if (R.other) TLV(0x33, R.other, (uint8_t)strlen(R.other));
         if (R.nwb) { uint8_t w = 1; TLV(0x32, &w, 1); }
         eta_put64(x, R.store);
         if (R.store) TLV(ETA_TAG_AHEAD_BYTES, x, 8);
@@ -131,6 +140,20 @@ static void take_update(const uint8_t *b, size_t len, const eta_tlv_index *x)
         assert(!strcmp(R.ver, "1.3.0"));
         R.kept = true;
         update_state(ETA_UPD_KEPT, 0);
+        break;
+    case 5:   /* start the other system */
+        R.asks++;
+        assert(R.other && x->n[0x33] == strlen(R.other) && !memcmp(x->v[0x33], R.other, x->n[0x33]));   /* never one that wasn't offered */
+        if (R.streaming) { R.busy++; update_state(ETA_UPD_REFUSED, ETA_UPD_EBUSY); break; }
+        if (R.how == SILENT) break;
+        if (R.refuse) { update_state(ETA_UPD_REFUSED, R.refuse); break; }
+        R.begun = true;
+        if (!R.wrote) R.wrote = T + 2000 * MS;
+        if (T < R.wrote) { update_state(ETA_UPD_WRITING, 0); break; }
+        if (R.how != WRITTEN_LOST) update_state(ETA_UPD_WRITTEN, 0);
+        if (R.back) break;
+        R.back = T + 20000 * MS;
+        R.off_at = T + (R.how == WRITTEN_LOST ? 0 : 3000 * MS);
     }
 }
 static void arrives(const uint8_t *b, size_t len)
@@ -150,7 +173,15 @@ static void arrives(const uint8_t *b, size_t len)
     }
     if (eta_ctrl_hdr_read(b, len, &h) || eta_tlv_index_build(b, len, &x) < 0) return;
     switch (h.type) {
-    case ETA_T_HELLO: tell(true); break;
+    case ETA_T_HELLO:
+        tell(true);
+        if (R.rx2) {
+            const char *n = R.name, *y = R.sys, *t = R.other; uint8_t i = R.id; uint16_t e = R.epoch; bool st = R.streaming;
+            from = RX2; R.name = "Kitchen"; R.sys = "ode-os"; R.other = NULL; R.id = 0xe7; R.epoch = 77; R.streaming = false;
+            tell(true);
+            from = RX; R.name = n; R.sys = y; R.other = t; R.id = i; R.epoch = e; R.streaming = st;
+        }
+        break;
     case ETA_T_CLOSE:
         if (R.streaming && eta_get16(x.v[ETA_TAG_GENERATION]) == R.gen) { R.streaming = R.running = false; R.closed_known = true; }
         tell(false);
@@ -189,6 +220,13 @@ static void arrives(const uint8_t *b, size_t len)
 }
 static void receiver(void)
 {
+    if (R.off_at && T >= R.off_at) {
+        R.off_at = R.wrote = 0;
+        R.on = false;
+        R.epoch += 7;
+        R.other = NULL;
+        if (R.how == STARTS || R.how == WRITTEN_LOST) { R.sys = "ode-os"; R.ver[0] = '2'; R.name = "ODE"; R.id = 0xd0; }   /* the same card and address */
+    }
     if (!R.on && R.back && T >= R.back) { R.on = true; R.back = 0; R.begun = false; R.status = T; tell(false); }
     if (!R.on) return;
     if (R.streaming) {
@@ -225,7 +263,7 @@ int net_raw_open(net_tx *n, const char *i)
 }
 static const char *if_of(const net_tx *n) { return n->fd == 102 ? "wlan0" : n->fd == 101 ? "eth1" : "eth0"; }
 static bool at_it(const net_tx *n) { return !strcmp(if_of(n), R.there) || (R.too && !strcmp(if_of(n), R.too)); }
-int net_raw_send(net_tx *n, const uint8_t d[6], const void *b, size_t len) { (void)d; if (at_it(n)) { via = n->fd; arrives(b, len); } return 0; }
+int net_raw_send(net_tx *n, const uint8_t d[6], const void *b, size_t len) { if (!memcmp(d, RX2, 6)) { assert(((const uint8_t *)b)[3] == ETA_T_HELLO); return 0; } if (at_it(n)) { via = n->fd; arrives(b, len); } return 0; }
 int net_raw_recv(net_tx *n, uint8_t *b, size_t c, uint8_t m[6])
 {
     if (!strcmp(if_of(n), pulled)) return -ENETDOWN;
@@ -235,7 +273,7 @@ int net_raw_recv(net_tx *n, uint8_t *b, size_t c, uint8_t m[6])
         int len = net[i].n;
         assert((size_t)len <= c);
         memcpy(b, net[i].b, (size_t)len);
-        memcpy(m, RX, 6);
+        memcpy(m, net[i].from, 6);
         memmove(&net[i], &net[i + 1], (size_t)(--nnet - i) * sizeof net[0]);
         return len;
     }
@@ -375,6 +413,15 @@ static uint8_t *update_file(void)
     uint8_t *f = malloc(sizeof file);
     memcpy(f, file, sizeof file);
     return f;
+}
+static const char *ask_switch(const char *to)
+{
+    static char o[300];
+    char c[80];
+    player_who w = { 0 };
+    snprintf(c, sizeof c, "rx switch %s", to);
+    updates_command(c, &w, o, sizeof o);
+    return o;
 }
 static void ask_update(void)
 {
@@ -591,6 +638,57 @@ int main(void)
     must(says("\"state\":\"failed\"") && says("went back to the old one") && !updates_running(), "one that doesn't work is reported");
     play(0, -1); run(2); must(R.streaming, "and music plays again");
     cmd("play stop"); run(1);
+
+    puts("switch to ODE");
+#define SW(state) "\"switch\":{\"state\":\"" state "\",\"system\":\"ode-os\",\"error\":"
+    must(says("\"rx_other\":\"\",\"switch\":null,"), "a receiver without another system says so");
+    must(strstr(ask_switch("ode-os"), "doesn't have that system"), "and isn't asked for one");
+    run(1); assert(!R.asks);
+    static const char *const bad[] = { "", "ODE-OS", "ode os", "ode_os", "ode-os\"", "a23456789-123456" };
+    for (int i = 0; i < 6; i++) { R.other = bad[i]; tell(true); run(1); assert(says("\"rx_other\":\"\"") && strstr(ask_switch(bad[i]), "\"ok\":false")); }
+    run(1); must(!R.asks, "a name that is none: the same");
+    R.other = "a23456789-12345"; tell(true); run(1); must(says("\"rx_other\":\"a23456789-12345\""), "15 characters are one");
+    R.other = "ode-os"; tell(true); run(1);
+    must(says("\"rx_other\":\"ode-os\",\"switch\":null,"), "ODE is on the card: the status says so");
+    must(strstr(ask_switch("lyte-os"), "doesn't have that system") && strstr(ask_switch(""), "\"ok\":false"), "another name is refused");
+    R.other = NULL; tell(true); run(.004); ask_switch("ode-os"); run(1);
+    must(!R.asks && (says("\"switch\":null") || says(SW("failed"))), "it is taken back at that moment: not asked");
+    static const struct { int why; const char *says; } no[] = { { 4, "isn't on the receiver's card any more" }, { 9, "Try again in 3 minutes" }, { 12, "Switch its power off and on" } };
+    for (int i = 0; i < 3; i++) {
+        R.other = "ode-os"; tell(true); run(1); R.refuse = no[i].why; R.asks = 0;
+        assert(strstr(ask_switch("ode-os"), "\"ok\":true")); run(1);
+        must(R.asks == 1 && says(SW("failed") "\"") && says(no[i].says) && says("\"update\":null") && !updates_running(), no[i].says);
+    }
+    R.refuse = 10; R.asks = 0; ask_switch("ode-os"); run(10);
+    must(says(SW("asking") "null}") && R.asks >= 8 && R.asks <= 11, "busy: it is asked again every second");
+    must(strstr(ask_switch("ode-os"), "already running"), "a second switch meanwhile is refused");
+    run(7); must(says(SW("failed")) && says("The receiver is busy") && R.asks <= 17, "and given up after 15 s");
+    R.refuse = 0; R.how = SILENT; R.asks = 0; ask_switch("ode-os"); run(9);
+    must(says(SW("asking")) && R.asks >= 40, "no answer: it is repeated");
+    run(2); must(says(SW("failed")) && says("doesn't answer"), "and given up after 10 s");
+
+    R.how = STAYS; play(0, -1); run(2); assert(R.streaming); R.busy = 0;
+    assert(strstr(ask_switch("ode-os"), "\"ok\":true")); run(1.5);
+    must(!R.streaming && !R.busy && says(SW("asking")) && says("\"player\":null"), "while music plays: it stops first");
+    run(5); must(says(SW("restarting")), "the receiver restarts");
+    run(30); must(says(SW("failed")) && says("ODE didn't start. βETA OS is running again.") && says("\"rx_system\":\"beta-os\""), "βETA OS comes back: reported");
+    play(0, -1); run(2); must(R.streaming, "and music plays again"); cmd("play stop"); run(1);
+
+    for (int l = 0; l < 2; l++) {
+        R.how = l ? WRITTEN_LOST : STARTS; R.rx2 = true; R.other = "ode-os"; tell(true); run(1);
+        ask_switch("ode-os"); run(8);
+        must(says(SW("restarting")) || l, "another ODE has been on all along...");
+        run(9); must(says(SW("restarting")) && !says("Kitchen"), l ? "the answer that it restarts is lost: it waits all the same" : "...and isn't taken for this one");
+        run(10); must(says(SW("done") "null}") && says("\"receiver\":\"ODE\"") && says("\"rx_system\":\"ode-os\"") && says("\"rx_other\":\"\"") && !updates_running(), "ODE answers, as another receiver: done, and it is the one now");
+        play(0, -1); run(3); must(R.streaming && nplayed, "music plays to it"); cmd("play stop"); run(1);
+        R.rx2 = false; R.sys = "beta-os"; strcpy(R.ver, "1.2.4"); R.name = "Shelf"; R.id = 0xb1; R.epoch++; R.streaming = R.closed_known = false; run(10);   /* and back, on ODE's own page */
+        must(answers(&g[0]) && says("\"receiver\":\"Shelf\""), "back to βETA OS");
+    }
+    R.how = STARTS; R.other = "ode-os"; tell(true); run(1); ask_switch("ode-os"); run(4); assert(says(SW("restarting"))); R.back = ~0ull;
+    run(290); must(says(SW("restarting")), "nothing answers: it waits");
+    run(15); must(says(SW("failed")) && says("the old system comes back"), "for 5 minutes");
+    R.back = T; R.sys = "beta-os"; strcpy(R.ver, "1.2.4"); R.name = "Shelf"; R.id = 0xb1; run(10); assert(answers(&g[0]));
+    s.switched_from[0] = 0;
 
     puts("a slow drive");   /* file 1 is 7 MB, file 0 is 1 MB */
     slow = true;

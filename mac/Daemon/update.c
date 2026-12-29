@@ -76,10 +76,113 @@ const char *update_start(update_run *r, uint8_t *file, size_t size, const char *
     return NULL;
 }
 
+/* ---- the other system on the receiver's card ---- */
+
+bool switch_active(const update_run *r) { return r->to[0] && update_active(r); }
+
+static const char *sysname(const char *s) { return !strcmp(s, "ode-os") ? "ODE" : !strcmp(s, "beta-os") ? "βETA OS" : s; }
+
+void switch_offer(const uint8_t *v, size_t len, char out[ETA_UPD_NAME])
+{
+    memset(out, 0, ETA_UPD_NAME);
+    if (!v || len >= ETA_UPD_NAME) return;
+    for (size_t i = 0; i < len; i++) if (!((v[i] >= 'a' && v[i] <= 'z') || (v[i] >= '0' && v[i] <= '9') || v[i] == '-')) return;
+    memcpy(out, v, len);
+}
+
+const char *switch_start(update_run *r, const char *to, const char *offered, uint16_t epoch, uint64_t now)
+{
+    if (update_active(r)) return "An update is already running.";
+    if (!offered[0] || strcmp(to, offered)) return "The receiver doesn't have that system on its card.";
+    free(r->file);
+    memset(r, 0, sizeof *r);
+    strcpy(r->to, offered);
+    r->epoch = epoch;
+    r->st = UPD_BEGIN;
+    r->began = r->heard = now;
+    return NULL;
+}
+
+static size_t switch_next(update_run *r, uint64_t now, uint16_t epoch, uint8_t *b, size_t cap)
+{
+    char e[sizeof r->error];
+    if (r->st == UPD_BEGIN && now - r->heard > 10 * S) {
+        if (!r->written) { fail(r, "The receiver doesn't answer. Check its power and the network, then try again."); return 0; }
+        r->st = UPD_RESTARTING;   /* the last answer got lost: see what comes back */
+        r->written = now;
+    }
+    if (now - (r->st == UPD_BEGIN ? r->began : r->written) > 300 * S) {
+        snprintf(e, sizeof e, "%s doesn't answer. Switch the receiver's power off and on: the old system comes back.", sysname(r->to));
+        fail(r, e);
+        return 0;
+    }
+    if (r->st == UPD_RESTARTING || now < r->rest || (r->waiting && now - r->sent < S / 5)) return 0;
+    static const uint8_t step = ETA_UPD_SWITCH;
+    eta_ctrl_begin(b, cap, ETA_T_UPDATE, epoch);
+    eta_ctrl_add_tlv(b, cap, ETA_TAG_UPDATE_STEP, &step, 1);
+    eta_ctrl_add_tlv(b, cap, ETA_TAG_OTHER_SYSTEM, r->to, (uint8_t)strlen(r->to));
+    r->waiting = true;
+    r->sent = now;
+    return (size_t)eta_ctrl_finish(b);
+}
+
+static void switch_answer(update_run *r, int state, int why, uint64_t now)
+{
+    r->heard = now;
+    if (r->st != UPD_BEGIN) return;
+    if (state == ETA_UPD_WRITING) {   /* it gets ready */
+        r->written = now;
+        r->rest = now + S / 2;
+    } else if (state == ETA_UPD_WRITTEN) {
+        r->st = UPD_RESTARTING;
+        r->written = now;
+    } else if (state == ETA_UPD_REFUSED && why == ETA_UPD_EBUSY && now - r->began < 15 * S) {
+        r->rest = now + S;   /* our own music is still closing */
+    } else if (state == ETA_UPD_REFUSED) {
+        char e[sizeof r->error];
+        switch (why) {
+        case ETA_UPD_ESYSTEM: snprintf(e, sizeof e, "%s isn't on the receiver's card any more. Send the update file with it again.", sysname(r->to)); break;
+        case ETA_UPD_ETRIAL: strcpy(e, "The receiver is still trying what it installed last. Try again in 3 minutes."); break;
+        case ETA_UPD_EBUSY: snprintf(e, sizeof e, "%s", reason(why)); break;
+        case ETA_UPD_EWRITE: snprintf(e, sizeof e, "The receiver couldn't get %s ready. Switch its power off and on, then try again.", sysname(r->to)); break;
+        default: strcpy(e, "The receiver refused to switch.");
+        }
+        fail(r, e);
+    }
+}
+
+bool switch_caps(update_run *r, const uint8_t id[ETA_DEVID_LEN], bool ours, const char *system, uint16_t epoch, uint64_t now)
+{
+    if (!switch_active(r)) return false;
+    bool there = !strcmp(system, r->to);
+    if (ours) {
+        if (r->st == UPD_BEGIN) r->epoch = epoch;   /* only its program started again: it is asked again */
+        else if (epoch != r->epoch && there) r->st = UPD_DONE;
+        else if (epoch != r->epoch && system[0]) {
+            char e[sizeof r->error];
+            snprintf(e, sizeof e, "%s didn't start. %s is running again.", sysname(r->to), sysname(system));
+            fail(r, e);
+        }
+        return false;
+    }
+    if (!there) return false;
+    for (int i = 0; i < r->nothers; i++) if (!memcmp(r->others[i], id, ETA_DEVID_LEN)) return false;
+    if (now - r->heard < 3 * S) {   /* the one asked was still on a moment ago and restarts 3 s after its answer: this is another computer */
+        if (r->nothers < (int)(sizeof r->others / sizeof r->others[0])) memcpy(r->others[r->nothers++], id, ETA_DEVID_LEN);
+        return false;
+    }
+    if (r->st != UPD_RESTARTING) return false;
+    r->st = UPD_DONE;
+    return true;
+}
+
+/* ---- */
+
 /* The next message, or 0. */
 size_t update_next(update_run *r, uint64_t now, uint16_t epoch, uint8_t *b, size_t cap)
 {
     if (!update_active(r)) return 0;
+    if (r->to[0]) return switch_next(r, now, epoch, b, cap);
     /* a large file on slow Wi-Fi may take long: only an update that stands still is given up */
     if (r->st <= UPD_SENDING && now - r->moved > 60 * S) { fail(r, "The update didn't get any further for a minute. Nothing was changed; try again over a cable."); return 0; }
     if (r->st <= UPD_SENDING && now - r->heard > 10 * S) { fail(r, "The receiver stopped answering. Nothing was changed. Check its power and the network, then try again."); return 0; }
@@ -112,8 +215,9 @@ size_t update_next(update_run *r, uint64_t now, uint16_t epoch, uint8_t *b, size
 /* An UPDATE_STATE from the receiver */
 void update_answer(update_run *r, const eta_tlv_index *t, uint64_t now)
 {
-    if (!update_active(r) || r->st == UPD_RESTARTING || !t->v[ETA_TAG_UPDATE_RESULT] || t->n[ETA_TAG_UPDATE_RESULT] != 2) return;
+    if (!update_active(r) || (r->st == UPD_RESTARTING && !r->to[0]) || !t->v[ETA_TAG_UPDATE_RESULT] || t->n[ETA_TAG_UPDATE_RESULT] != 2) return;
     int state = t->v[ETA_TAG_UPDATE_RESULT][0], why = t->v[ETA_TAG_UPDATE_RESULT][1];
+    if (r->to[0]) { switch_answer(r, state, why, now); return; }
     r->heard = now;
     if (state == ETA_UPD_REFUSED && why == ETA_UPD_EBUSY && r->st == UPD_BEGIN && now - r->began < 15 * S) { r->rest = now + S; return; }   /* our own music is still closing */
     if (state == ETA_UPD_REFUSED && why == ETA_UPD_ENOTBEGUN && r->st != UPD_BEGIN && r->st != UPD_KEEPING && r->again++ < 3) { r->st = UPD_BEGIN; r->waiting = false; return; }
@@ -140,7 +244,7 @@ void update_answer(update_run *r, const eta_tlv_index *t, uint64_t now)
 /* A CAPS from the receiver: which version runs, does it have a DAC, and which start of it is this (epoch) */
 void update_caps(update_run *r, const char *system, const char *version, bool dac, uint16_t epoch)
 {
-    if (r->st < UPD_WRITING || r->st > UPD_KEEPING || epoch == r->epoch) return;
+    if (r->to[0] || r->st < UPD_WRITING || r->st > UPD_KEEPING || epoch == r->epoch) return;
     if (strcmp(system, r->u.system) || strcmp(version, r->u.version)) {
         fail(r, r->st == UPD_WRITING ? "The receiver restarted before the update was written. The old version runs; try again."
                                      : "The new version didn't work on this receiver, so it went back to the old one.");

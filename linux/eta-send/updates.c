@@ -47,7 +47,7 @@ bool updates_take(update_run *r, uint64_t now)
 
 void updates_command(const char *cmd, const player_who *who, char *reply, size_t cap)
 {
-    bool check = !strncmp(cmd, "rx update-check ", 16);
+    bool check = !strncmp(cmd, "rx update-check ", 16), sw = !strncmp(cmd, "rx switch ", 10);
     const char *path = cmd + (check ? 16 : 10), *err = NULL;
     eta_lock(&U.mu);
     updates_rx rx = U.rx;
@@ -58,13 +58,13 @@ void updates_command(const char *cmd, const player_who *who, char *reply, size_t
     eta_update what;
     if (busy) err = "An update is already running.";
     else if (rx.no) err = rx.no;
-    else file = player_read_file(path, who, 256u << 20, &size, &err);
+    else if (!sw) file = player_read_file(path, who, 256u << 20, &size, &err);
     if (file && check) {
         err = update_check(file, size, rx.system, rx.version, &what);
         free(file);
-    } else if (file) {
+    } else if (file || (sw && !err)) {
         update_run r = { 0 };
-        err = update_start(&r, file, size, rx.system, rx.version, rx.dac, rx.epoch, rx.room, 0);
+        err = sw ? switch_start(&r, path, rx.other, rx.epoch, 0) : update_start(&r, file, size, rx.system, rx.version, rx.dac, rx.epoch, rx.room, 0);
         eta_lock(&U.mu);
         if (!err) { U.run = r; U.asked = true; }   /* the only thread that starts one */
         eta_unlock(&U.mu);

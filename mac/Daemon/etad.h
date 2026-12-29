@@ -289,7 +289,8 @@ void control_play(void);   /* the user pressed play: that ends standby */
 
 /* ---- update.c: an update file to the receiver (SPEC 7.5): update.h ---- */
 int control_update(uint8_t *file, size_t size, eta_update *what, const char **err);   /* takes file (malloc'd); with what, only says what it is; 0, or -1 with *err */
-bool control_updating(void);   /* any thread: nothing else may change the receiver meanwhile */
+int control_switch(const char *system, const char **err);   /* the receiver starts the other system on its card; 0, or -1 with *err */
+bool control_updating(void);   /* either runs. any thread: nothing else may change the receiver meanwhile */
 
 /* ---- source_test.c ---- */
 #define PLAY_MAX_TRACKS 200

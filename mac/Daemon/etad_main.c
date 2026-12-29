@@ -87,7 +87,7 @@ static void on_cli(xpc_connection_t p, xpc_object_t msg)
     } else if (!is_admin(p)) {
         xpc_dictionary_set_string(r, ETA_XPC_ERROR, "needs an administrator (try sudo)");
     } else if (control_updating()) {
-        xpc_dictionary_set_string(r, ETA_XPC_ERROR, "the receiver is being updated: wait until that is done");
+        xpc_dictionary_set_string(r, ETA_XPC_ERROR, "the receiver is being updated or switched to another system: wait until that is done");
     } else if (!strcmp(type, ETA_XPC_UPDATE)) {   /* the file is read whole here: the caller may close or move it then */
         const char *err = "The file can't be read.";
         int fd = xpc_dictionary_dup_fd(msg, ETA_XPC_P_FD);
@@ -102,6 +102,9 @@ static void on_cli(xpc_connection_t p, xpc_object_t msg)
         if (file && !control_update(file, size, ask ? &what : NULL, &err)) err = NULL;
         if (!err && ask) xpc_dictionary_set_string(r, ETA_XPC_VERSION, what.version);
         if (err) xpc_dictionary_set_string(r, ETA_XPC_ERROR, err);
+    } else if (!strcmp(type, ETA_XPC_SWITCH)) {
+        const char *system = xpc_dictionary_get_string(msg, ETA_XPC_P_SYSTEM), *err;
+        if (control_switch(system ? system : "", &err)) xpc_dictionary_set_string(r, ETA_XPC_ERROR, err);
     } else if (!strcmp(type, ETA_XPC_PAIR_RESET)) {
         if (control_pair_reset()) xpc_dictionary_set_string(r, ETA_XPC_ERROR, "could not remove the pairing file");
     } else if (!strcmp(type, ETA_XPC_PLAY_STOP)) {
