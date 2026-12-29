@@ -34,6 +34,7 @@ static struct {
     uint32_t place;
     uint64_t wrote;
     const char *there, *too;   /* the interface it is on; another one it is on as well */
+    int nwb;   /* CAPS NO_WAY_BACK (0x32) */
 } R = { .on = true, .link = true, .epoch = 9, .store = 1ull << 30, .ver = "1.2.4", .there = "eth0" };
 static int loss;
 static bool mute;   /* no OPEN is answered */
@@ -68,6 +69,7 @@ static void tell(bool caps)
         eta_put16(x, 1500);
         TLV(ETA_TAG_VERSIONS, &v, 1); TLV(ETA_TAG_NAME, "Shelf", 5); TLV(ETA_TAG_FORMATS, f, 10); TLV(ETA_TAG_MAX_PACKET, x, 2); TLV(ETA_TAG_DEVICE_ID, id, sizeof id);
         TLV(ETA_TAG_SYSTEM, sys, (uint8_t)snprintf(sys, sizeof sys, "beta-os %s", R.ver));
+        if (R.nwb) { uint8_t w = 1; TLV(0x32, &w, 1); }
         eta_put64(x, R.store);
         if (R.store) TLV(ETA_TAG_AHEAD_BYTES, x, 8);
     } else {
@@ -575,7 +577,9 @@ int main(void)
     calc_sha_256(u.sha256, file + ETA_UPD_HDR, LEN);
     assert(!eta_update_write(file, &u));
     play(1, -1); run(2);
-    must(says("\"rx_system\":\"beta-os\",\"rx_version\":\"1.2.4\",\"update\":null"), "which version it runs");
+    must(says("\"rx_system\":\"beta-os\",\"rx_version\":\"1.2.4\",\"rx_no_way_back\":false,\"update\":null"), "which version it runs, and that there is a way back");
+    R.nwb = 1; tell(true); run(2); must(says("\"rx_no_way_back\":true"), "the other system's one start failed: the status says there is no way back");
+    R.nwb = 0; tell(true); run(2); must(says("\"rx_no_way_back\":false"), "and not any more once its CAPS leave that out");
     loss = 10;
     ask_update(); run(6);
     must(!R.streaming && says("\"update\":{\"state\":\"") && says("\"player\":null") && !memcmp(got, file + ETA_UPD_HDR, LEN), "the music stops, and the file arrives whole over a bad network");

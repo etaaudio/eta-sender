@@ -50,6 +50,7 @@ enum { LEN = 200000 };
 static struct {
     int how, step, keeps; bool on, playing, begun; uint16_t epoch, gen; char sys[16], ver[32]; bool dac;
     uint32_t place; uint64_t back, wrote, next; uint8_t hdr[ETA_UPD_HDR]; int pieces, ends;
+    int nwb;   /* CAPS NO_WAY_BACK (0x32): 0 none, else that byte */
 } R;
 static uint8_t file[ETA_UPD_HDR + LEN], got[LEN];
 static struct { uint8_t b[600]; int n; uint64_t at; } net[64];
@@ -81,6 +82,7 @@ static void caps_status(bool caps)
         eta_put16(p, 1500);
         TLV(ETA_TAG_VERSIONS, &v, 1); TLV(ETA_TAG_NAME, "Beta-OS", 7); TLV(ETA_TAG_FORMATS, f, R.dac ? 5 : 0); TLV(ETA_TAG_MAX_PACKET, p, 2); TLV(ETA_TAG_DEVICE_ID, id, sizeof id);
         if (R.how != OLD_CARD) TLV(ETA_TAG_SYSTEM, sys, (uint8_t)snprintf(sys, sizeof sys, "%s %s", R.sys, R.ver));
+        if (R.nwb) { uint8_t w = (uint8_t)R.nwb; TLV(0x32, &w, 1); }
     } else {
         TLV(ETA_TAG_OUTPUT_RUNNING, &run, 1);
         eta_put16(p, R.gen);
@@ -215,13 +217,19 @@ int main(void)
     uint8_t *f = malloc(sizeof file);
     memcpy(f, file, sizeof file);
     assert(!control_update(f, sizeof file, &what, &no) && !strcmp(what.version, "1.3.0-beta.1") && !control_updating());   /* only asking */
-    assert(strstr(j, "\"rx_system\":\"beta-os\",\"rx_version\":\"1.2.0\",\"update\":null")); free(j);
+    assert(strstr(j, "\"rx_system\":\"beta-os\",\"rx_version\":\"1.2.0\",\"rx_no_way_back\":false,\"update\":null")); free(j);
     assert(!send_file(sizeof file)); assert(control_updating());
     SAYS(send_file(sizeof file), "already running");
     run(.1); IS(UPD_SENDING); j = control_status_json(); assert(strstr(j, "\"update\":{\"state\":\"sending\",\"system\":\"beta-os\",\"version\":\"1.3.0-beta.1\",\"percent\":")); free(j);
     run(2); IS(UPD_WRITING); assert(!memcmp(got, file + ETA_UPD_HDR, LEN)); assert(R.pieces == (LEN + 1274) / 1275);
-    run(6); IS(UPD_RESTARTING); run(25); IS(UPD_DONE); assert(R.keeps == 1 && !control_updating() && c.st == READY && !strcmp(rx_version, "1.3.0-beta.1"));
+    run(6); IS(UPD_RESTARTING); run(21); IS(UPD_DONE); assert(R.keeps == 1 && !control_updating() && c.st == READY && !strcmp(rx_version, "1.3.0-beta.1"));
     SAYS(send_file(sizeof file), "already has this version");
+    printf("     the receiver says the other system's one start failed: the status tells the player\n");
+    j = control_status_json(); assert(strstr(j, "\"rx_no_way_back\":false")); free(j);
+    R.nwb = 1; caps_status(true); run(1); j = control_status_json(); assert(strstr(j, "\"rx_system\":\"beta-os\"") && strstr(j, "\"rx_no_way_back\":true")); free(j);
+    R.nwb = 2; caps_status(true); run(1); j = control_status_json(); assert(strstr(j, "\"rx_no_way_back\":false")); free(j);   /* only 1 is yes */
+    R.nwb = 1; caps_status(true); run(1); R.nwb = 0; caps_status(true); run(1); j = control_status_json(); assert(strstr(j, "\"rx_no_way_back\":false")); free(j);   /* every CAPS counts anew */
+
 
     begin("while music plays: it stops, the update goes, and music can play afterwards", GOOD);
     music = true; run(2); assert(R.playing); assert(!send_file(sizeof file)); assert(stopped);
