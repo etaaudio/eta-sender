@@ -32,16 +32,6 @@ struct Sheet: View {
             let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l\(win.windowNumber)", "\(out)/window-\(n).png"]; try? p.run(); p.waitUntilExit()
             win.orderOut(nil)
         }
-        for m in PlayMode.allCases {
-            let i = NSImage(systemSymbolName: m.icon, accessibilityDescription: nil)!
-            print("==", m.icon, "size", i.size, "align", i.alignmentRect)
-            print("now", ink(Image(systemName: m.icon).symbolVariant(.fill).frame(height: 17)))
-            for (n, w) in [("regular", Font.Weight.regular), ("medium", .medium), ("semibold", .semibold), ("bold", .bold), ("heavy", .heavy)] {
-                print("size13", n, ink(Image(systemName: m.icon).symbolVariant(.fill).font(.system(size: 13, weight: w))))
-                print("fit15", n, ink(Image(systemName: m.icon).resizable().scaledToFit().symbolVariant(.fill).font(.system(size: 13, weight: w)).frame(height: 15)))
-            }
-        }
-        let table = ImageRenderer(content: VStack { ForEach([Font.Weight.regular, .medium, .semibold, .bold, .heavy], id: \.self) { w in HStack(spacing: 20) { ForEach(PlayMode.allCases, id: \.self) { m in Image(systemName: m.icon).resizable().scaledToFit().symbolVariant(.fill).font(.system(size: 13, weight: w)).frame(height: 15).frame(width: 30) } } } }.padding().background(.white))
-        table.scale = 4; save(table.cgImage, "weights")
+        for m in PlayMode.allCases { print("swiftui", m.icon, ink(Image(systemName: m.icon).symbolVariant(.fill).font(Font(NSFont.systemFont(ofSize: m.symbol.size, weight: m.symbol.weight))).offset(y: m.symbol.down).frame(height: 17))) }
     }
 }

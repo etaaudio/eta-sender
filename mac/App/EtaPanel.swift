@@ -511,6 +511,10 @@ enum PlayMode: CaseIterable {
     case quick, everyday, smooth, ahead
     var name: String { switch self { case .quick: "Quick"; case .everyday: "Everyday"; case .smooth: "Smooth"; case .ahead: "Stored" } }
     var icon: String { switch self { case .quick: "bolt"; case .everyday: "music.note"; case .smooth: "water.waves"; case .ahead: "square.stack" } }
+    /// SF Symbols at one size are 10 to 15 pt high. With these sizes each one's ink is 14 pt high, and `down` puts its middle on the line's. The two drawn with lines are bolder, beside the two filled ones.
+    var symbol: (size: CGFloat, weight: NSFont.Weight, down: CGFloat) {
+        switch self { case .quick: (12.9, .regular, 0.2); case .everyday: (14.1, .semibold, 0); case .smooth: (18.2, .medium, 0); case .ahead: (12.35, .regular, 0.6) }
+    }
     var about: String {
         switch self {
         case .quick: "For video and games. It has the shortest delay and works best with a cable."
@@ -736,7 +740,7 @@ struct ModeSlider: View {
     var four: Bool { modes.count > 3 }   // too many for symbol and name side by side
     func name(_ m: PlayMode, on: Bool) -> some View {
         (four ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 5))) {
-            Image(systemName: m.icon).symbolVariant(.fill).foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(scheme == .dark ? Color.white : Color.primary)).frame(height: 17)
+            Image(systemName: m.icon).symbolVariant(.fill).font(Font(NSFont.systemFont(ofSize: m.symbol.size, weight: m.symbol.weight))).offset(y: m.symbol.down).foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(scheme == .dark ? Color.white : Color.primary)).frame(height: 17)
             Text(m.name).font(four ? .callout : .body).fontWeight(on ? .semibold : .regular)
         }.lineLimit(1).minimumScaleFactor(0.8)
     }
