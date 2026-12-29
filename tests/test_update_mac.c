@@ -45,11 +45,11 @@ void play_pause(void) {}
 void play_info(play_status *o) { memset(o, 0, sizeof *o); }
 
 /* ---- the receiver ---- */
-enum { GOOD, REVERTS, NO_DAC_THEN, NEVER_BACK, WRITTEN_LOST, KEPT_LOST, DIES, FORGETS, BAD_CARD, OLD_CARD };
+enum { GOOD, REVERTS, NO_DAC_THEN, NEVER_BACK, WRITTEN_LOST, KEPT_LOST, DIES, FORGETS, BAD_CARD, OLD_CARD, SLOW, STUCK };
 enum { LEN = 200000 };
 static struct {
-    int how, step, keeps; bool on, playing, begun; uint16_t epoch, gen; char ver[32]; bool dac;
-    uint32_t place; uint64_t back, wrote; uint8_t hdr[ETA_UPD_HDR]; int pieces, ends;
+    int how, step, keeps; bool on, playing, begun; uint16_t epoch, gen; char sys[16], ver[32]; bool dac;
+    uint32_t place; uint64_t back, wrote, next; uint8_t hdr[ETA_UPD_HDR]; int pieces, ends;
 } R;
 static uint8_t file[ETA_UPD_HDR + LEN], got[LEN];
 static struct { uint8_t b[600]; int n; uint64_t at; } net[64];
@@ -80,7 +80,7 @@ static void caps_status(bool caps)
         char sys[64];
         eta_put16(p, 1500);
         TLV(ETA_TAG_VERSIONS, &v, 1); TLV(ETA_TAG_NAME, "Beta-OS", 7); TLV(ETA_TAG_FORMATS, f, R.dac ? 5 : 0); TLV(ETA_TAG_MAX_PACKET, p, 2); TLV(ETA_TAG_DEVICE_ID, id, sizeof id);
-        if (R.how != OLD_CARD) TLV(ETA_TAG_SYSTEM, sys, (uint8_t)snprintf(sys, sizeof sys, "beta-os %s", R.ver));
+        if (R.how != OLD_CARD) TLV(ETA_TAG_SYSTEM, sys, (uint8_t)snprintf(sys, sizeof sys, "%s %s", R.sys, R.ver));
     } else {
         TLV(ETA_TAG_OUTPUT_RUNNING, &run, 1);
         eta_put16(p, R.gen);
@@ -120,7 +120,9 @@ int bpf_send(bpf_if *t, const uint8_t dst[6], const void *buf, size_t len)
         int n = eta_tlv_join(b, len, ETA_TAG_UPDATE_DATA, d, sizeof d);
         if (R.how == FORGETS && R.pieces == 60) { R.begun = false; R.pieces++; }   /* its program restarted; it still has the pieces */
         if (!R.begun) { state(ETA_UPD_REFUSED, ETA_UPD_ENOTBEGUN); break; }
-        if (n > 0 && eta_get32(x.v[ETA_TAG_UPDATE_PLACE]) == R.place && R.place + (uint32_t)n <= LEN) { memcpy(got + R.place, d, (size_t)n); R.place += (uint32_t)n; }
+        bool takes = !(R.how == SLOW && T < R.next) && !(R.how == STUCK && R.place >= LEN / 2);   /* else it only says where it is */
+        if (takes && R.how == SLOW) R.next = T + 4000 * MS;
+        if (takes && n > 0 && eta_get32(x.v[ETA_TAG_UPDATE_PLACE]) == R.place && R.place + (uint32_t)n <= LEN) { memcpy(got + R.place, d, (size_t)n); R.place += (uint32_t)n; }
         R.pieces++;
         state(ETA_UPD_RECEIVING, 0);
         break;
@@ -173,7 +175,7 @@ static void begin(const char *what, int how)
     c.pinned = -1; c.mode_auto = true; c.state_dir = dir; c.ifs = ifs; c.nifs = 1; c.cycle_us = 500;
     eta_clock_init(&c.clk, 48000, 0, 0);
     R.how = how; R.on = R.dac = true; R.epoch = 100;
-    strcpy(R.ver, "1.2.0");
+    strcpy(R.sys, "beta-os"); strcpy(R.ver, "1.2.0");
     run(3);
     assert(c.st == READY);
 }
@@ -249,6 +251,10 @@ int main(void)
     begin("the power goes while it is sent; the next try goes on from there", DIES);
     assert(!send_file(sizeof file)); run(12); IS(UPD_FAILED); SAYS(upd.error, "stopped answering");
     R.on = true; R.how = GOOD; run(3); assert(!send_file(sizeof file)); run(40); IS(UPD_DONE); assert(R.pieces < 160);
+    begin("a receiver that takes a piece every 4 s: longer than 10 minutes, but it keeps going", SLOW);
+    assert(!send_file(sizeof file)); run(400); IS(UPD_SENDING); run(200); IS(UPD_SENDING); run(100); IS(UPD_DONE); assert(!memcmp(got, file + ETA_UPD_HDR, LEN));
+    begin("a receiver that answers but takes no more pieces: given up a minute later", STUCK);
+    assert(!send_file(sizeof file)); run(30); IS(UPD_SENDING); run(40); IS(UPD_FAILED); SAYS(upd.error, "didn't get any further"); assert(!R.keeps);
     begin("the card can't be written", BAD_CARD);
     assert(!send_file(sizeof file)); run(20); IS(UPD_FAILED); SAYS(upd.error, "couldn't write its card");
     begin("a card from before updates", OLD_CARD);
@@ -258,9 +264,12 @@ int main(void)
     SAYS(send_file(100), "isn't an update file"); SAYS(send_file(sizeof file - 1), "damaged or incomplete");
     file[5000] ^= 1; SAYS(send_file(sizeof file), "damaged or incomplete"); file[5000] ^= 1;
     make("lyte-os", "1.3.0"); SAYS(send_file(sizeof file), "another system");
+    make("ode-os", "2.5.0"); SAYS(send_file(sizeof file), "This is an ODE update. Drop it on a Pi that runs ODE. To put ODE beside βETA OS, use the file ending in -with-ode.update.");
     make("beta-os", "1.1.9"); SAYS(send_file(sizeof file), "newer");
     file[0] = 'x'; SAYS(send_file(sizeof file), "isn't an update file");
     assert(!R.begun && !control_updating());
+    begin("a βETA OS file on ODE", GOOD);
+    strcpy(R.sys, "ode-os"); caps_status(true); run(1); make("beta-os", "1.3.0-beta.1"); SAYS(send_file(sizeof file), "This is a βETA OS update. Drop it on a Pi that runs βETA OS.");
     make("beta-os", "1.3.0-beta.1");   /* the last ones: from here on etad wants to start again */
     begin("an adapter is plugged in while it is sent: that waits until the new version is kept and the apps have read so", GOOD);
     assert(!quits && !send_file(sizeof file)); run(.1); IS(UPD_SENDING); plugged = true;
