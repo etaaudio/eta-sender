@@ -102,6 +102,7 @@ import AppKit
         // the slider: dropped past the middle, the knob goes to the next name, and never past the ends
         ck([-50, 0, 49, 51, 149, 151, 900].map { ModeSlider.at($0, 100, [.quick, .everyday, .smooth]) } == [.quick, .quick, .quick, .everyday, .everyday, .smooth, .smooth])
         ck(ModeSlider.at(900, 100, PlayMode.allCases) == .ahead)
+        ck(ModeSlider.at(0, 0, PlayMode.allCases) == .quick && ModeSlider.at(.nan, .nan, [.everyday, .smooth]) == .everyday)
         ck(PlayMode.allCases.map(\.name) == ["Quick", "Everyday", "Smooth", "Stored"])
         ck(PlayMode.allCases.allSatisfy { NSImage(systemSymbolName: $0.icon, accessibilityDescription: nil) != nil })   // a misspelt symbol shows nothing
         // the picture: a few pieces
