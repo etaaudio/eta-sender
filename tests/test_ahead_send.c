@@ -578,8 +578,8 @@ int main(void)
     assert(!eta_update_write(file, &u));
     play(1, -1); run(2);
     must(says("\"rx_system\":\"beta-os\",\"rx_version\":\"1.2.4\",\"rx_no_way_back\":false,\"update\":null"), "which version it runs, and that there is a way back");
-    R.nwb = 1; run(2); must(says("\"rx_no_way_back\":true"), "the other system's one start failed: the status says there is no way back");
-    R.nwb = 0; run(2); must(says("\"rx_no_way_back\":false"), "and not any more once its CAPS leave that out");
+    R.nwb = 1; tell(true); run(2); must(says("\"rx_no_way_back\":true"), "the other system's one start failed: the status says there is no way back");
+    R.nwb = 0; tell(true); run(2); must(says("\"rx_no_way_back\":false"), "and not any more once its CAPS leave that out");
     loss = 10;
     ask_update(); run(6);
     must(!R.streaming && says("\"update\":{\"state\":\"") && says("\"player\":null") && !memcmp(got, file + ETA_UPD_HDR, LEN), "the music stops, and the file arrives whole over a bad network");
