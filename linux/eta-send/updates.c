@@ -10,6 +10,7 @@ static struct {
     updates_rx rx;
     bool running, asked;
     update_run run;
+    char to[ETA_UPD_NAME];   /* the system asked for, until the main loop takes it */
 } U = { .rx.no = "No receiver is connected." };
 
 void updates_init(void) { eta_mutex_init(&U.mu); }
@@ -25,7 +26,7 @@ void updates_receiver(const updates_rx *r, bool running)
 bool updates_running(void)
 {
     eta_lock(&U.mu);
-    bool r = U.running || U.asked;
+    bool r = U.running || U.asked || U.to[0];
     eta_unlock(&U.mu);
     return r;
 }
@@ -45,19 +46,41 @@ bool updates_take(update_run *r, uint64_t now)
     return any;
 }
 
+bool updates_take_switch(char to[ETA_UPD_NAME])
+{
+    eta_lock(&U.mu);
+    memcpy(to, U.to, ETA_UPD_NAME);
+    U.to[0] = 0;
+    if (to[0]) U.running = true;
+    eta_unlock(&U.mu);
+    return to[0];
+}
+
+static const char *switch_command(const char *to, const updates_rx *rx)
+{
+    other_run r = { 0 };
+    const char *err = other_start(&r, to, rx->other, rx->epoch, 0);
+    if (err) return err;
+    eta_lock(&U.mu);
+    memcpy(U.to, r.to, sizeof U.to);
+    eta_unlock(&U.mu);
+    return NULL;
+}
+
 void updates_command(const char *cmd, const player_who *who, char *reply, size_t cap)
 {
     bool check = !strncmp(cmd, "rx update-check ", 16);
     const char *path = cmd + (check ? 16 : 10), *err = NULL;
     eta_lock(&U.mu);
     updates_rx rx = U.rx;
-    bool busy = U.running || U.asked;
+    bool busy = U.running || U.asked || U.to[0];
     eta_unlock(&U.mu);
     size_t size = 0;
     uint8_t *file = NULL;
     eta_update what;
-    if (busy) err = "An update is already running.";
+    if (busy) err = rx.switching ? OTHER_BUSY : "An update is already running.";
     else if (rx.no) err = rx.no;
+    else if (!strncmp(cmd, "rx switch ", 10)) err = switch_command(cmd + 10, &rx);
     else file = player_read_file(path, who, 256u << 20, &size, &err);
     if (file && check) {
         err = update_check(file, size, rx.system, rx.version, &what);

@@ -103,6 +103,8 @@ static char *reply_for(char *cmd)
         else if (control_rx_block((uint32_t)us, &err) == 0) return strdup("{\"ok\":true}\n");
     } else if (!strncmp(cmd, "rx pair ", 8)) {   /* revision 1.8: let a waiting sender in */
         if (control_rx_pair(cmd + 8, &err) == 0) return strdup("{\"ok\":true}\n");
+    } else if (!strncmp(cmd, "rx switch ", 10)) {   /* the other system on its card */
+        if (control_switch(cmd + 10, &err) == 0) return strdup("{\"ok\":true}\n");
     } else if (!strncmp(cmd, "cycle ", 6)) {   /* SPEC 1.6: the send cycle */
         if (control_set_cycle((uint32_t)strtoul(cmd + 6, NULL, 10), &err) == 0) return strdup("{\"ok\":true}\n");
     } else if (!strcmp(cmd, "ahead on") || !strcmp(cmd, "ahead off")) {   /* songs sent ahead (SPEC 10.4) */

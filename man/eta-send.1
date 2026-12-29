@@ -160,6 +160,15 @@ says how far it is.
 The music stops, and nothing plays until it is done.
 .B "rx update-check"
 only says which version the file has.
+.TP
+.BI "rx switch " system
+Restart the receiver into the other system on its card, if
+.B status
+names one in
+.BR rx_other .
+.B switch
+there says how far it is.
+The music stops, and nothing plays until the other system answers, for up to 5 minutes.
 .SH EXAMPLES
 .nf
 sudo eta-setup sender                         # the usual way

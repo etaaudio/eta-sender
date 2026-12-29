@@ -1,4 +1,4 @@
-/* Sends an update file to the paired receiver (SPEC 7.5): what to send next, what the answers mean, and when to give up.
+/* Sends an update file to the paired receiver (SPEC 7.5), or has it start the other system on its card: what to send next, what the answers mean, and when to give up.
  * The control loop (etad: control.c, eta-send: main.c) gives it the time, the answers and each CAPS, and sends what it writes. No I/O and no clock of its own.
  * SPDX-License-Identifier: MIT */
 #include "update.h"
@@ -149,4 +149,112 @@ void update_caps(update_run *r, const char *system, const char *version, bool da
     r->no_dac = r->had_dac && !dac;
     if (r->no_dac) { r->st = UPD_RESTARTING; return; }   /* no "keep": without a DAC it goes back */
     if (r->st != UPD_KEEPING) { r->st = UPD_KEEPING; r->waiting = false; r->rest = 0; }
+}
+
+/* ---- the other system on the receiver's card ----
+ * To us that is another receiver: it comes up with its own DEVICE_ID and name, or never says a word (ETA may be off on it). */
+
+const char *const other_states[] = { "", "asking", "restarting", "done", "failed" };
+
+static const char *shown(const char *system) { return !strcmp(system, "ode-os") ? "ODE" : !strcmp(system, "beta-os") ? "βETA OS" : system; }
+
+void other_name(const uint8_t *v, size_t n, char out[ETA_UPD_NAME])
+{
+    out[0] = 0;
+    if (!v || !n || n >= ETA_UPD_NAME) return;
+    for (size_t i = 0; i < n; i++) if (!((v[i] >= 'a' && v[i] <= 'z') || (v[i] >= '0' && v[i] <= '9') || v[i] == '-')) return;
+    memcpy(out, v, n);
+    out[n] = 0;
+}
+
+bool other_active(const other_run *r) { return r->st == OTHER_ASKING || r->st == OTHER_RESTARTING; }
+
+const char *other_start(other_run *r, const char *to, const char *offered, uint16_t epoch, uint64_t now)
+{
+    if (other_active(r)) return OTHER_BUSY;
+    if (!offered[0] || strcmp(to, offered)) return "The receiver doesn't have that system on its card.";
+    *r = (other_run){ .st = OTHER_ASKING, .epoch = epoch, .began = now, .heard = now };
+    snprintf(r->to, sizeof r->to, "%s", offered);
+    return NULL;
+}
+
+void other_fail(other_run *r, const char *to, const char *why)
+{
+    char name[ETA_UPD_NAME];
+    snprintf(name, sizeof name, "%s", to);   /* may be r's own */
+    *r = (other_run){ .st = OTHER_FAILED };
+    snprintf(r->to, sizeof r->to, "%s", name);
+    snprintf(r->error, sizeof r->error, "%s", why);
+}
+
+static void restarts(other_run *r, uint64_t now) { r->st = OTHER_RESTARTING; r->began = now; }
+
+/* The next message, or 0. */
+size_t other_next(other_run *r, bool playing, uint64_t now, uint16_t epoch, uint8_t *b, size_t cap)
+{
+    if (!other_active(r)) return 0;
+    if (r->st == OTHER_ASKING && now - r->heard > 10 * S) {
+        if (!r->ready) { other_fail(r, r->to, "The receiver doesn't answer. Check its power and the network, then try again."); return 0; }
+        restarts(r, now);   /* its last answer got lost */
+    }
+    if (now - r->began > 300 * S) {
+        char e[sizeof r->error];
+        snprintf(e, sizeof e, "%s doesn't answer. Open its page: if it is there, %s runs. If not, switch the receiver's power off and on.", shown(r->to), shown(r->to));
+        other_fail(r, r->to, e);
+        return 0;
+    }
+    if (r->st != OTHER_ASKING || playing || now < r->rest || now - r->sent < S / 5) return 0;
+    static const uint8_t step = ETA_UPD_SWITCH;
+    eta_ctrl_begin(b, cap, ETA_T_UPDATE, epoch);
+    eta_ctrl_add_tlv(b, cap, ETA_TAG_UPDATE_STEP, &step, 1);
+    eta_ctrl_add_tlv(b, cap, ETA_TAG_OTHER_SYSTEM, r->to, (uint8_t)strlen(r->to));
+    r->sent = now;
+    return (size_t)eta_ctrl_finish(b);
+}
+
+/* An UPDATE_STATE from the receiver */
+void other_answer(other_run *r, const eta_tlv_index *t, uint64_t now)
+{
+    if (r->st != OTHER_ASKING || !t->v[ETA_TAG_UPDATE_RESULT] || t->n[ETA_TAG_UPDATE_RESULT] != 2) return;
+    int state = t->v[ETA_TAG_UPDATE_RESULT][0], why = t->v[ETA_TAG_UPDATE_RESULT][1];
+    r->heard = now;
+    if (state == ETA_UPD_WRITING) { r->ready = true; r->rest = now + S / 2; }
+    else if (state == ETA_UPD_WRITTEN) restarts(r, now);
+    else if (state == ETA_UPD_REFUSED && why == ETA_UPD_EBUSY && now - r->began < 15 * S) r->rest = now + S;
+    else if (state == ETA_UPD_REFUSED) {
+        char e[sizeof r->error];
+        switch (why) {
+        case ETA_UPD_ESYSTEM: snprintf(e, sizeof e, "%s isn't on the receiver's card any more. Send the update file with it again.", shown(r->to)); break;
+        case ETA_UPD_EWRITE: snprintf(e, sizeof e, "The receiver couldn't get %s ready. Switch its power off and on, then try again.", shown(r->to)); break;
+        case ETA_UPD_ETRIAL: case ETA_UPD_EBUSY: snprintf(e, sizeof e, "%s", reason(why)); break;
+        default: snprintf(e, sizeof e, "The receiver refused to start %s.", shown(r->to));
+        }
+        other_fail(r, r->to, e);
+    }
+}
+
+bool other_caps(other_run *r, const uint8_t id[ETA_DEVID_LEN], bool ours, const char *system, uint16_t epoch, uint64_t now)
+{
+    bool there = !strcmp(system, r->to);
+    if (!other_active(r)) return false;
+    if (ours) {
+        if (epoch == r->epoch) return false;
+        if (there) r->st = OTHER_DONE;
+        else if (r->st == OTHER_ASKING) r->epoch = epoch;   /* only its network program started again: asking again starts nothing twice */
+        else if (system[0]) {
+            char e[sizeof r->error];
+            snprintf(e, sizeof e, "%s didn't start. %s is running again.", shown(r->to), shown(system));
+            other_fail(r, r->to, e);
+        }
+        return false;
+    }
+    if (!there) return false;
+    for (int i = 0; i < r->nrunning; i++) if (!memcmp(r->running[i], id, ETA_DEVID_LEN)) return false;
+    if (now - r->heard < 5 * S) {   /* the one asked restarts 3 s after its last answer, and then has to start: this is another computer */
+        if (r->nrunning < (int)(sizeof r->running / sizeof r->running[0])) memcpy(r->running[r->nrunning++], id, ETA_DEVID_LEN);
+        return false;
+    }
+    if (r->st != OTHER_RESTARTING) return false;
+    r->st = OTHER_DONE;
+    return true;
 }
