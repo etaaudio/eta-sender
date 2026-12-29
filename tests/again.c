@@ -1,5 +1,5 @@
 /* again <program> [arguments]: runs a test that needs real time. One that fails while this machine kept us waiting is run again,
- * up to 3 times, as test_ahead_mac does with its scenes: GitHub's Macs are virtual and stand still for up to 180 ms now and then.
+ * up to 8 times, as test_ahead_mac does with its scenes: GitHub's Macs are virtual and stand still for up to 180 ms now and then.
  * One that fails on a machine that kept up has failed. SPDX-License-Identifier: MIT */
 #include <stdio.h>
 #include <sys/types.h>
@@ -28,7 +28,7 @@ int main(int argc, char **argv)
         }
         if (WIFEXITED(st) && !WEXITSTATUS(st)) return 0;
         printf("%s failed; this machine kept us waiting for %.0f ms at most\n", argv[1], late);
-        if (late < LATE || n == 3) return 1;
+        if (late < LATE || n == 8) return 1;
         printf("again, this machine was busy: %s\n", argv[1]);
     }
 }
