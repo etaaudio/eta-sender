@@ -37,7 +37,7 @@ bool updates_take(update_run *r, uint64_t now)
     if (any) {
         free(r->file);
         *r = U.run;
-        r->began = r->heard = now;
+        r->began = r->heard = r->moved = now;
         U.asked = false;
         U.running = true;
     }

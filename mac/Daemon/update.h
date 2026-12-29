@@ -18,7 +18,7 @@ typedef struct {
     uint32_t place, piece;
     bool waiting;
     int again;
-    uint64_t began, heard, sent, rest, written;
+    uint64_t began, heard, moved, sent, rest, written;   /* moved: the last time the receiver took a new piece */
     char error[160];
 } update_run;
 bool update_active(const update_run *r);
