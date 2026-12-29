@@ -9,20 +9,6 @@ jobs:
       - uses: actions/checkout@v5
         with: { submodules: recursive }
       - run: |
-          cat > /tmp/s.c <<'C'
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <time.h>
-          #include <unistd.h>
-          static int c(const void *a, const void *b) { double x = *(double *)a - *(double *)b; return (x > 0) - (x < 0); }
-          int main(void) { static double d[1000]; for (int i = 0; i < 1000; i++) { unsigned long long t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); usleep(5000); d[i] = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t) / 1e6 - 5; }
-            qsort(d, 1000, 8, c); printf("late, ms: median %.2f p90 %.2f p99 %.2f max %.2f\n", d[500], d[900], d[990], d[999]); }
-          C
-          cc -O2 /tmp/s.c -o /tmp/s
-          sysctl kern.timer; uptime; ps -o pri,nice,command -p $$; top -l 2 -n 8 -o cpu -stats command,cpu | tail -9
-          echo "== as it is"; /tmp/s; /tmp/s
-          make -C mac test-etad > /tmp/a.log 2>&1 && echo pass || echo fail; grep -E "FAULT|busy" /tmp/a.log | sort | uniq -c
-          uptime; for i in 1 2 3; do mac/build/test_ahead_mac 0 2>/dev/null && echo "scene 0 alone: pass" || echo "scene 0 alone: fail"; done
-          echo "== without timer coalescing"; sudo sysctl -w kern.timer.coalescing_enabled=0; /tmp/s; /tmp/s
-          for i in 1 2 3; do mac/build/test_ahead_mac 0 2>/dev/null && echo "scene 0 alone: pass" || echo "scene 0 alone: fail"; done
-          for i in 1 2; do mac/build/test_ahead_mac > /tmp/b.log 2>/dev/null && echo pass || echo fail; grep -E "FAULT|busy" /tmp/b.log | sort | uniq -c; done
+          sudo sysctl -w kern.timer.coalescing_enabled=0; sudo mdutil -a -i off > /dev/null
+          for i in 1 2 3; do uptime; make -C mac test-etad > /tmp/a.log 2>&1 && echo "RUN $i: pass" || echo "RUN $i: fail"; grep -nE "FAULT|this Mac was busy|rror|ssertion|held up" /tmp/a.log | grep -v "clang\|-Werror" | head -20; tail -4 /tmp/a.log | cut -c1-300; done
+          ls mac/build/test_ahead_mac && for i in 1 2 3; do mac/build/test_ahead_mac 0 2>/dev/null && echo "SCENE pass" || echo "SCENE fail"; done
