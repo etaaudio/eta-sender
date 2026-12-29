@@ -82,6 +82,7 @@ jobs:
 
   macos-arm64:   # the same tests as Apple Silicon programs, which an Intel Mac can't run
     needs: macos   # after it, so that this one's wait for a machine doesn't hold it up
+    if: ${{ !cancelled() && needs.macos.result == 'success' }}   # without this, the skipped job `tested` skips this one too
     name: macOS (Apple Silicon)
     runs-on: ${{ contains('1 3 5 7 9 11', github.run_attempt) && 'macos-26' || 'macos-15' }}
     timeout-minutes: 60
