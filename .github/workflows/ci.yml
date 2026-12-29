@@ -40,16 +40,18 @@ jobs:
       - run: sh tests/run.sh
 
   scope:
-    uses: etaaudio/eta-protocol/.github/workflows/mac-scope.yml@6af5d07d4902d2643125672e3f54f03e1a465f10
+    uses: etaaudio/eta-protocol/.github/workflows/mac-scope.yml@6fdc4ab3161a7bb0052effe31c7b622aceda0b59
     with: { ignore: '*.md windows/driver/Package/* windows/driver/Source/Main/* windows/driver/Source/Filters/* windows/driver/Source/Utilities/* .github/workflows/[!c]*' }
   macos:
     needs: [tested, scope]
-    # GitHub's Mac. If none comes within 15 minutes, ci-mac-again.yml asks again.
+    # GitHub's Intel Macs: its arm64 ones are often all taken, and jobs that wait for one also hold up our others. If none comes within
+    # 10 minutes, ci-mac-again.yml asks for the other kind.
     if: ${{ !cancelled() && needs.tested.outputs.same != 'true' && needs.scope.outputs.mac != 'false' }}
     name: macOS
     permissions: { contents: read, statuses: write }
-    runs-on: macos-26
+    runs-on: ${{ contains('1 3 5 7 9 11', github.run_attempt) && 'macos-15-intel' || 'macos-26-intel' }}
     timeout-minutes: 60
+    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app }   # on both
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive, ref: '${{ inputs.ref }}' }
