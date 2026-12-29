@@ -1,5 +1,5 @@
 #!/bin/sh
-# Everything eta-sender's Mac check does, on GitHub and on the owner's Mac (ETA's packaging/mac-updates.sh).
+# Everything eta-sender's Mac check does.
 # It installs nothing.
 set -eux
 cd "$(dirname "$0")/.."
