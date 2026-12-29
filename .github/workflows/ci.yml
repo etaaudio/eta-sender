@@ -80,6 +80,19 @@ jobs:
           ids=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses" --paginate -q ".[] | select(.context == \"Mac\") | .id")
           grep -qx "${ID:-none}" <<< "$ids" || { echo "::error::the Mac status this run posted (id ${ID:-none}) is not on the pull request's commit $HEAD_SHA"; exit 1; }
 
+  macos-arm64:   # the same tests as Apple Silicon programs, which an Intel Mac can't run
+    needs: macos   # after it, so that this one's wait for a machine doesn't hold it up
+    name: macOS (Apple Silicon)
+    runs-on: ${{ contains('1 3 5 7 9 11', github.run_attempt) && 'macos-26' || 'macos-15' }}
+    timeout-minutes: 60
+    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app }   # on both
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive, ref: '${{ inputs.ref }}' }
+      - name: tests/mac.sh
+        run: |
+          sh tests/mac.sh
+
   windows:
     needs: tested
     if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
