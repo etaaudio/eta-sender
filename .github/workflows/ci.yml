@@ -102,6 +102,8 @@ jobs:
     name: Windows (our PC)
     permissions: { contents: read, statuses: write }
     runs-on: [self-hosted, Windows, X64, eta-win]
+    env:   # MSYS2's UCRT64 compiler and tools, and gh for the status; the runner's own PATH doesn't have them
+      PATH: 'C:\msys64\ucrt64\bin;C:\msys64\usr\bin;C:\Program Files\GitHub CLI;C:\Program Files\Git\cmd;C:\Windows\system32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0'
     defaults:
       run:
         shell: C:\msys64\usr\bin\bash.exe --noprofile --norc -eo pipefail {0}
