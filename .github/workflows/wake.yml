@@ -9,5 +9,5 @@ permissions: {}
 
 jobs:
   wake:
-    uses: etaaudio/eta-protocol/.github/workflows/parts-wake.yml@ebad59bc808de4a0cac52946c5b40991f28c9f2e
+    uses: etaaudio/eta-protocol/.github/workflows/parts-wake.yml@f83ea25f480f4617c1321bf0e3f2ea8beb593236
     secrets: inherit
