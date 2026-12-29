@@ -720,11 +720,25 @@ struct Glass<S: InsettableShape>: ViewModifier {
     }
 }
 
-/// The ways to play: a lens of glass over their names. Click a name, or drag the lens; the symbols are blurry until it is over them. No lens: values of the user's own.
+/// A small glass disc behind a play-mode symbol: a highlight and a rim, not a blur over the glyph.
+private struct IconGlass: View {
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        let dark = scheme == .dark
+        ZStack {
+            if #available(macOS 26, *) { Color.clear.glassEffect(.clear, in: Circle()) }
+            Circle().fill(RadialGradient(colors: [.white.opacity(dark ? 0.05 : 0.28), .white.opacity(dark ? 0.12 : 0.42)], center: .center, startRadius: 0, endRadius: 11))
+            Circle().strokeBorder(LinearGradient(colors: [.white.opacity(dark ? 0.45 : 0.85), .white.opacity(0.08), .white.opacity(dark ? 0.22 : 0.45)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8)
+        }.frame(width: 22, height: 22).allowsHitTesting(false)
+    }
+}
+
+/// The ways to play: a lens of glass over the chosen name. Click a name, or drag the lens. Every symbol stays sharp. No lens: values of the user's own.
 struct ModeSlider: View {
     let mode: PlayMode?, modes: [PlayMode], aheadWhy: String?, pick: (PlayMode) -> Void
     @GestureState private var moved: CGFloat?   // how far the knob is dragged; nil again by itself, also when the drag breaks off
     @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.colorScheme) private var scheme
 
     /// The mode under the knob's middle.
     nonisolated static func at(_ x: CGFloat, _ width: CGFloat, _ all: [PlayMode]) -> PlayMode {
@@ -732,10 +746,10 @@ struct ModeSlider: View {
     }
 
     var four: Bool { modes.count > 3 }   // too many for symbol and name side by side
-    func name(_ m: PlayMode, clear: Bool) -> some View {
+    func name(_ m: PlayMode, on: Bool) -> some View {
         (four ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 5))) {
-            Image(systemName: m.icon).symbolVariant(.fill).foregroundStyle(.tint).frame(height: 17).blur(radius: clear ? 0 : 1.8)
-            Text(m.name).font(four ? .callout : .body).fontWeight(clear ? .semibold : .regular)
+            Image(systemName: m.icon).symbolVariant(.fill).foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(scheme == .dark ? Color.white : Color.primary)).frame(width: 22, height: 17).background { IconGlass() }
+            Text(m.name).font(four ? .callout : .body).fontWeight(on ? .semibold : .regular)
         }.lineLimit(1).minimumScaleFactor(0.8)
     }
 
@@ -744,8 +758,7 @@ struct ModeSlider: View {
             let w = g.size.width / CGFloat(modes.count), start = mode.flatMap(modes.firstIndex).map { CGFloat($0) * w }
             let place = { (from: CGFloat, by: CGFloat) in min(max(from + by, 0), g.size.width - w) }
             let x = start.map { place($0, moved ?? 0) }
-            let names = { (clear: Bool) in HStack(spacing: 0) { ForEach(modes, id: \.self) { m in name(m, clear: clear).opacity(m == .ahead && aheadWhy != nil ? 0.4 : 1).frame(width: w, height: g.size.height) } }.allowsHitTesting(false).accessibilityHidden(true) }
-            let lens = Capsule().frame(width: w, height: g.size.height).scaleEffect(moved == nil ? 1 : 1.06).offset(x: x ?? 0)
+            let under = x.map { Self.at($0, w, modes) }
             ZStack(alignment: .leading) {
                 HStack(spacing: 0) {
                     ForEach(modes, id: \.self) { m in
@@ -754,12 +767,11 @@ struct ModeSlider: View {
                             .buttonStyle(.plain).disabled(why != nil).help(why ?? m.about).accessibilityLabel(m.name).accessibilityAddTraits(m == mode ? .isSelected : [])
                     }
                 }
-                names(false).mask { ZStack(alignment: .leading) { Rectangle(); if x != nil { lens.blendMode(.destinationOut) } }.compositingGroup() }
                 if let x {
                     Color.clear.frame(width: w, height: g.size.height).modifier(Glass(shape: Capsule())).overlay { Capsule().strokeBorder(.white.opacity(0.55), lineWidth: 1) }
                         .scaleEffect(moved == nil ? 1 : 1.06).offset(x: x).allowsHitTesting(false).accessibilityHidden(true)
-                    names(true).mask(alignment: .leading) { lens }
                 }
+                HStack(spacing: 0) { ForEach(modes, id: \.self) { m in name(m, on: m == under).opacity(m == .ahead && aheadWhy != nil ? 0.4 : 1).frame(width: w, height: g.size.height) } }.allowsHitTesting(false).accessibilityHidden(true)
             }
             .contentShape(Rectangle())   // the track takes the drag, not the knob: that one moves away under it
             .highPriorityGesture(DragGesture(minimumDistance: 3).updating($moved) { v, m, _ in m = v.translation.width }
