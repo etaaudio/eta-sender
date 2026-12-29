@@ -8,12 +8,9 @@ on:
   pull_request:
     paths-ignore: ["**.md"]
   workflow_dispatch:
-    inputs:
-      mac: { type: boolean, description: "Also the Mac tests, on GitHub's Mac" }
   workflow_call:   # update-parts.yml tests a newer part with it
     inputs:
       ref: { type: string }
-      mac: { type: boolean }
 
 permissions:
   contents: read
@@ -43,18 +40,26 @@ jobs:
       - run: sh tests/run.sh
 
   macos:
+    needs: tested
+    # Our own Mac (self-hosted): never a pull request from someone else's copy, whose code would run on it.
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     name: macOS
-    if: inputs.mac || github.event.pull_request.head.repo.fork   # else on our own Mac (ETA's packaging/mac-updates.sh)
     permissions: { contents: read, statuses: write }
-    runs-on: macos-15
+    runs-on: [self-hosted, macOS, ARM64, eta-mac]
     steps:
       - uses: actions/checkout@v5
         with: { submodules: recursive, ref: '${{ inputs.ref }}' }
-      - run: sh tests/mac.sh
+      - name: tests/mac.sh
+        run: |
+          mkdir -p "$HOME/Library/Caches/eta-mac-updates"   # one Mac test at a time, with packaging/mac-updates.sh's lock: a busy Mac fails the timing tests
+          lockf -k "$HOME/Library/Caches/eta-mac-updates/lock" nice -n 15 sh tests/mac.sh
       - name: Record it on the commit
-        if: (success() || failure()) && !github.event.pull_request.head.repo.fork
-        env: { GH_TOKEN: '${{ github.token }}', STATE: "${{ job.status == 'success' && 'success' || 'failure' }}" }
-        run: gh api "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" -f context=Mac -f state=$STATE -f description="tests/mac.sh on GitHub's Mac" --silent
+        if: success() || failure()
+        env:   # a pull request's own commit (HEAD is GitHub's merge of it), as packaging/mac-updates.sh looks there
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: gh api "repos/$GITHUB_REPOSITORY/statuses/${SHA:-$(git rev-parse HEAD)}" -f context=Mac -f state="$STATE" -f description="tests/mac.sh on our own Mac (CI)" --silent
 
   windows:
     needs: tested
