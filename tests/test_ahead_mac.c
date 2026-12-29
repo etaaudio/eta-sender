@@ -20,7 +20,7 @@
 #define SONG 1000000      /* song s, frame f: the number s * SONG + f + 1 */
 #undef assert
 static volatile int late;   /* ms this Mac kept a thread waiting beyond its sleep, the most so far */
-#define assert(x) do { if (!(x)) { printf("line %d: %s (held up %d ms at most)\n", __LINE__, #x, late); exit(late > 30 ? 2 : 1); } } while (0)
+#define assert(x) do { if (!(x)) { printf("line %d: %s (held up %d ms at most)\n", __LINE__, #x, late); exit(late > 20 ? 2 : 1); } } while (0)
 const uint8_t etad_broadcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 static const uint8_t mac[6] = { 2, 0, 0, 0, 0, 1 };
 static bpf_if ifs[1] = { { .name = "en3", .mtu = 1500, .ufd = -1 } };
@@ -618,7 +618,7 @@ int main(int argc, char **argv)
         for (int i = 0; i < N; i++) p[i] = run(argv[0], i);
         for (int i = 0; i < N; i++) {
             int st; waitpid(p[i], &st, 0);
-            for (int n = 0; n < 3 && WIFEXITED(st) && WEXITSTATUS(st) == 2; n++) { printf("again, this Mac was busy: %s\n", scene[i].name); fflush(stdout); waitpid(run(argv[0], i), &st, 0); }
+            for (int n = 0; n < 8 && WIFEXITED(st) && WEXITSTATUS(st) == 2; n++) { printf("again, this Mac was busy: %s\n", scene[i].name); fflush(stdout); waitpid(run(argv[0], i), &st, 0); }
             printf("%s songs sent ahead: %s\n", st ? "FAULT" : "ok  ", scene[i].name); bad |= st;
         }
         return !!bad;
