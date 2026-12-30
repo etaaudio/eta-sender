@@ -58,6 +58,7 @@ test-etad:
 	    $(COMMON)/eta_histo.c $(COMMON)/eta_decode.c $(COMMON)/eta_flac.c $(COMMON)/eta_testsignal.c \
 	    -framework AudioToolbox -framework CoreFoundation -o $(OUT)/test_play_pause
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -D_DARWIN_C_SOURCE ../tests/again.c -o $(OUT)/again
+	sh ../tests/again_test.sh   # here a sanitizer aborts by default, unlike on Linux
 	$(OUT)/again $(OUT)/test_play_pause
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -I$(COMMON) -IShared -IDaemon -I../linux/eta-send ../tests/test_notes_mac.c \
 	    $(addprefix Daemon/,control.c sender.c ahead.c source_test.c decode.c caps.c json.c pairing.c peers.c update.c) $(UPDATE_SRC) $(UPDATE_INC) \

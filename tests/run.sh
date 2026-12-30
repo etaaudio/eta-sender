@@ -26,3 +26,4 @@ if [ "$(uname)" = Linux ]; then   # songs sent ahead, receiver updates, network 
 fi
 $CC -O2 tests/test_wma.c mac/Daemon/wma/Wma.c -lm -o "$OUT/test_wma"
 for t in drv_point drv_clock switch_send wma ${more:-}; do echo "== $t"; "$OUT/test_$t"; done
+echo "== again"; sh tests/again_test.sh
