@@ -654,7 +654,6 @@ int control_set_autoswitch(const char *how, const char **err)
 
 static _Atomic bool updating;
 static char rx_system[ETA_UPD_NAME], rx_version[ETA_UPD_VER];   /* q: from its CAPS, checked; empty: it can't be updated */
-#define ETA_TAG_NO_WAY_BACK 0x32   /* in CAPS, beside SYSTEM, 1 byte: 1 = the other system on this card had its one start and didn't stay. Until eta_proto.h has it */
 static bool rx_no_way_back;   /* q: its latest CAPS said so */
 static char rx_other[ETA_UPD_NAME];   /* q: the other system it could start, by its latest CAPS; "": none */
 bool control_updating(void) { return atomic_load(&updating); }

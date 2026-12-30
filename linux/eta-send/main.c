@@ -269,7 +269,6 @@ static bool songs_streaming(void) { return false; }
 #ifdef ETA_SEND_UPDATES
 static update_run upd;   /* an update file on its way to the receiver (SPEC 7.5) */
 static char rx_system[ETA_UPD_NAME], rx_version[ETA_UPD_VER];   /* from its CAPS, checked; empty: it can't be updated */
-#define ETA_TAG_NO_WAY_BACK 0x32   /* in CAPS, beside SYSTEM, 1 byte: 1 = the other system on this card had its one start and didn't stay. Until eta_proto.h has it */
 static bool rx_no_way_back;                                    /* its latest CAPS said so */
 static other_run osw;                                          /* the receiver starts the other system on its card */
 static char rx_other[ETA_UPD_NAME];                            /* which one it could start, by its latest CAPS; "": none */
