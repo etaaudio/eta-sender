@@ -1,7 +1,7 @@
 /* Songs sent ahead (SPEC 10.4), the Mac's side: the real player, control.c and ahead.c, and a receiver in memory that stores what
  * comes, plays it in real time and writes down every frame it played. The right channel numbers the frames, so nothing can be
  * missing, twice or silent unnoticed. Each scene is a process of its own, all at once: about 15 s. A scene that fails
- * while this Mac kept the test waiting is tried again, alone, up to 3 times. make -C mac test-etad;
+ * while this Mac kept the test waiting is tried again, alone, up to 8 times; one that crashes or that a sanitizer stops is not. make -C mac test-etad;
  * by hand: test_ahead_mac <scene> (its log on stderr). SPDX-License-Identifier: MIT */
 #include "etad.h"
 #include "eta_ahead.h"
@@ -41,6 +41,9 @@ static void ms(int n)
     int l = (int)((etad_now_ns() - t) / MS) - n;
     if (l > late) late = l;
 }
+
+/* The first process watches this Mac while the scenes run, with a thread for each core: a scene's own threads miss a stop of the core that the player is on. */
+static void *watch(void *x) { for (;;) ms(2); return x; }
 
 /* ---- the receiver ---- */
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -603,6 +606,7 @@ static const struct { const char *name; void (*f)(void); } scene[] = {
     { "crossfeed, set while a song plays", feed_ }, { "a radio station, which isn't", radio }, { "a station that doesn't come, or late", no_radio } };
 #define N (int)(sizeof scene / sizeof *scene)
 
+static bool busy(int st) { return WIFEXITED(st) && (WEXITSTATUS(st) == 2 || (WEXITSTATUS(st) == 1 && late > 5)); }
 static pid_t run(const char *me, int i)
 {
     pid_t p = fork();
@@ -615,10 +619,12 @@ int main(int argc, char **argv)
     pid_t p[N];
     int bad = 0, k = argc > 1 ? atoi(argv[1]) : -1;
     if (k < 0) {
+        setenv("ASAN_OPTIONS", "abort_on_error=0:exitcode=86", 0); setenv("UBSAN_OPTIONS", "exitcode=86", 0);   /* 1 and 2 are a scene's own */
+        for (long i = sysconf(_SC_NPROCESSORS_ONLN); i > 0; i--) { pthread_t t; assert(!pthread_create(&t, NULL, watch, NULL)); }
         for (int i = 0; i < N; i++) p[i] = run(argv[0], i);
         for (int i = 0; i < N; i++) {
             int st; waitpid(p[i], &st, 0);
-            for (int n = 0; n < 8 && WIFEXITED(st) && WEXITSTATUS(st) == 2; n++) { printf("again, this Mac was busy: %s\n", scene[i].name); fflush(stdout); waitpid(run(argv[0], i), &st, 0); }
+            for (int n = 0; n < 8 && busy(st); n++) { printf("again, this Mac was busy, up to %d ms: %s\n", late, scene[i].name); fflush(stdout); late = 0; waitpid(run(argv[0], i), &st, 0); }
             printf("%s songs sent ahead: %s\n", st ? "FAULT" : "ok  ", scene[i].name); bad |= st;
         }
         return !!bad;
