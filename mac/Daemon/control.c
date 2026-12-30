@@ -2394,7 +2394,13 @@ static void gone_tick(uint64_t now)
  * 2 s. The restart waits for a quiet moment, except that a wired adapter arriving while we
  * stream over Wi-Fi in automatic is worth a short break (wired preferred). It always waits for
  * an update to end (SPEC 7.5): nobody else would send the rest, or tell the receiver to keep it. */
-static const char *dead_if;   /* it failed while songs stored in the receiver play on, or during an update */
+static const char *dead_if;   /* it failed while nobody used it, while songs stored in the receiver play on, or during an update */
+/* A receiver that answers is reached over it. */
+static bool in_use(int ifi)
+{
+    for (int i = 0; i < ng; i++) if (answers(i) && !g[i].off && (i ? g[i].ifi : atomic_load(&c.pinned)) == ifi) return true;
+    return false;
+}
 static void adapters_changed(uint64_t now)
 {
     static uint64_t next, shown;
@@ -2422,7 +2428,8 @@ static void adapters_changed(uint64_t now)
     if (dead_if && !pending[0]) snprintf(pending, sizeof pending, "adapter %s failed", dead_if);
     if (!pending[0]) return;
     int pin = atomic_load(&c.pinned);
-    bool busy = c.sp.live || c.st == STREAMING || c.st == OPENING || c.st == PROBING || c.st == CLOSING;
+    bool busy = c.sp.live;
+    for (int i = 0; i < ng; i++) busy |= mstate(i) == STREAMING || mstate(i) == OPENING || mstate(i) == PROBING || mstate(i) == CLOSING;
     bool on_wifi = c.mode_auto && pin >= 0 && c.ifs[pin].wifi;
     if (now < shown || (busy && (c.songs || !(on_wifi && wired_new)))) return;   /* keep playing; restart at the next quiet moment */
     fprintf(stderr, "etad: %s; restarting to use the adapters as they are now\n", pending);
@@ -2597,7 +2604,6 @@ static void tick(void)
     uint64_t now = etad_now_ns();
     update_pump(now);
     switch_tick(now);
-    adapters_changed(now);
     gone_tick(now);
     bool want = wants_stream();
     /* The plug-in's IO stopped a moment ago (Chrome between videos): the receivers keep their
@@ -2714,6 +2720,7 @@ static void tick(void)
         c.next_hello = now;   /* not when the cable would have been asked next */
         count_failure(0, false, now);
     }
+    adapters_changed(now);   /* last: between two songs the next stream is opening by now, and that is no quiet moment */
 }
 
 void control_wake(void) { dispatch_async(q, ^{ tick(); }); }
@@ -2843,7 +2850,12 @@ void control_start(const etad_cfg *cfg, bpf_if *ifs, int nifs)
             int r;
             if (c.ifs[ifi].fd < 0) { dispatch_source_cancel(s); return; }
             while ((r = bpf_recv(&c.ifs[ifi], buf, sizeof buf, src)) > 0) on_packet(ifi, buf, r, src, etad_now_ns());
-            if (r < 0 && ((c.songs && c.st == STREAMING) || rx_taken())) { dead_if = c.ifs[ifi].name; dispatch_source_cancel(s); return; }
+            if (r < 0 && (!in_use(ifi) || (c.songs && c.st == STREAMING) || rx_taken())) {
+                fprintf(stderr, "etad: %s: %s; restarting once nothing plays\n", c.ifs[ifi].name, strerror(-r));
+                dead_if = c.ifs[ifi].name;
+                dispatch_source_cancel(s);
+                return;
+            }
             if (r < 0) {   /* design: exit on interface loss; launchd restarts etad */
                 fprintf(stderr, "etad: %s: %s; exiting so launchd restarts us\n", c.ifs[ifi].name, strerror(-r));
                 exit(1);

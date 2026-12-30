@@ -37,7 +37,8 @@ int bpf_send(bpf_if *t, const uint8_t dst[6], const void *b, size_t n)
     return 0;
 }
 int bpf_set_peer(bpf_if *t, const uint8_t m[6]) { (void)t; (void)m; return 0; }
-int bpf_recv(bpf_if *t, uint8_t *b, size_t n, uint8_t s[6]) { (void)t; (void)b; (void)n; (void)s; return 0; }
+static bool broken[2];   /* reading from it fails, as from an adapter that was pulled out */
+int bpf_recv(bpf_if *t, uint8_t *b, size_t n, uint8_t s[6]) { (void)b; (void)n; (void)s; return broken[t - ifs] ? -ENXIO : 0; }
 int iface_scan(iface_info *o, int max)
 {
     (void)max;
@@ -194,6 +195,51 @@ static void last_press_counts(void)
     }
 }
 
+static void breaks(int ifi)
+{
+    broken[ifi] = true;
+    for (int i = 0; i < mac_nsources; i++) if (mac_sources[i].fd == (uintptr_t)ifs[ifi].fd && !mac_sources[i].cancelled) mac_sources[i].run();
+}
+static bool listens(int ifi) { for (int i = 0; i < mac_nsources; i++) if (mac_sources[i].fd == (uintptr_t)ifs[ifi].fd) return !mac_sources[i].cancelled; return false; }
+
+/* An adapter fails in a copy of etad, which ends then or at a quiet moment: launchd starts it again */
+static void adapter_fails(void)
+{
+    enum { SPARE, IN_USE, OF_SECOND, OF_GONE, NOTHING_FOUND, HOWS };
+    static const char *const what[] = { "an adapter nobody uses fails while music plays: it plays on, and etad restarts after it", "the one in use fails: etad restarts at once",
+        "the one the second of a group plays on fails: the same", "the one the first of a group was on, who is gone: the other plays on", "one fails before a receiver is found: a restart within a few seconds" };
+    autoswitch(false);
+    for (int how = 0; how < HOWS; how++) {
+        fflush(stdout);
+        int p[2], st;
+        assert(!pipe(p));
+        pid_t kid = fork();
+        if (!kid) {
+#define NOW_IT_ENDS() assert(write(p[1], "x", 1) == 1)   /* a failed assert ends with 1 too */
+            begin(what[how], "");
+            if (how == SPARE) {
+                play(0); plays(OLD, 0); breaks(1); assert(!listens(1)); breaks(1); plays(OLD, 0); play_skip(1); plays(OLD, 1); assert(listens(0));
+                NOW_IT_ENDS(); stop(); run(5);
+            } else if (how == IN_USE) { play(0); plays(OLD, 0); NOW_IT_ENDS(); breaks(0); }
+            else if (how == OF_SECOND) { R[D].ifi = 1; R[D].on = true; run(2); choose(BETA_KITCHEN); play(0); plays(OLD, 0); plays(D, 0); NOW_IT_ENDS(); breaks(1); }
+            else if (how == OF_GONE) {
+                R[D].ifi = 1; R[D].on = true; run(2); choose(BETA_KITCHEN); play(0); plays(OLD, 0); plays(D, 0);
+                off(OLD); run(1); breaks(0); assert(!listens(0)); plays(D, 0); play_skip(1); plays(D, 1);
+                for (int k = 0; k < 40; k++) { play_seek(k); run(.7); }   /* no quiet moment: the other's stream only opens again */
+                plays(D, 1);
+                NOW_IT_ENDS(); stop(); run(5);
+            } else { off(OLD); choose(KITCHEN); run(2); NOW_IT_ENDS(); breaks(1); run(5); }
+            _exit(77);
+        }
+        assert(kid > 0 && waitpid(kid, &st, 0) == kid);
+        close(p[1]);
+        char x;
+        int want = how == IN_USE || how == OF_SECOND, ready = (int)read(p[0], &x, 1);
+        if (ready != 1 || !WIFEXITED(st) || WEXITSTATUS(st) != want) { printf("FAIL  it got %s and ended with %d, not %d\n", ready == 1 ? "that far" : "less far", WIFEXITED(st) ? WEXITSTATUS(st) : -1, want); exit(1); }
+        close(p[0]);
+    }
+}
+
 int main(void)
 {
     freopen(LOG_TO, "w", stderr);
@@ -204,6 +250,7 @@ int main(void)
     W.shm->ring_bytes = ETA_SHM_RING_BYTES;
     etad_cfg cfg = { dir, "auto" };
     control_start(&cfg, ifs, 2);
+    adapter_fails();   /* first: a copy has no other thread */
     silent_group();
     last_press_counts();
     DIR *d = opendir(dir);
