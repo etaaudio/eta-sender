@@ -117,6 +117,7 @@ static void update_state(int st, int why)
     if (st == ETA_UPD_RECEIVING) TLV(ETA_TAG_UPDATE_PLACE, p, 4);
     out(b);
 }
+static bool other_key;   /* the receiver doesn't know the file's key */
 static void take_update(const uint8_t *b, size_t len, const eta_tlv_index *x)
 {
     uint8_t d[1500];
@@ -124,6 +125,7 @@ static void take_update(const uint8_t *b, size_t len, const eta_tlv_index *x)
     switch (x->v[ETA_TAG_UPDATE_STEP][0]) {
     case ETA_UPD_BEGIN:
         if (R.streaming) { update_state(ETA_UPD_REFUSED, ETA_UPD_EBUSY); break; }
+        if (other_key) { update_state(ETA_UPD_REFUSED, ETA_UPD_EKEY); break; }
         R.begun = true;
         update_state(ETA_UPD_RECEIVING, 0);
         break;
@@ -422,9 +424,9 @@ static uint8_t *update_file(void)
     memcpy(f, file, sizeof file);
     return f;
 }
-static void ask_update(void)
+static void ask_update(const char *version)
 {
-    char p[80], c[120], o[300];
+    char p[80], c[120], o[300], v[60];
     player_who w = { 0 };
     snprintf(p, sizeof p, "%s/x.update", dir);
     FILE *f = fopen(p, "wb");
@@ -434,7 +436,8 @@ static void ask_update(void)
     free(b);
     snprintf(c, sizeof c, "rx update-check %s", p);
     updates_command(c, &w, o, sizeof o);
-    assert(strstr(o, "\"version\":\"1.3.0\""));
+    snprintf(v, sizeof v, "\"version\":\"%s\"", version);
+    assert(strstr(o, v));
     snprintf(c, sizeof c, "rx update %s", p);
     updates_command(c, &w, o, sizeof o);
     if (!strstr(o, "\"ok\":true")) { puts(o); abort(); }
@@ -700,16 +703,23 @@ int main(void)
     R.nwb = 1; tell(true); run(2); must(says("\"rx_no_way_back\":true"), "the other system's one start failed: the status says there is no way back");
     R.nwb = 0; tell(true); run(2); must(says("\"rx_no_way_back\":false"), "and not any more once its CAPS leave that out");
     loss = 10;
-    ask_update(); run(6);
+    ask_update("1.3.0"); run(6);
     must(!R.streaming && says("\"update\":{\"state\":\"") && says("\"player\":null") && !memcmp(got, file + ETA_UPD_HDR, LEN), "the music stops, and the file arrives whole over a bad network");
     run(10); must(says("\"state\":\"restarting\""), "it restarts, and nobody takes its place");
     run(20); must(says("\"state\":\"done\"") && R.kept && says("\"rx_version\":\"1.3.0\"") && !updates_running(), "the new version is kept");
     loss = 0;
     strcpy(R.ver, "1.2.4"); R.epoch++; R.place = 0; R.wrote = 0; R.reverts = true; run(2);
-    ask_update(); run(40);
+    ask_update("1.3.0"); run(40);
     must(says("\"state\":\"failed\"") && says("went back to the old one") && !updates_running(), "one that doesn't work is reported");
     play(0, -1); run(2); must(R.streaming, "and music plays again");
     cmd("play stop"); run(1);
+    other_key = true;
+    strcpy(R.ver, "2.4.0"); tell(true); run(2); strcpy(u.version, "2.5.0"); assert(!eta_update_write(file, &u));
+    ask_update("2.5.0"); run(3);
+    must(says("First install beta-os-2.4.1-beta.6.update from github.com/etaaudio/beta-os/releases.\""), "a βETA OS from before the new key: which version it needs first");
+    strcpy(R.ver, "2.4.1-beta.6"); tell(true); run(2); ask_update("2.5.0"); run(3);
+    must(says("it isn't signed by ETA Audio.\""), "one that has the new key: the file is somebody else's");
+    other_key = false; strcpy(R.ver, "1.2.4"); tell(true); run(2);
 
     switching();
 

@@ -14,6 +14,7 @@ typedef struct {
     uint8_t *file;            /* the whole file, malloc'd, while it runs */
     eta_update u;
     bool had_dac, no_dac;     /* before; and now, on the new version */
+    bool old_keys;            /* a βETA OS from before 2.4.1-beta.6: it doesn't know the key that signs the updates after that one */
     uint16_t epoch;           /* the receiver's before the update: another one is a new start */
     uint32_t place, piece;
     bool waiting;

@@ -68,6 +68,8 @@ const char *update_start(update_run *r, uint8_t *file, size_t size, const char *
     r->file = file;
     r->u = u;
     r->had_dac = dac;
+    int order;
+    r->old_keys = !strcmp(system, "beta-os") && !eta_version_compare(running, "2.4.1-beta.6", &order) && order < 0;
     r->epoch = epoch;
     uint32_t left = (room > 1302 ? 1302 : room) - ETA_CTRL_HDR - 3 - 6;   /* UPDATE_STEP, UPDATE_PLACE */
     r->piece = left / 257 * 255 + (left % 257 > 2 ? left % 257 - 2 : 0);
@@ -117,7 +119,8 @@ void update_answer(update_run *r, const eta_tlv_index *t, uint64_t now)
     r->heard = now;
     if (state == ETA_UPD_REFUSED && why == ETA_UPD_EBUSY && r->st == UPD_BEGIN && now - r->began < 15 * S) { r->rest = now + S; return; }   /* our own music is still closing */
     if (state == ETA_UPD_REFUSED && why == ETA_UPD_ENOTBEGUN && r->st != UPD_BEGIN && r->st != UPD_KEEPING && r->again++ < 3) { r->st = UPD_BEGIN; r->waiting = false; return; }
-    if (state == ETA_UPD_REFUSED) { fail(r, r->st == UPD_KEEPING ? "The receiver didn't keep the new version. It goes back to the old one by itself." : reason(why)); return; }
+    if (state == ETA_UPD_REFUSED) { fail(r, r->st == UPD_KEEPING ? "The receiver didn't keep the new version. It goes back to the old one by itself."
+        : why == ETA_UPD_EKEY && r->old_keys ? "This βETA OS doesn't know the file's signature. First install beta-os-2.4.1-beta.6.update from github.com/etaaudio/beta-os/releases." : reason(why)); return; }
     if (r->st == UPD_KEEPING) { if (state == ETA_UPD_KEPT) { r->st = UPD_DONE; free(r->file); r->file = NULL; } return; }
     if (state == ETA_UPD_RECEIVING) {
         if (!t->v[ETA_TAG_UPDATE_PLACE] || t->n[ETA_TAG_UPDATE_PLACE] != 4) return;
