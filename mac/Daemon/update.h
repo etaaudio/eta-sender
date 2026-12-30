@@ -30,8 +30,6 @@ void update_answer(update_run *r, const eta_tlv_index *t, uint64_t now);
 void update_caps(update_run *r, const char *system, const char *version, bool dac, uint16_t epoch);
 
 /* ---- the other system on the receiver's card (βETA OS's eta-update/update.md) ---- */
-#define ETA_TAG_OTHER_SYSTEM 0x33   /* in CAPS: a system that can be started; in UPDATE: the one to start. Until eta_proto.h has it */
-#define ETA_UPD_SWITCH 5            /* UPDATE_STEP. Until eta_update.h has it */
 #define OTHER_BUSY "The receiver is already starting its other system."
 
 enum { OTHER_NONE, OTHER_ASKING, OTHER_RESTARTING, OTHER_DONE, OTHER_FAILED };
