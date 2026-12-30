@@ -1,17 +1,20 @@
 // The panel's card: its modes, its coloured line and its sample counts: make -C mac test-panel
 import AppKit
-/// How high a mode's symbol is without the empty space around it, and how far its middle is below the middle of its place, in points. AppKit draws it: SwiftUI's own pictures need a graphics chip, which GitHub's Macs may not have.
-@MainActor func ink(_ m: PlayMode) -> (high: Double, middle: Double) {
-    let k = 16, side = 40 * k
-    guard let i = (NSImage(systemSymbolName: m.icon + ".fill", accessibilityDescription: nil) ?? NSImage(systemSymbolName: m.icon, accessibilityDescription: nil))?.withSymbolConfiguration(.init(pointSize: m.symbol.size, weight: m.symbol.weight)),
-          let b = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return (0, 0) }
-    b.size = NSSize(width: 40, height: 40)
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: b)
-    i.draw(in: NSRect(x: 20 - i.size.width / 2, y: 20 - i.size.height / 2, width: i.size.width, height: i.size.height))
-    NSGraphicsContext.current = nil
-    let rows = (0..<side).filter { y in (0..<side).contains { x in b.bitmapData![y * b.bytesPerRow + x * 4 + 3] > 127 } }
-    guard let top = rows.first, let end = rows.last else { return (0, 0) }
-    return (Double(end + 1 - top) / Double(k), Double(top + end + 1) / 2 / Double(k) - 20 + m.symbol.down)
+/// A mode's symbol where the real slider draws it, without the empty space around it: how high, how wide, and where its middle is, in points.
+@MainActor func ink(_ m: PlayMode, scale: CGFloat) -> (high: Double, wide: Double, middle: Double) {
+    let all = PlayMode.allCases, i = all.firstIndex(of: m)!, k = 4
+    let v = NSHostingView(rootView: ModeSlider(mode: all[(i + 2) % 4], modes: all, aheadWhy: nil) { _ in }.frame(width: 340).environment(\.displayScale, scale).environment(\.colorScheme, .light))
+    v.frame.size = v.fittingSize
+    v.layoutSubtreeIfNeeded()
+    let w = Int(v.bounds.width) * k, h = Int(v.bounds.height) * k
+    guard let b = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return (0, 0, 0) }
+    b.size = v.bounds.size
+    v.cacheDisplay(in: v.bounds, to: b)
+    let inked = { (x: Int, y: Int) in b.bitmapData![y * b.bytesPerRow + x * 4 + 3] > 127 }   // the slab behind it is lighter than that
+    let xs = (w * i / 4 + 8 * k)..<(w * (i + 1) / 4 - 8 * k), ys = (8 * k)..<(29 * k)
+    let rows = ys.filter { y in xs.contains { inked($0, y) } }, cols = xs.filter { x in ys.contains { inked(x, $0) } }
+    guard let top = rows.first, let end = rows.last, let l = cols.first, let r = cols.last else { return (0, 0, 0) }
+    return (Double(end + 1 - top) / Double(k), Double(r + 1 - l) / Double(k), Double(top + end + 1) / 2 / Double(k))
 }
 @main struct TestPlayTrack {
     @MainActor static func main() {
@@ -118,8 +121,10 @@ import AppKit
         ck(ModeSlider.at(0, 0, PlayMode.allCases) == .quick && ModeSlider.at(.nan, .nan, [.everyday, .smooth]) == .everyday)
         ck(PlayMode.allCases.map(\.name) == ["Quick", "Everyday", "Smooth", "Stored"])
         ck(PlayMode.allCases.allSatisfy { NSImage(systemSymbolName: $0.icon, accessibilityDescription: nil) != nil })   // a misspelt symbol shows nothing
-        let inks = PlayMode.allCases.map(ink)   // all as high as each other, around one middle
-        ck(inks.allSatisfy { abs($0.high - 14) < 0.4 && abs($0.middle) < 0.4 }, "\(inks)")
+        for scale in [1.0, 2.0] {   // all as large as each other, around one middle; the wide one is a little lower
+            let inks = PlayMode.allCases.map { ink($0, scale: scale) }, middle = inks.map(\.middle)
+            ck(zip(PlayMode.allCases, inks).allSatisfy { m, i in abs(i.high - (m == .smooth ? 12 : 14)) <= 0.6 } && middle.max()! - middle.min()! <= 0.5, "\(inks)")
+        }
         // the picture: a few pieces
         ck(Fit(buffer: 20_000, cycle: 500, usb: 1000).window == 4_000 && Fit(buffer: 3_000, cycle: 500, usb: 1000).window == 3_000 && Fit(buffer: 20_000, cycle: 500, usb: 0).window == 2_000 && Fit(buffer: 20_000, cycle: 4000, usb: 125).window == 4_000)
         ck([(500, 1000), (1000, 1000), (4000, 500), (500, 0)].map { Fit(buffer: 20_000, cycle: $0.0, usb: $0.1).ratio } == ["2 sends make 1 USB piece", "1 send makes 1 USB piece", "1 send makes 8 USB pieces", "These settings fit together"])

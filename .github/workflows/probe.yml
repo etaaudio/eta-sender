@@ -10,11 +10,13 @@ jobs:
       - uses: actions/checkout@v5
       - run: |
           mkdir out; F="-swift-version 5 -parse-as-library -target x86_64-apple-macos14.0 tests/panel_stub.swift"
-          cp tests/test_play_track.swift t.swift; sed -i '' 's/^        ck(inks.allSatisfy.*$/        print(inks)/' t.swift
-          swiftc $F mac/App/EtaPanel.swift t.swift -o t & swiftc $F mac/App/EtaPanel.swift probe/probe.swift -o after & swiftc $F probe/before.swift probe/probe.swift -o before & wait
-          ./t 2>&1 | tee out/test.txt
-          for v in before after; do for how in cache window render; do for look in light dark; do ./$v out/$v $how $look > out/$v-$how-$look.txt 2>&1 || echo "$v $how $look failed"; done; done; done
-          ls -l out
+          V='nonisolated(unsafe) static var table: [(CGFloat, NSFont.Weight, CGFloat)] = []; var symbol: (size: CGFloat, weight: NSFont.Weight, down: CGFloat) { Self.table[Self.allCases.firstIndex(of: self)!] }; var symbolOld: (size: CGFloat, weight: NSFont.Weight, down: CGFloat) {'
+          sed "s/    var symbol: (size: CGFloat, weight: NSFont.Weight, down: CGFloat) {/$V/" mac/App/EtaPanel.swift > panel.swift
+          sed '/^@main struct TestPlayTrack/,$d' tests/test_play_track.swift > ink.swift; cat probe/table.swift >> ink.swift
+          swiftc $F mac/App/EtaPanel.swift tests/test_play_track.swift -o t & swiftc $F panel.swift ink.swift -o table & swiftc $F mac/App/EtaPanel.swift probe/probe.swift -o after & swiftc $F probe/before.swift probe/probe.swift -o before & wait
+          ./table 2>&1 | tee out/table.txt
+          ./t > out/test.txt 2>&1 || true; cat out/test.txt
+          for v in before after; do for look in light dark; do ./$v out/$v cache $look || echo "$v $look failed"; done; done
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: probe, path: out }

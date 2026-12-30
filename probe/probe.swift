@@ -14,12 +14,12 @@ struct Sheet: View {
         NSApplication.shared.setActivationPolicy(.accessory)
         func save(_ b: NSBitmapImageRep) { try! b.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "\(out)-\(how)-\(a[3]).png")) }
         if how == "render" { let r = ImageRenderer(content: Sheet(dark: dark)); r.scale = 2; save(NSBitmapImageRep(cgImage: r.cgImage!)); return }
-        let v = NSHostingView(rootView: Sheet(dark: dark)); v.frame.size = v.fittingSize
+        let v = NSHostingView(rootView: Sheet(dark: dark).environment(\.displayScale, 2)); v.frame.size = v.fittingSize
         let win = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false)
         win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua); win.contentView = v; win.center()
         if how == "cache" {
             v.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date() + 1)
-            let b = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(v.bounds.width * 3), pixelsHigh: Int(v.bounds.height * 3), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            let b = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(v.bounds.width * 4), pixelsHigh: Int(v.bounds.height * 4), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
             b.size = v.bounds.size; v.cacheDisplay(in: v.bounds, to: b); save(b); return
         }
         win.orderFrontRegardless(); RunLoop.main.run(until: Date() + 2)
