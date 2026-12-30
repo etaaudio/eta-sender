@@ -23,7 +23,7 @@
 static struct {
     _Atomic bool active, stop;
     _Atomic bool paused;           /* reached: the stream may close. Only the play thread sets it */
-    _Atomic int hold;              /* 1: the user wants it paused; pause, resume and toggle set it, the play thread follows */
+    _Atomic int hold;              /* 1: the user wants it paused; pause, resume, toggle, skip and seek set it, the play thread follows */
     _Atomic bool published;        /* the current segment's format is in the shm: control may open a stream for it */
     _Atomic int skip;              /* tracks to go on (+) or back (-), summed up; taken by the play thread */
     _Atomic int64_t seek_ms;       /* -1, or where to go in the current track */
@@ -105,8 +105,9 @@ void play_stop(void) { atomic_store(&P.stop, true); }
 void play_pause(void) { if (atomic_load(&P.active)) atomic_store(&P.hold, 1); }
 void play_resume(void) { atomic_store(&P.hold, 0); control_play(); }
 void play_toggle(void) { if (atomic_load(&P.active) && atomic_fetch_xor(&P.hold, 1)) control_play(); }
-void play_skip(int dir) { if (atomic_load(&P.active)) { atomic_fetch_add(&P.skip, dir); control_play(); } }
-void play_seek(double s) { if (atomic_load(&P.active) && s >= 0) { atomic_store(&P.seek_ms, (int64_t)(s * 1000)); control_play(); } }
+/* A skip or a jump plays: it ends the pause before it, here and not when it is taken, so that a pause pressed after it counts */
+void play_skip(int dir) { if (atomic_load(&P.active)) { atomic_store(&P.hold, 0); atomic_fetch_add(&P.skip, dir); control_play(); } }
+void play_seek(double s) { if (atomic_load(&P.active) && s >= 0) { atomic_store(&P.hold, 0); atomic_store(&P.seek_ms, (int64_t)(s * 1000)); control_play(); } }
 
 bool play_whole(void) { return P.r.file && !atomic_load(&P.live) && atomic_load(&P.fresh); }
 void play_again(void) { if (atomic_load(&P.active)) atomic_store(&P.again, true); }
@@ -555,7 +556,6 @@ static void *thread_main(void *arg)
             atomic_store(&P.paused, true);   /* control closes the stream (wants_stream is false) */
             control_wake();
             while (!atomic_load(&P.stop) && !atomic_load(&P.skip) && atomic_load(&P.seek_ms) < 0 && atomic_load(&P.hold)) nap();
-            if (atomic_load(&P.skip) || atomic_load(&P.seek_ms) >= 0) atomic_store(&P.hold, 0);   /* a skip or a jump plays */
             atomic_store(&P.published, false);   /* no stream before segment() has said what plays */
             atomic_store(&P.paused, false);
             control_wake();

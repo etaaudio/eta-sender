@@ -168,6 +168,32 @@ static void silent_group(void)
     }
 }
 
+/* The player has taken what was pressed, and waits for the stream to open again. The queue stands still meanwhile. */
+static void taken(uint32_t epoch) { for (int i = 0; i < 2000 && atomic_load(&W.shm->format_epoch) == epoch; i++) usleep(1000); assert(atomic_load(&W.shm->format_epoch) != epoch); }
+
+static void last_press_counts(void)
+{
+    autoswitch(false);
+    for (int how = 0; how < 2; how++) {
+        begin(how ? "Next, Next again while the stream opens, then Pause: it is paused" : "a jump, another while the stream opens, then Pause: it is paused", "");
+        play(0); plays(OLD, 0);
+        uint32_t e = atomic_load(&W.shm->format_epoch);
+        if (how) play_skip(1); else play_seek(100);
+        taken(e);
+        if (how) play_skip(1); else play_seek(200);
+        play_pause();
+        run(3); got[OLD] = 0; run(1);
+        play_status now;
+        play_info(&now);
+        assert(now.paused && play_paused() && !got[OLD] && !R[OLD].playing && now.index == (how ? 2 : 0) && (how || (now.position_s > 199 && now.position_s < 201)));
+        puts("     play: it goes on there"); play_resume(); plays(OLD, how ? 2 : 0);
+        puts("     paused, then a jump or Next: that plays"); play_pause(); run(3); assert(play_paused());
+        if (how) play_skip(1); else play_seek(300);
+        play_info(&now); assert(!now.paused); plays(OLD, how ? 3 : 0);
+        stop();
+    }
+}
+
 int main(void)
 {
     freopen(LOG_TO, "w", stderr);
@@ -179,6 +205,7 @@ int main(void)
     etad_cfg cfg = { dir, "auto" };
     control_start(&cfg, ifs, 2);
     silent_group();
+    last_press_counts();
     DIR *d = opendir(dir);
     for (struct dirent *e; (e = readdir(d));) if (e->d_name[0] != '.') unlinkat(dirfd(d), e->d_name, 0);
     closedir(d);
