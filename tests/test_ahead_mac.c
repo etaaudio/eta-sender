@@ -453,7 +453,9 @@ static void skips(void)   /* the ordinary way: a quick receiver opens the next s
         ms(100 + (int)arc4random_uniform(150));
         play_skip(dir);
         song += dir;
-        UNTIL(heard[nh - 1].from == song * SONG + 1, 600);
+        int w = 0; while (heard[nh - 1].from != song * SONG + 1 && w < 4000) { ms(5); w += 5; }   /* STRESS: how late, or never */
+        if (w > 200) { printf("skip %d to song %d: %s after %d ms (test held up %d ms)\n", i, song, w < 4000 ? "there" : "NEVER", w, late); for (int k = nh > 4 ? nh - 4 : 0; k < nh; k++) printf("   heard %d..%d from %.3f to %.3f s\n", heard[k].from, heard[k].to, (heard[k].t0 - heard[0].t0) / 1e9, (heard[k].t1 - heard[0].t0) / 1e9); fflush(stdout); }
+        assert(w < 4000);
     }
     end();
 }

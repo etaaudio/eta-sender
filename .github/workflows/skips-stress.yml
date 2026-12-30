@@ -1,0 +1,23 @@
+name: Skips, many times
+# A throwaway: how late a skipped-to song is on GitHub's Mac. The branch goes away after it.
+on: { push: { branches: ['claude/skips-stress'] } }
+permissions: { contents: read }
+jobs:
+  stress:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app }
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: recursive }
+      - run: sudo sysctl -w kern.timer.coalescing_enabled=0 && sudo mdutil -a -i off
+      - name: Build it
+        run: make -C mac build/test_ahead_mac 2>/dev/null || { mkdir -p mac/build; make -C mac -n test-etad | sed -n '/test_ahead_mac\.c/,/-o build\/test_ahead_mac/p' > /tmp/c; (cd mac && sh -e /tmp/c); }
+      - name: 6 at once, 6 minutes; then 22 at once as in the real test, 3 minutes
+        run: |
+          cd mac; ls -l build/test_ahead_mac
+          for n in 6 22; do
+            end=$(($(date +%s) + (n == 6 ? 360 : 180)))
+            for i in $(seq $n); do (while [ $(date +%s) -lt $end ]; do build/test_ahead_mac 14 > out.$n.$i 2>/dev/null; echo "exit $?" >> all.$n; cat out.$n.$i >> all.$n; done) & done; wait
+            echo "== $n at once"; grep -c '^exit' all.$n; grep '^exit' all.$n | sort | uniq -c; grep '^skip' all.$n | sort -k8 | head -30; grep -A5 NEVER all.$n | head -40
+          done
