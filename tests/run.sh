@@ -3,6 +3,7 @@
 # Sending to a real receiver is tested in ETA (tests/ci_loopback.sh), which has both ends.
 set -e
 cd "$(dirname "$0")/.."
+sh tests/again_test.sh   # what the Mac's tests in real time are run by
 OUT=${TMPDIR:-/tmp}/eta-sender-tests; mkdir -p "$OUT"
 SAN=${SAN:-address,undefined}
 CC="${CC:-cc} -std=c11 -Wall -Wextra -Werror -I eta-protocol/common -fsanitize=$SAN -fno-sanitize-recover=all -g"
