@@ -3,19 +3,18 @@ on: { push: { branches: [claude/icon-sizing-alignment-dknxra] } }
 permissions: { contents: read }
 jobs:
   probe:
-    strategy: { fail-fast: false, matrix: { runner: [macos-15-intel, macos-26-intel] } }
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15-intel
     timeout-minutes: 20
     env: { DEVELOPER_DIR: /Applications/Xcode_26.3.app }
     steps:
       - uses: actions/checkout@v5
       - run: |
-          mkdir out
+          mkdir out; F="-swift-version 5 -parse-as-library -target x86_64-apple-macos14.0 tests/panel_stub.swift"
           cp tests/test_play_track.swift t.swift; sed -i '' 's/^        ck(inks.allSatisfy.*$/        print(inks)/' t.swift
-          swiftc -swift-version 5 -parse-as-library -target x86_64-apple-macos14.0 mac/App/EtaPanel.swift tests/panel_stub.swift t.swift -o t
-          ./t | tee out/test.txt
-          swiftc -swift-version 5 -parse-as-library -target x86_64-apple-macos14.0 mac/App/EtaPanel.swift tests/panel_stub.swift probe/probe.swift -o p
-          ./p out | tee out/ink.txt || true
+          swiftc $F mac/App/EtaPanel.swift t.swift -o t & swiftc $F mac/App/EtaPanel.swift probe/probe.swift -o after & swiftc $F probe/before.swift probe/probe.swift -o before & wait
+          ./t 2>&1 | tee out/test.txt
+          for v in before after; do for how in cache window render; do for look in light dark; do ./$v out/$v $how $look > out/$v-$how-$look.txt 2>&1 || echo "$v $how $look failed"; done; done; done
+          ls -l out
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "probe-${{ matrix.runner }}", path: out }
+        with: { name: probe, path: out }
