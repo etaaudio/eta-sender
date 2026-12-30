@@ -1,6 +1,6 @@
 name: CI, Mac again
 
-# No Mac for the job macOS within 10 minutes: it is started again, on another kind of Mac.
+# No Mac for the job macOS within 10 minutes: it is started again.
 on:
   workflow_run: { workflows: [CI], types: [completed] }
   schedule: [{ cron: '*/5 * * * *' }]
