@@ -22,7 +22,14 @@ if [ "$(uname)" = Linux ]; then   # songs sent ahead, receiver updates, network 
     $CC -D_GNU_SOURCE -I "$W" -I tests -I windows tests/test_eta_driver.c -o "$OUT/test_eta_driver"
     $CC -D_GNU_SOURCE -I "$W" -I tests -I windows tests/test_loopback.c $P/eta_format.c $P/eta_proto.c -lm -o "$OUT/test_loopback"
     $CC -D_GNU_SOURCE -I linux/eta-send tests/test_up.c linux/eta-send/player.c $P/eta_decode.c $P/eta_flac.c $P/eta_format.c $P/eta_proto.c -lm -lpthread -o "$OUT/test_up"
-    more="up ahead_send direct proppage eta_driver loopback"
+    M="$OUT/mac"   # etad with its player, a group and pretend receivers: tests/mac_stub.h is every Mac header they include. clang: it has blocks
+    for h in dispatch/dispatch mach/mach mach/mach_time mach/thread_policy SystemConfiguration/SystemConfiguration; do mkdir -p "$M/${h%/*}"; echo '#include "mac_stub.h"' > "$M/$h.h"; done
+    D=mac/Daemon
+    clang -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fblocks -fsanitize=undefined -fsanitize-trap=undefined -g -D_GNU_SOURCE -I "$M" -I tests -I $P -I mac/Shared -I $D -I $X/monocypher -I $X/sha-2 \
+        tests/test_group_mac.c $D/sender.c $D/ahead.c $D/source_test.c $D/caps.c $D/json.c $D/pairing.c $D/peers.c $D/update.c \
+        $P/eta_update.c $X/monocypher/monocypher.c $X/monocypher/monocypher-ed25519.c $X/sha-2/sha-256.c \
+        $P/eta_proto.c $P/eta_timeline.c $P/eta_clock.c $P/eta_format.c $P/eta_histo.c $P/eta_conf.c $P/eta_testsignal.c -lm -lpthread -o "$OUT/test_group_mac"
+    more="up ahead_send direct proppage eta_driver loopback group_mac"
 fi
 $CC -O2 tests/test_wma.c mac/Daemon/wma/Wma.c -lm -o "$OUT/test_wma"
 for t in drv_point drv_clock switch_send wma ${more:-}; do echo "== $t"; "$OUT/test_$t"; done

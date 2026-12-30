@@ -170,6 +170,22 @@ static const uint8_t *hears(void)
 static uint8_t cbuf[ETA_MAX_PACKET];
 #define ADD(tag, p, n) eta_ctrl_add_tlv(cbuf, sizeof cbuf, (tag), (p), (n))
 
+/* What the player and the plug-in see of the link, from the state as it is now. A group's belongs to the group, not to its first
+ * receiver: STREAMING while its stream runs, READY while anyone in it answers. */
+static void link_publish(void)
+{
+    static const uint32_t link[] = { ETA_LINK_DISCOVERING, ETA_LINK_READY, ETA_LINK_READY, ETA_LINK_READY,
+                                     ETA_LINK_STREAMING, ETA_LINK_READY, ETA_LINK_FAULT };
+    uint32_t l = link[c.st];
+    for (int i = 0; i < ng && ng > 1; i++) {
+        enum st m = i ? g[i].st : c.st;
+        if (m != DISCOVERING && m != FAULT) l = ETA_LINK_READY;
+    }
+    if (ng > 1 && c.sp.live) l = ETA_LINK_STREAMING;
+    if (l == ETA_LINK_STREAMING) atomic_store_explicit(&W.open_fmt, c.stream_fmt_epoch, memory_order_relaxed);
+    atomic_store_explicit(&W.shm->link_state, l, memory_order_release);
+}
+
 static void go(enum st n)
 {
     if (n != c.st) fprintf(stderr, "etad: %s -> %s\n", stname[c.st], stname[n]);
@@ -183,10 +199,7 @@ static void go(enum st n)
     if (n == DISCOVERING && c.st != DISCOVERING) c.disc_rounds = 0;
     if (n != DISCOVERING && n != FAULT) c.lost_rounds = 0, c.lost_at = 0;
     c.st = n;
-    static const uint32_t link[] = { ETA_LINK_DISCOVERING, ETA_LINK_READY, ETA_LINK_READY, ETA_LINK_READY,
-                                     ETA_LINK_STREAMING, ETA_LINK_READY, ETA_LINK_FAULT };
-    if (n == STREAMING) atomic_store_explicit(&W.open_fmt, c.stream_fmt_epoch, memory_order_relaxed);
-    atomic_store_explicit(&W.shm->link_state, link[n], memory_order_release);
+    link_publish();
 }
 
 static int send_pinned(const uint8_t dst[6], const void *buf, size_t len)
@@ -564,6 +577,7 @@ static void mgo(member *m, enum st n)
     if (n != m->st) fprintf(stderr, "etad [%s]: %s -> %s\n", mname(m), stname[m->st], stname[n]);
     if (n != DISCOVERING && n != FAULT) c.lost_rounds = 0, c.lost_at = 0;
     m->st = n;
+    link_publish();
 }
 
 static void send_m(const member *m)
@@ -873,6 +887,7 @@ static void stop_stream(uint64_t now, bool close)
     if (c.sp.live) {
         c.sp.live = false;
         stream_publish(&c.sp);
+        if (ng > 1) link_publish();   /* alone: go() does */
         /* a group's clock is kept for the first receiver's DAC only while that DAC led it */
         /* not over Wi-Fi: late packets there make the buffer look emptier than it is, skewing the offset */
         int pin = atomic_load(&c.pinned);
@@ -2548,6 +2563,7 @@ static void group_tick(uint64_t now, bool want, bool held, bool sound)
             c.sp.lead = more ? (uint32_t)((uint64_t)c.sp.rate * grp.level_us / 1000000) : 0;
             set_level();
             group_publish();
+            link_publish();
             fprintf(stderr, "etad: group streaming: wire 0x%02x at %u Hz; %s leads the clock\n", c.sp.wire, c.sp.rate,
                     grp.leader == 0 ? (c.rx_name[0] ? c.rx_name : "the first receiver") : mname(&g[grp.leader]));
         }
@@ -3127,6 +3143,7 @@ static void apply_group(char sel[][65], int k, uint64_t now)
     strlcpy(g[0].sel, sel[0], sizeof g[0].sel);
     if (chosen && was < ng) g[0].aut = true, g[0].told = old[was].told, g[0].w = old[was].w;   /* one that joined by itself stays so (SPEC 11.8) */
     ng = k;
+    link_publish();
     grp.leader = -1;
     grp.first_ok = 0;
     c.sp.out0 = k > 1;   /* a group: the first receiver is in the stream from its OPEN_OK, and it may be gone */
