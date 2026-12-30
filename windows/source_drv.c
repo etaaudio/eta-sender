@@ -84,6 +84,16 @@ static void open_shm(void)
     if (shm) shm->takes = takes;
 }
 
+/* The speaker's driver failed a request (it was updated, restarted or removed): this handle never works again. */
+static void lost_kernel(void)
+{
+    CloseHandle(h);
+    h = INVALID_HANDLE_VALUE;
+    cur.running = false;
+    ppb_set = INT64_MIN;   /* the next one starts at the nominal rate */
+    kernel_retry = GetTickCount64() + 1000;
+}
+
 /* One READ: header, and up to `want_bytes` from `from`. */
 static const eta_drv_read *read_prop(uint64_t from, uint32_t want_bytes)
 {
@@ -93,8 +103,10 @@ static const eta_drv_read *read_prop(uint64_t from, uint32_t want_bytes)
     struct { ksprop p; uint64_t from; } in = { { ETA_SET, ETA_PROP_READ, KSPROPERTY_TYPE_GET_ }, from };
     DWORD got = 0;
     if (!DeviceIoControl(h, IOCTL_KS_PROPERTY_, &in, sizeof in, buf, (DWORD)(sizeof(eta_drv_read) + want_bytes), &got, NULL) ||
-        got < sizeof(eta_drv_read))
+        got < sizeof(eta_drv_read)) {
+        lost_kernel();
         return NULL;
+    }
     return (const eta_drv_read *)buf;
 }
 
